@@ -6,6 +6,7 @@ import { AppShell } from '@/components/AppShell';
 import AutoModeBillingSettings, {
   type AutoModeBillingMethod
 } from '@/components/AutoModeBillingSettings';
+import { IdleTimeoutSetting } from '@/components/IdleTimeoutSetting';
 import { PlaidLinkButton } from '@/components/PlaidLinkButton';
 import { useAuth } from '@/hooks/useAuth';
 
@@ -103,6 +104,7 @@ export default function SettingsPage() {
         </header>
 
         <div className="space-y-6">
+          <IdleTimeoutSetting />
           <section
             id="bank-accounts"
             className="rounded-xl border border-facts-line bg-facts-card p-6"

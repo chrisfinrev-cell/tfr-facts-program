@@ -2792,6 +2792,9 @@ async function saveTimeoutPreferenceSetting() {
       body: JSON.stringify({ timeout_minutes: parseInt(select.value) })
     });
     if (res.ok) {
+      if (window.FactsInactivityLogout && window.FactsInactivityLogout.setTimeoutMinutes) {
+        window.FactsInactivityLogout.setTimeoutMinutes(parseInt(select.value, 10));
+      }
       const msg = document.getElementById('settings-timeout-success');
       if (msg) {
         msg.style.display = 'block';

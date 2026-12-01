@@ -633,9 +633,11 @@ function isNextAppPath(urlPath) {
   return NEXT_PAGE_PATHS.some((prefix) => clean === prefix || clean.startsWith(prefix + '/'));
 }
 
-function sendNextHtml(res, file) {
+function sendNextHtml(res, file, pathname) {
+  const { injectInactivityGuard } = require('./lib/inactivityPageGuard');
+  const html = injectInactivityGuard(fs.readFileSync(file, 'utf8'), pathname || '');
   res.setHeader('Cache-Control', 'no-store');
-  res.type('html').sendFile(file);
+  res.type('html').send(html);
 }
 
 if (isProduction) {
@@ -667,8 +669,8 @@ if (isProduction) {
     if (!isNextAppPath(pathname)) return next();
     const file = nextExportHtml(pathname);
     if (!file) return next();
-    if (pathname === '/register') return sendNextHtml(res, file);
-    return enforceNda(req, res, () => sendNextHtml(res, file));
+    if (pathname === '/register') return sendNextHtml(res, file, pathname);
+    return enforceNda(req, res, () => sendNextHtml(res, file, pathname));
   });
 }
 
@@ -677,7 +679,7 @@ if (isProduction) {
 if (isProduction) {
   app.get('/nda', (req, res) => {
     const exported = nextExportHtml('/nda');
-    if (exported) return sendNextHtml(res, exported);
+    if (exported) return sendNextHtml(res, exported, '/nda');
     res.sendFile(path.join(__dirname, 'public', 'nda.html'));
   });
 }
@@ -688,7 +690,7 @@ if (isProduction) {
 if (isProduction) {
   app.get('/dashboard', enforceNda, (req, res) => {
     const exported = nextExportHtml('/dashboard');
-    if (exported) return sendNextHtml(res, exported);
+    if (exported) return sendNextHtml(res, exported, '/dashboard');
     res.redirect('/app');
   });
 } else {
