@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Referral Link — Freedom Engine | FACTS</title>
+  <meta name="theme-color" content="#0d1117">
+  <link rel="manifest" href="/manifest.json">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <script defer src="/nav-bar.js"></script>
+  <script src="/js/session-identity.js"></script>
+  <style>
+    * { font-family: 'Inter', system-ui, sans-serif; box-sizing: border-box; }
+    body { background: #0d1117; color: #e2e8f0; margin: 0; min-height: 100vh; }
+    .gold-text {
+      background: linear-gradient(135deg, #c9a227, #e8c96a, #c9a227);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;
+    }
+    .card {
+      background: linear-gradient(145deg, #13192a, #1a2235);
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 1rem;
+    }
+    .btn-gold {
+      background: linear-gradient(135deg, #c9a227, #e8c96a);
+      color: #0d1117; font-weight: 700; border: none; border-radius: 0.75rem;
+      padding: 0.75rem 1.1rem; cursor: pointer; font-size: 0.9rem; white-space: nowrap;
+    }
+    .btn-ghost {
+      background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.12);
+      color: #e2e8f0; border-radius: 0.75rem; padding: 0.7rem 1rem; text-decoration: none;
+      font-weight: 600; font-size: 0.875rem; display: inline-flex;
+    }
+    .link-input {
+      flex: 1; min-width: 0; width: 100%; background: rgba(0,0,0,0.35);
+      border: 1px solid rgba(255,255,255,0.12); color: #f8fafc;
+      border-radius: 0.75rem; padding: 0.85rem 1rem; font-family: ui-monospace, monospace;
+      font-size: 0.85rem;
+    }
+    .tier {
+      background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 0.75rem; padding: 0.75rem; text-align: center;
+    }
+    .panel-hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header style="border-bottom:1px solid rgba(201,162,39,0.18);background:rgba(13,17,23,0.96);">
+    <div class="max-w-3xl mx-auto px-4 py-5 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <p class="text-xs font-semibold uppercase tracking-wider text-emerald-400 mb-1">Freedom Engine</p>
+        <h1 class="text-2xl font-bold gold-text">Referral Link</h1>
+        <p class="text-sm text-slate-400 mt-1">Share your link · earn across 5 tiers</p>
+      </div>
+      <a href="/affiliate-dashboard.html" class="btn-ghost">← Affiliate dashboard</a>
+    </div>
+  </header>
+
+  <main class="max-w-3xl mx-auto px-4 py-8 space-y-5">
+    <div id="loading" class="card p-10 text-center text-slate-400">Loading your referral link…</div>
+    <div id="error" class="card p-8 text-center panel-hidden">
+      <p class="text-white font-semibold mb-2" id="error-title">Could not load referral link</p>
+      <p class="text-sm text-slate-400 mb-4" id="error-body">Return to the affiliate dashboard and try again.</p>
+      <a href="/affiliate-dashboard.html" class="btn-ghost">← Affiliate dashboard</a>
+    </div>
+
+    <div id="content" class="space-y-5 panel-hidden">
+      <div class="card p-6 space-y-4">
+        <h2 class="text-lg font-bold text-white">Your share link</h2>
+        <p id="account-line" class="text-xs text-slate-500"></p>
+        <div class="flex flex-col sm:flex-row gap-3">
+          <input id="referral-link" class="link-input" type="text" readonly value="">
+          <button type="button" id="copy-btn" class="btn-gold">Copy Link</button>
+        </div>
+        <p id="copy-msg" class="text-sm text-emerald-300 panel-hidden">Copied to clipboard.</p>
+        <p class="text-sm text-slate-400">
+          Code: <strong id="referral-code" class="text-slate-200">—</strong>
+        </p>
+      </div>
+
+      <div class="card p-6">
+        <h2 class="text-lg font-bold text-white mb-3">Commission tiers</h2>
+        <div class="grid grid-cols-5 gap-2 mb-3">
+          <div class="tier"><div class="text-xs text-slate-500">Tier 1</div><div class="font-bold text-amber-300">16%</div></div>
+          <div class="tier"><div class="text-xs text-slate-500">Tier 2</div><div class="font-bold text-violet-300">8%</div></div>
+          <div class="tier"><div class="text-xs text-slate-500">Tier 3</div><div class="font-bold text-emerald-300">4%</div></div>
+          <div class="tier"><div class="text-xs text-slate-500">Tier 4</div><div class="font-bold text-blue-300">2%</div></div>
+          <div class="tier"><div class="text-xs text-slate-500">Tier 5</div><div class="font-bold text-pink-300">1%</div></div>
+        </div>
+        <p class="text-xs text-slate-500 leading-relaxed">
+          Earn on signup and renewals across qualified active upline tiers. Unassigned or inactive tiers roll up to the Company.
+        </p>
+      </div>
+
+      <div class="grid grid-cols-2 gap-3">
+        <div class="card p-4 text-center">
+          <div class="text-xs text-slate-500 mb-1">Total referrals</div>
+          <div id="total-referrals" class="text-2xl font-extrabold text-white">0</div>
+        </div>
+        <div class="card p-4 text-center">
+          <div class="text-xs text-slate-500 mb-1">Converted</div>
+          <div id="converted-referrals" class="text-2xl font-extrabold text-emerald-300">0</div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    let userEmail = null;
+
+    function showOnly(id) {
+      ['loading', 'error', 'content'].forEach(function (panelId) {
+        const el = document.getElementById(panelId);
+        if (!el) return;
+        if (panelId === id) el.classList.remove('panel-hidden');
+        else el.classList.add('panel-hidden');
+      });
+    }
+
+    function resolveEmailLocally() {
+      const params = new URLSearchParams(window.location.search);
+      const fromQuery = (params.get('email') || '').trim().toLowerCase();
+      if (fromQuery.includes('@')) {
+        try { localStorage.setItem('user_email', fromQuery); } catch (_) {}
+        return fromQuery;
+      }
+      try {
+        const stored = (localStorage.getItem('user_email') || '').trim().toLowerCase();
+        if (stored.includes('@')) return stored;
+      } catch (_) {}
+      return null;
+    }
+
+    function buildShareLink(aff) {
+      const code = (aff && aff.referral_code) || '';
+      let link = (aff && aff.referral_link) || '';
+      if (code && (!link || link === window.location.origin || !/ref=/.test(link))) {
+        link = window.location.origin + '/pricing.html?ref=' + encodeURIComponent(code);
+      }
+      return { code: code || '—', link: link || '' };
+    }
+
+    async function init() {
+      showOnly('loading');
+      try {
+        let email = resolveEmailLocally();
+        if (!email && window.FACTS_SESSION) {
+          const identity = await window.FACTS_SESSION.resolveSessionIdentity();
+          email = identity && identity.email ? identity.email : null;
+        }
+        if (!email) {
+          document.getElementById('error-title').textContent = 'Account needed';
+          document.getElementById('error-body').textContent =
+            'Open Referral Link from the Affiliate dashboard so your account is passed automatically.';
+          showOnly('error');
+          return;
+        }
+        userEmail = email;
+        const headers =
+          (window.FACTS_SESSION && window.FACTS_SESSION.authHeaders()) ||
+          { Accept: 'application/json' };
+        const url = '/api/affiliate/dashboard?email=' + encodeURIComponent(userEmail);
+        const res = await fetch(url, { credentials: 'include', headers });
+        if (!res.ok) throw new Error('Failed to load referral data');
+        const data = await res.json();
+        const aff = data.affiliate || {};
+        const stats = data.stats || {};
+        const share = buildShareLink(aff);
+
+        document.getElementById('account-line').textContent = 'Account: ' + (aff.email || userEmail);
+        document.getElementById('referral-link').value = share.link;
+        document.getElementById('referral-code').textContent = share.code;
+        document.getElementById('total-referrals').textContent = String(stats.total_referrals || 0);
+        document.getElementById('converted-referrals').textContent = String(
+          stats.converted_referrals || 0
+        );
+
+        document.getElementById('copy-btn').onclick = async function () {
+          const link = document.getElementById('referral-link').value;
+          if (!link) return;
+          try {
+            await navigator.clipboard.writeText(link);
+          } catch (_) {
+            document.getElementById('referral-link').select();
+            document.execCommand('copy');
+          }
+          const msg = document.getElementById('copy-msg');
+          msg.classList.remove('panel-hidden');
+          setTimeout(function () { msg.classList.add('panel-hidden'); }, 2000);
+        };
+
+        showOnly('content');
+      } catch (err) {
+        document.getElementById('error-body').textContent =
+          (err && err.message) || 'Could not load referral workspace.';
+        showOnly('error');
+      }
+    }
+
+    init();
+  </script>
+  <script defer src="/legal-disclaimer.js"></script>
+  <script src="/js/global-footer.js"></script>
+</body>
+</html>

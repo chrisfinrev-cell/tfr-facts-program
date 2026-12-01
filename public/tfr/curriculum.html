@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Curriculum — The Financial Revolution</title>
+  <meta name="description" content="Structured curriculum for FACTS Money cash-flow mastery and The Financial Revolution wealth architecture: lessons, workbook checklists, knowledge checks, and scenario case studies.">
+  <link rel="icon" type="image/png" href="tfr-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="tfr.css">
+  <script src="/tfr-host-gate.js"></script>
+  <style>
+    .track-tabs { display:flex; flex-wrap:wrap; gap:.6rem; margin:0 0 1.5rem; }
+    .track-tab {
+      border:1px solid rgba(255,255,255,.12); background:rgba(255,255,255,.04);
+      color:#c9c3b4; padding:.65rem 1rem; border-radius:10px; cursor:pointer; font-weight:600; font-size:.88rem;
+    }
+    .track-tab.active { border-color:rgba(201,162,39,.45); color:#e8c96a; background:rgba(201,162,39,.1); }
+    .track-summary { color:var(--muted); max-width:46rem; margin:0 0 1.5rem; line-height:1.6; }
+    .module {
+      border:1px solid var(--border); background:var(--card); border-radius:14px; margin:0 0 1rem; overflow:hidden;
+    }
+    .module > summary {
+      list-style:none; cursor:pointer; padding:1.1rem 1.25rem; display:flex; gap:1rem; align-items:flex-start;
+      font-family:'Instrument Serif', Georgia, serif; font-size:1.25rem; color:#fff;
+    }
+    .module > summary::-webkit-details-marker { display:none; }
+    .module-num {
+      flex-shrink:0; width:2rem; height:2rem; border-radius:8px; display:flex; align-items:center; justify-content:center;
+      background:rgba(201,162,39,.12); color:#e8c96a; font-family:'Instrument Sans',sans-serif; font-size:.85rem; font-weight:700;
+    }
+    .module-body { padding:0 1.25rem 1.25rem; border-top:1px solid var(--border); }
+    .lesson {
+      border:1px solid rgba(255,255,255,.06); border-radius:12px; margin:1rem 0 0; background:rgba(0,0,0,.18);
+    }
+    .lesson > summary {
+      list-style:none; cursor:pointer; padding:.9rem 1rem; font-weight:600; color:#f0ece0;
+    }
+    .lesson > summary::-webkit-details-marker { display:none; }
+    .lesson-body { padding:0 1rem 1rem; color:#c9c3b4; line-height:1.65; font-size:.95rem; }
+    .lesson-body h3 { color:#fff; font-size:1rem; margin:1rem 0 .4rem; font-family:'Instrument Sans',sans-serif; font-weight:700; }
+    .obj { color:#e8c96a; font-size:.86rem; margin:0 0 .75rem; }
+    .exercise {
+      margin-top:1rem; padding:1rem; border-radius:10px; border:1px dashed rgba(201,162,39,.35);
+      background:rgba(201,162,39,.05);
+    }
+    .exercise h4 { margin:0 0 .4rem; color:#e8c96a; font-size:.9rem; }
+    .exercise ol { margin:.5rem 0 0; padding-left:1.2rem; }
+    .block { margin-top:1.25rem; padding:1rem; border-radius:12px; border:1px solid rgba(255,255,255,.08); background:rgba(255,255,255,.02); }
+    .block h3 { margin:0 0 .75rem; font-size:1.05rem; color:#fff; }
+    .check-item { display:flex; gap:.65rem; align-items:flex-start; margin:0 0 .55rem; color:#c9c3b4; font-size:.92rem; }
+    .check-item input { margin-top:.2rem; accent-color:#c9a227; }
+    .reflect li { margin:0 0 .4rem; color:#c9c3b4; }
+    .quiz-q { margin:0 0 1rem; padding-bottom:1rem; border-bottom:1px solid rgba(255,255,255,.06); }
+    .quiz-q:last-child { border-bottom:0; margin-bottom:0; padding-bottom:0; }
+    .quiz-q p { margin:0 0 .5rem; color:#f0ece0; font-weight:600; }
+    .quiz-choice { display:block; margin:.35rem 0; color:#c9c3b4; font-size:.9rem; cursor:pointer; }
+    .quiz-actions { display:flex; flex-wrap:wrap; gap:.5rem; margin-top:.6rem; }
+    .quiz-actions button, .toolbar button, .print-btn {
+      border:1px solid rgba(201,162,39,.35); background:rgba(201,162,39,.1); color:#e8c96a;
+      border-radius:8px; padding:.45rem .85rem; font-weight:600; cursor:pointer; font-size:.82rem;
+    }
+    .answer-key { display:none; margin-top:.6rem; padding:.75rem; border-radius:8px; background:rgba(52,211,153,.08); border:1px solid rgba(52,211,153,.25); color:#a7f3d0; font-size:.88rem; }
+    .answer-key.show { display:block; }
+    .case-steps { margin:.5rem 0; padding-left:1.2rem; color:#c9c3b4; }
+    .case-solution { margin-top:.75rem; padding:.85rem; border-radius:8px; background:rgba(201,162,39,.07); border:1px solid rgba(201,162,39,.25); color:#e8e4d8; font-size:.92rem; }
+    .toolbar { display:flex; flex-wrap:wrap; gap:.6rem; margin:0 0 1.25rem; align-items:center; }
+    .printable-sheet {
+      margin-top:1rem; padding:1rem; border:1px solid rgba(255,255,255,.12); border-radius:12px; background:#0c0e16;
+    }
+    .printable-sheet h4 { margin:0 0 .75rem; color:#e8c96a; }
+    .sheet-line { border-bottom:1px dotted rgba(255,255,255,.2); min-height:1.6rem; margin:.45rem 0; color:#9ca3af; font-size:.85rem; }
+    .edu-banner {
+      margin:0 0 1.25rem; padding:.85rem 1rem; border-radius:10px; border:1px solid rgba(201,162,39,.25);
+      background:rgba(201,162,39,.06); color:#c9c3b4; font-size:.86rem; line-height:1.5;
+    }
+    @media print {
+      #tfr-header, #tfr-footer, .toolbar, .track-tabs, .no-print, .quiz-actions, script { display:none !important; }
+      body { background:#fff; color:#111; }
+      .module { break-inside:avoid; border-color:#ccc; background:#fff; }
+      .module[open], .lesson[open] { }
+      .module-body, .lesson-body, .block, .exercise, .printable-sheet, .case-solution, .answer-key {
+        color:#111 !important; background:#fff !important; border-color:#ccc !important;
+      }
+      .answer-key { display:block !important; }
+      .printable-sheet { break-before:page; }
+      a { color:#111; text-decoration:none; }
+    }
+  </style>
+</head>
+<body>
+<script src="tfr-nav.js"></script>
+
+<section class="hero" style="padding-bottom:1.5rem;">
+  <div class="wrap">
+    <div class="eyebrow">Structured curriculum</div>
+    <h1>FACTS Money &amp; The Financial Revolution</h1>
+    <p class="lede">Lessons, printable workbook checklists, knowledge checks, and scenario case studies. Expand a module, work the exercises, and print the audit sheets.</p>
+  </div>
+</section>
+
+<section class="wrap section" style="padding-top:0;">
+  <div class="edu-banner" id="edu-banner"></div>
+  <div class="toolbar no-print">
+    <button type="button" id="btn-print">Print workbook / audit sheets</button>
+    <button type="button" id="btn-reset-checks">Reset checklist progress</button>
+  </div>
+  <div class="track-tabs" id="track-tabs"></div>
+  <p class="track-summary" id="track-summary"></p>
+  <div id="curriculum-root"></div>
+  <p class="disclaimer">Educational literacy only. Not personalized advice. Applied allocation tracking runs in the FACTS engine on factsmoney.com.</p>
+</section>
+
+<script src="curriculum-data.js"></script>
+<script>
+(function () {
+  var data = window.TFR_CURRICULUM;
+  if (!data || !data.tracks) {
+    document.getElementById('curriculum-root').innerHTML = '<p class="muted">Curriculum data failed to load.</p>';
+    return;
+  }
+
+  var STORAGE_KEY = 'tfr_curriculum_checks_v1';
+  var params = new URLSearchParams(location.search);
+  var activeTrackId = params.get('track') || data.tracks[0].id;
+  var checks = {};
+  try { checks = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') || {}; } catch (e) { checks = {}; }
+
+  function saveChecks() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(checks)); } catch (e) {}
+  }
+
+  document.getElementById('edu-banner').textContent = data.notice || '';
+
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function checkId(moduleId, idx) { return moduleId + '::' + idx; }
+
+  function renderTrackTabs() {
+    var tabs = document.getElementById('track-tabs');
+    tabs.innerHTML = data.tracks.map(function (t) {
+      return '<button type="button" class="track-tab' + (t.id === activeTrackId ? ' active' : '') + '" data-track="' + esc(t.id) + '">' +
+        esc(t.icon + ' ' + t.title) + '</button>';
+    }).join('');
+  }
+
+  function renderLessons(mod) {
+    return (mod.lessons || []).map(function (lesson) {
+      var ex = lesson.exercise || {};
+      var steps = (ex.steps || []).map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('');
+      var printable = '';
+      if (lesson.printableId && mod.printableSheets) {
+        var sheet = mod.printableSheets.filter(function (p) { return p.id === lesson.printableId; })[0];
+        if (sheet) {
+          printable =
+            '<div class="printable-sheet" id="' + esc(sheet.id) + '">' +
+            '<h4>' + esc(sheet.title) + '</h4>' +
+            (sheet.fields || []).map(function (f) {
+              return '<div class="sheet-line">' + esc(f) + ': ________________________________</div>';
+            }).join('') +
+            '</div>';
+        }
+      }
+      return (
+        '<details class="lesson" id="' + esc(lesson.id || '') + '">' +
+          '<summary>' + esc(lesson.title) + '</summary>' +
+          '<div class="lesson-body">' +
+            '<p class="obj"><strong>Objective:</strong> ' + esc(lesson.objective) + '</p>' +
+            (lesson.body || '') +
+            '<div class="exercise"><h4>Exercise — ' + esc(ex.title || 'Practice') + '</h4>' +
+              '<p>' + esc(ex.prompt || '') + '</p><ol>' + steps + '</ol></div>' +
+            printable +
+          '</div>' +
+        '</details>'
+      );
+    }).join('');
+  }
+
+  function focusTargetFromUrl() {
+    var hashId = location.hash ? location.hash.slice(1) : '';
+    var lessonId = params.get('lesson') || '';
+    var moduleId = params.get('module') || '';
+    var targetId = lessonId || hashId || moduleId;
+    if (!targetId) return;
+    var el = document.getElementById(targetId);
+    if (!el && moduleId) el = document.getElementById(moduleId);
+    if (!el) return;
+    if (el.tagName === 'DETAILS') el.open = true;
+    var parentModule = el.classList && el.classList.contains('module')
+      ? el
+      : (el.closest && el.closest('details.module'));
+    if (parentModule) parentModule.open = true;
+    try {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (e) {
+      el.scrollIntoView(true);
+    }
+  }
+
+  function renderWorkbook(mod) {
+    var wb = mod.workbook || {};
+    var list = (wb.checklist || []).map(function (item, idx) {
+      var id = checkId(mod.id, idx);
+      var on = !!checks[id];
+      return '<label class="check-item"><input type="checkbox" data-check="' + esc(id) + '"' + (on ? ' checked' : '') + '> <span>' + esc(item) + '</span></label>';
+    }).join('');
+    var reflects = (wb.reflections || []).map(function (r) { return '<li>' + esc(r) + '</li>'; }).join('');
+    return (
+      '<div class="block workbook-block">' +
+        '<h3>' + esc(wb.title || 'Workbook Checklist & Reflection') + '</h3>' +
+        list +
+        '<h3 style="margin-top:1rem;">Reflection</h3><ul class="reflect">' + reflects + '</ul>' +
+      '</div>'
+    );
+  }
+
+  function renderQuiz(mod) {
+    var kc = mod.knowledgeCheck || {};
+    var qs = (kc.questions || []).map(function (item, qi) {
+      var choices = (item.choices || []).map(function (c, ci) {
+        return '<label class="quiz-choice"><input type="radio" name="q-' + esc(mod.id) + '-' + qi + '" value="' + ci + '"> ' + esc(c) + '</label>';
+      }).join('');
+      return (
+        '<div class="quiz-q" data-mod="' + esc(mod.id) + '" data-qi="' + qi + '" data-answer="' + item.answerIndex + '">' +
+          '<p>Q' + (qi + 1) + '. ' + esc(item.prompt) + '</p>' + choices +
+          '<div class="quiz-actions no-print">' +
+            '<button type="button" class="btn-reveal" data-mod="' + esc(mod.id) + '" data-qi="' + qi + '">Reveal answer key</button>' +
+          '</div>' +
+          '<div class="answer-key" id="key-' + esc(mod.id) + '-' + qi + '"><strong>Answer:</strong> ' +
+            esc((item.choices || [])[item.answerIndex] || '') + '<br><strong>Why:</strong> ' + esc(item.explanation || '') +
+          '</div>' +
+        '</div>'
+      );
+    }).join('');
+    return '<div class="block"><h3>' + esc(kc.title || 'Knowledge Check') + '</h3>' + qs + '</div>';
+  }
+
+  function renderCase(mod) {
+    var cs = mod.caseStudy || {};
+    var steps = (cs.steps || []).map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('');
+    return (
+      '<div class="block">' +
+        '<h3>' + esc(cs.title || 'Scenario Case Study') + '</h3>' +
+        '<p><strong>' + esc(cs.persona || '') + ':</strong> ' + esc(cs.setup || '') + '</p>' +
+        '<p><strong>Challenge:</strong> ' + esc(cs.challenge || '') + '</p>' +
+        '<p><strong>Walk-through</strong></p><ol class="case-steps">' + steps + '</ol>' +
+        '<details><summary style="cursor:pointer;color:#e8c96a;font-weight:600;">Reveal step-by-step solution</summary>' +
+          '<div class="case-solution">' + esc(cs.solution || '') + '</div></details>' +
+      '</div>'
+    );
+  }
+
+  function renderExtraPrintables(mod) {
+    if (!mod.printableSheets || !mod.printableSheets.length) return '';
+    // Sheets already embedded in lessons via printableId; still expose orphans if any
+    return '';
+  }
+
+  function render() {
+    var track = data.tracks.filter(function (t) { return t.id === activeTrackId; })[0] || data.tracks[0];
+    activeTrackId = track.id;
+    document.getElementById('track-summary').textContent = track.summary || '';
+    renderTrackTabs();
+
+    var root = document.getElementById('curriculum-root');
+    root.innerHTML = (track.modules || []).map(function (mod) {
+      return (
+        '<details class="module" id="' + esc(mod.id) + '">' +
+          '<summary><span class="module-num">' + esc(String(mod.number || '')) + '</span><span>' + esc(mod.title) +
+            '<div style="font-family:Instrument Sans,sans-serif;font-size:.85rem;color:#8a8494;font-weight:500;margin-top:.35rem;">' +
+            esc(mod.objective || '') + '</div></span></summary>' +
+          '<div class="module-body">' +
+            renderLessons(mod) +
+            renderWorkbook(mod) +
+            renderQuiz(mod) +
+            renderCase(mod) +
+            renderExtraPrintables(mod) +
+          '</div>' +
+        '</details>'
+      );
+    }).join('');
+  }
+
+  document.getElementById('track-tabs').addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-track]');
+    if (!btn) return;
+    activeTrackId = btn.getAttribute('data-track');
+    var next = '?track=' + encodeURIComponent(activeTrackId);
+    var keep = params.get('module') || params.get('lesson');
+    if (keep) next += '&module=' + encodeURIComponent(keep);
+    history.replaceState(null, '', next);
+    render();
+    focusTargetFromUrl();
+  });
+
+  document.getElementById('curriculum-root').addEventListener('change', function (e) {
+    var el = e.target;
+    if (el && el.matches('input[data-check]')) {
+      var id = el.getAttribute('data-check');
+      if (el.checked) checks[id] = true; else delete checks[id];
+      saveChecks();
+    }
+  });
+
+  document.getElementById('curriculum-root').addEventListener('click', function (e) {
+    var btn = e.target.closest('.btn-reveal');
+    if (!btn) return;
+    var key = document.getElementById('key-' + btn.getAttribute('data-mod') + '-' + btn.getAttribute('data-qi'));
+    if (key) key.classList.add('show');
+  });
+
+  document.getElementById('btn-print').addEventListener('click', function () {
+    // Open all modules/lessons for print completeness
+    document.querySelectorAll('.module, .lesson').forEach(function (d) { d.open = true; });
+    document.querySelectorAll('.answer-key').forEach(function (k) { k.classList.add('show'); });
+    window.print();
+  });
+
+  document.getElementById('btn-reset-checks').addEventListener('click', function () {
+    if (!confirm('Clear saved workbook checklist progress on this device?')) return;
+    checks = {};
+    saveChecks();
+    render();
+  });
+
+  render();
+  focusTargetFromUrl();
+  window.addEventListener('hashchange', focusTargetFromUrl);
+})();
+</script>
+<script defer src="/legal-disclaimer.js"></script>
+<script src="/js/global-footer.js"></script>
+</body>
+</html>

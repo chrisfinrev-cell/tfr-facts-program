@@ -3,15 +3,63 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Bell, ChevronDown, LogOut, Monitor, Settings, Smartphone } from 'lucide-react';
+import { Bell, ChevronDown, Menu, X } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 
-const PRIMARY_NAV = [
-  { href: '/dashboard', label: 'Dashboard', match: (p: string) => p === '/dashboard' },
-  { href: '/dashboard#buckets', label: 'Allocations', match: () => false },
-  { href: '/dashboard#modules', label: 'History', match: () => false },
-  { href: '/dashboard#accounts', label: 'Accounts', match: () => false }
+type DropdownName = 'dashboard' | 'transactions' | 'tools' | 'tier' | 'account' | null;
+
+const DASHBOARD_VIEWS = [
+  { href: '/dashboard', label: 'Overview' },
+  { href: '/accounts', label: 'Connected Accounts' }
 ];
+
+const TRANSACTION_VIEWS = [
+  { href: '/transactions', label: '+ Add Transaction (Entry Ledger)' },
+  { href: '/history', label: 'History Log' },
+  { href: '/import', label: '📁 Import Ledger' },
+  { href: '/allocations/customize', label: '⚙️ Adjust Allocations' }
+];
+
+const TOOLS_VIEWS = [
+  { href: '/accounts-manager', label: '💼 Accounts Manager' },
+  { href: '/family', label: '👥 Family Ledger' },
+  { href: '/education', label: '📚 Education Portal' },
+  { href: '/archive', label: '🗄️ Archive' },
+  { href: '/freedom-engine', label: '🌿 Freedom Engine' }
+];
+
+function levelBadgeFromUser(user: {
+  is_admin?: boolean;
+  pricing_tier?: string | null;
+  subscription_tier?: string | null;
+  plan?: string | null;
+  gamification_level?: string | null;
+  level_label?: string | null;
+} | null) {
+  if (user?.gamification_level || user?.level_label) {
+    return String(user.gamification_level || user.level_label);
+  }
+  if (user?.is_admin) return 'Command Tier';
+  const tier = String(
+    user?.pricing_tier || user?.subscription_tier || user?.plan || ''
+  ).toLowerCase();
+  if (tier.includes('sovereign')) return 'Sovereign';
+  if (tier.includes('elite')) return 'Elite Tier';
+  if (tier.includes('business')) return 'Business Tier';
+  if (tier.includes('fortress')) return 'Fortress Tier';
+  return 'Fortress Tier';
+}
+
+function isSovereignUser(user: {
+  pricing_tier?: string | null;
+  subscription_tier?: string | null;
+  plan?: string | null;
+} | null) {
+  const tier = String(
+    user?.pricing_tier || user?.subscription_tier || user?.plan || ''
+  ).toLowerCase();
+  return tier.includes('sovereign');
+}
 
 function initialsFromUser(email?: string | null, name?: string | null) {
   const source = (name || email || 'PA').trim();
@@ -21,33 +69,52 @@ function initialsFromUser(email?: string | null, name?: string | null) {
   return source.slice(0, 2).toUpperCase();
 }
 
+function menuLinkClass(active: boolean) {
+  return active
+    ? 'block px-4 py-2 text-sm font-medium text-emerald-400 hover:bg-slate-800'
+    : 'block px-4 py-2 text-sm text-slate-300 hover:bg-slate-800 hover:text-white';
+}
+
 export default function Navbar() {
   const pathname = usePathname();
   const { user, logout } = useAuth();
-  const [dropdownOpen, setDropdownOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [activeDropdown, setActiveDropdown] = useState<DropdownName>(null);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const navRef = useRef<HTMLElement | null>(null);
 
   const initials = useMemo(
     () => initialsFromUser(user?.email, user?.name),
     [user?.email, user?.name]
   );
 
-  const planLabel = useMemo(() => {
-    if (user?.is_admin) return 'Admin • Full Access';
-    const tier = String(user?.pricing_tier || user?.subscription_tier || user?.plan || '').toLowerCase();
-    if (tier.includes('sovereign')) return 'Sovereign • Paid Plan';
-    if (tier.includes('elite')) return 'Elite • Paid Plan';
-    if (tier.includes('business')) return 'Business • Paid Plan';
-    if (tier === 'paid' || user?.subscription_status === 'active') return 'Level 2 • Paid Plan';
-    return 'Personal Account';
+  const userLevel = useMemo(() => levelBadgeFromUser(user), [user]);
+  const sovereign = useMemo(() => isSovereignUser(user), [user]);
+  const tierIcon = sovereign ? '⚔️' : '🛡️';
+  const tierLabel = sovereign ? 'Sovereign Tier' : userLevel;
+
+  const accountTierLabel = useMemo(() => {
+    if (user?.is_admin) return 'Admin Active';
+    const tier = String(
+      user?.pricing_tier || user?.subscription_tier || user?.plan || ''
+    ).toLowerCase();
+    if (tier.includes('sovereign') || tier.includes('elite') || tier.includes('business')) {
+      return 'Paid Active';
+    }
+    if (tier === 'paid' || user?.subscription_status === 'active') return 'Paid Active';
+    return 'Free / Beta';
   }, [user]);
 
   useEffect(() => {
     function onDocClick(e: MouseEvent) {
-      if (!menuRef.current?.contains(e.target as Node)) setDropdownOpen(false);
+      if (!navRef.current?.contains(e.target as Node)) {
+        setActiveDropdown(null);
+      }
     }
     function onEsc(e: KeyboardEvent) {
-      if (e.key === 'Escape') setDropdownOpen(false);
+      if (e.key === 'Escape') {
+        setActiveDropdown(null);
+        setMobileOpen(false);
+      }
     }
     document.addEventListener('mousedown', onDocClick);
     document.addEventListener('keydown', onEsc);
@@ -57,8 +124,17 @@ export default function Navbar() {
     };
   }, []);
 
+  function toggleDropdown(name: Exclude<DropdownName, null>) {
+    setActiveDropdown((prev) => (prev === name ? null : name));
+  }
+
+  function closeMenus() {
+    setActiveDropdown(null);
+    setMobileOpen(false);
+  }
+
   function handleInstallApp() {
-    setDropdownOpen(false);
+    closeMenus();
     const pwa = (window as Window & { FACTS_PWA?: { triggerInstall?: () => void } }).FACTS_PWA;
     if (pwa?.triggerInstall) {
       pwa.triggerInstall();
@@ -67,116 +143,336 @@ export default function Navbar() {
     window.location.assign('/freedom-engine');
   }
 
+  const onDashboardHub = pathname === '/dashboard' || pathname === '/accounts';
+  const onTransactionsHub =
+    pathname === '/transactions' ||
+    pathname === '/history' ||
+    pathname === '/import' ||
+    pathname === '/allocations' ||
+    pathname.startsWith('/allocations/');
+  const onToolsHub =
+    pathname === '/accounts-manager' ||
+    pathname === '/family' ||
+    pathname === '/education' ||
+    pathname === '/archive' ||
+    pathname === '/freedom-engine' ||
+    pathname.startsWith('/freedom-engine/');
+
+  function hubButtonClass(active: boolean) {
+    return active
+      ? 'flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-sm font-semibold text-white transition hover:bg-emerald-500/20'
+      : 'flex items-center gap-1.5 rounded-xl border border-transparent px-3 py-1.5 text-sm font-medium text-slate-300 transition hover:border-slate-800 hover:bg-slate-900 hover:text-white';
+  }
+
   return (
-    <header className="sticky top-0 z-40 border-b border-slate-800 bg-slate-900/95 text-slate-200 backdrop-blur">
+    <header
+      ref={navRef}
+      className="sticky top-0 z-40 border-b border-slate-800 bg-slate-950 text-slate-200"
+    >
       <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-3 md:px-6">
-        {/* Brand & Core Navigation */}
-        <div className="flex items-center gap-6 md:gap-8">
-          <Link href="/dashboard" className="text-xl font-bold tracking-wider text-amber-400">
+        {/* LEFT: Brand + modular nav */}
+        <div className="flex items-center gap-4 md:gap-6">
+          <Link
+            href="/dashboard"
+            className="text-xl font-extrabold tracking-wider text-amber-400 transition hover:opacity-90"
+          >
             FACTS
           </Link>
-          <nav className="hidden items-center gap-6 text-sm font-medium md:flex">
-            {PRIMARY_NAV.map((item) => {
-              const active = item.match(pathname);
-              return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  className={
-                    active
-                      ? 'border-b-2 border-emerald-500 pb-1 text-white'
-                      : 'text-slate-300 transition-colors hover:text-white'
-                  }
+
+          <nav className="hidden items-center gap-2 md:flex">
+            {/* Dashboard */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => toggleDropdown('dashboard')}
+                className={hubButtonClass(onDashboardHub)}
+                aria-expanded={activeDropdown === 'dashboard'}
+                aria-haspopup="menu"
+              >
+                <span>Dashboard</span>
+                <ChevronDown className="h-3.5 w-3.5 text-emerald-400" />
+              </button>
+              {activeDropdown === 'dashboard' ? (
+                <div
+                  role="menu"
+                  className="absolute left-0 z-50 mt-2 w-48 rounded-xl border border-slate-800 bg-slate-900 py-2 shadow-2xl"
                 >
-                  {item.label}
-                </Link>
-              );
-            })}
+                  {DASHBOARD_VIEWS.map((item) => (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      role="menuitem"
+                      className={menuLinkClass(pathname === item.href)}
+                      onClick={closeMenus}
+                    >
+                      {item.label}
+                    </Link>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+
+            {/* Transactions */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => toggleDropdown('transactions')}
+                className={hubButtonClass(onTransactionsHub)}
+                aria-expanded={activeDropdown === 'transactions'}
+                aria-haspopup="menu"
+              >
+                <span>💳 Transactions</span>
+                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+              </button>
+              {activeDropdown === 'transactions' ? (
+                <div
+                  role="menu"
+                  className="absolute left-0 z-50 mt-2 w-64 rounded-xl border border-slate-800 bg-slate-900 py-2 shadow-2xl"
+                >
+                  {TRANSACTION_VIEWS.map((item) => (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      role="menuitem"
+                      className={menuLinkClass(pathname === item.href)}
+                      onClick={closeMenus}
+                    >
+                      {item.label}
+                    </Link>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+
+            {/* Tools */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => toggleDropdown('tools')}
+                className={hubButtonClass(onToolsHub)}
+                aria-expanded={activeDropdown === 'tools'}
+                aria-haspopup="menu"
+              >
+                <span>🛠️ Tools</span>
+                <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+              </button>
+              {activeDropdown === 'tools' ? (
+                <div
+                  role="menu"
+                  className="absolute left-0 z-50 mt-2 w-56 rounded-xl border border-slate-800 bg-slate-900 py-2 shadow-2xl"
+                >
+                  {TOOLS_VIEWS.map((item) => (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      role="menuitem"
+                      className={menuLinkClass(
+                        pathname === item.href || pathname.startsWith(item.href + '/')
+                      )}
+                      onClick={closeMenus}
+                    >
+                      {item.label}
+                    </Link>
+                  ))}
+                </div>
+              ) : null}
+            </div>
           </nav>
         </div>
 
-        {/* Utility Actions & User Menu */}
-        <div className="flex items-center gap-3 md:gap-4">
-          <button
-            type="button"
-            className="relative rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-800 hover:text-white"
-            aria-label="Notifications"
-          >
-            <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-amber-500" />
-            <Bell className="h-4 w-4" />
-          </button>
-
-          <div className="relative" ref={menuRef}>
+        {/* RIGHT: Tier badge → bell → account */}
+        <div className="flex items-center gap-2 md:gap-3">
+          <div className="relative hidden sm:block">
             <button
               type="button"
-              onClick={() => setDropdownOpen((v) => !v)}
-              className="flex items-center gap-2 rounded-full bg-slate-800 px-2.5 py-1.5 transition-colors hover:bg-slate-700 md:px-3"
-              aria-expanded={dropdownOpen}
-              aria-haspopup="menu"
+              onClick={() => toggleDropdown('tier')}
+              className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs font-bold text-amber-400 shadow-sm transition hover:bg-amber-500/20"
+              aria-expanded={activeDropdown === 'tier'}
+              aria-haspopup="dialog"
             >
-              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-600 text-xs font-bold text-white">
-                {initials}
-              </span>
-              <span className="hidden text-sm font-medium sm:inline">
-                {user?.display_name || user?.name || 'Personal Account'}
-              </span>
-              <ChevronDown className="hidden h-3.5 w-3.5 text-slate-400 sm:block" />
+              <span aria-hidden>{tierIcon}</span>
+              <span>{tierLabel}</span>
             </button>
 
-            {dropdownOpen ? (
+            {activeDropdown === 'tier' ? (
               <div
-                role="menu"
-                className="absolute right-0 z-50 mt-2 w-56 rounded-lg border border-slate-700 bg-slate-800 py-1 text-sm shadow-xl"
+                role="dialog"
+                aria-label="Tier progress"
+                className="absolute right-0 z-50 mt-2 w-72 rounded-2xl border border-slate-800 bg-slate-900 p-4 text-slate-200 shadow-2xl"
               >
-                <div className="border-b border-slate-700 px-4 py-2 text-xs font-semibold text-amber-400">
-                  {planLabel}
+                <div className="mb-3 flex items-center justify-between border-b border-slate-800 pb-3">
+                  <div className="flex items-center gap-2">
+                    <span className="text-base" aria-hidden>
+                      {tierIcon}
+                    </span>
+                    <h4 className="text-sm font-bold text-amber-400">{tierLabel}</h4>
+                  </div>
+                  <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-400">
+                    {accountTierLabel === 'Free / Beta' ? 'Beta Status' : 'Active Status'}
+                  </span>
                 </div>
-                <p className="truncate px-4 py-1.5 text-[11px] text-slate-500">{user?.email}</p>
-                <Link
-                  href="/settings"
-                  role="menuitem"
-                  className="flex items-center gap-2 px-4 py-2 text-slate-200 hover:bg-slate-700"
-                  onClick={() => setDropdownOpen(false)}
-                >
-                  <Settings className="h-3.5 w-3.5" />
-                  Account Settings
-                </Link>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="flex w-full items-center gap-2 px-4 py-2 text-left text-slate-200 hover:bg-slate-700"
-                  onClick={handleInstallApp}
-                >
-                  <Smartphone className="h-3.5 w-3.5" />
-                  Install App
-                </button>
-                <a
-                  href="/presentation-user-guide.html"
-                  role="menuitem"
-                  className="flex items-center gap-2 px-4 py-2 text-slate-200 hover:bg-slate-700"
-                  onClick={() => setDropdownOpen(false)}
-                >
-                  <Monitor className="h-3.5 w-3.5" />
-                  Presentation Mode
-                </a>
-                <div className="my-1 border-t border-slate-700" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="flex w-full items-center gap-2 px-4 py-2 text-left text-red-400 hover:bg-slate-700"
-                  onClick={() => {
-                    setDropdownOpen(false);
-                    logout.mutate();
-                  }}
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  Log Out
-                </button>
+
+                <div className="space-y-2 text-xs">
+                  <div className="flex justify-between text-slate-400">
+                    <span>Ledger Completion:</span>
+                    <span className="font-medium text-white">On Schedule (7th)</span>
+                  </div>
+                  <div className="flex justify-between text-slate-400">
+                    <span>System Consistency:</span>
+                    <span className="font-bold text-amber-400">100%</span>
+                  </div>
+                </div>
+
+                <div className="mt-4 border-t border-slate-800 pt-3 text-[11px] leading-relaxed text-slate-400">
+                  Maintained by logging in active account status and finalizing bucket ledger
+                  allocations monthly.
+                </div>
               </div>
             ) : null}
           </div>
+
+          <button
+            type="button"
+            className="relative rounded-xl border border-transparent p-2 text-slate-400 transition hover:border-slate-800 hover:bg-slate-900 hover:text-white"
+            aria-label="Notifications"
+          >
+            <Bell className="h-4 w-4" />
+            <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-amber-400" />
+          </button>
+
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => toggleDropdown('account')}
+              className="flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-900 px-3 py-1.5 text-sm font-medium transition hover:bg-slate-800"
+              aria-expanded={activeDropdown === 'account'}
+              aria-haspopup="menu"
+            >
+              <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600 text-[10px] font-bold text-white">
+                {initials}
+              </span>
+              <span className="hidden sm:inline">Personal Account</span>
+              <ChevronDown className="hidden h-3.5 w-3.5 text-slate-400 sm:block" />
+            </button>
+
+            {activeDropdown === 'account' ? (
+              <div
+                role="menu"
+                className="absolute right-0 z-50 mt-2 w-56 rounded-xl border border-slate-800 bg-slate-900 py-2 shadow-2xl"
+              >
+                <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2 text-xs text-slate-400">
+                  <span>Account Tier:</span>
+                  <span className="font-bold text-emerald-400">{accountTierLabel}</span>
+                </div>
+                {user?.email ? (
+                  <p className="truncate border-b border-slate-800 px-4 py-1.5 text-[11px] text-slate-500">
+                    {user.email}
+                  </p>
+                ) : null}
+                <Link
+                  href="/settings"
+                  role="menuitem"
+                  className="block px-4 py-2 text-sm text-slate-300 hover:bg-slate-800 hover:text-white"
+                  onClick={closeMenus}
+                >
+                  ⚙️ Profile & Settings
+                </Link>
+                <Link
+                  href="/upgrade"
+                  role="menuitem"
+                  className="block px-4 py-2 text-sm font-semibold text-emerald-400 hover:bg-slate-800"
+                  onClick={closeMenus}
+                >
+                  🚀 Upgrade Plan
+                </Link>
+                <a
+                  href="/presentation-user-guide.html"
+                  role="menuitem"
+                  className="block px-4 py-2 text-sm text-slate-300 hover:bg-slate-800 hover:text-white"
+                  onClick={closeMenus}
+                >
+                  👁️ Present Mode
+                </a>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="block w-full px-4 py-2 text-left text-sm text-slate-300 hover:bg-slate-800 hover:text-white"
+                  onClick={handleInstallApp}
+                >
+                  📱 Install App
+                </button>
+                <div className="mt-1 border-t border-slate-800 pt-1">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="w-full px-4 py-2 text-left text-sm font-medium text-rose-400 hover:bg-slate-800"
+                    onClick={() => {
+                      closeMenus();
+                      logout.mutate();
+                    }}
+                  >
+                    Log Out
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+
+          <button
+            type="button"
+            className="rounded-lg p-2 text-slate-300 hover:bg-slate-800 md:hidden"
+            aria-label={mobileOpen ? 'Close menu' : 'Open menu'}
+            aria-expanded={mobileOpen}
+            onClick={() => setMobileOpen((v) => !v)}
+          >
+            {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+          </button>
         </div>
       </div>
+
+      {mobileOpen ? (
+        <div className="space-y-1 border-t border-slate-800 bg-slate-950 px-4 py-3 md:hidden">
+          <p className="px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+            Dashboard
+          </p>
+          {DASHBOARD_VIEWS.map((item) => (
+            <Link
+              key={item.href}
+              href={item.href}
+              className="block rounded-lg px-3 py-2 text-sm text-slate-200 hover:bg-slate-800"
+              onClick={closeMenus}
+            >
+              {item.label}
+            </Link>
+          ))}
+          <p className="px-3 pt-2 text-[11px] font-semibold uppercase tracking-wider text-emerald-500/80">
+            Transactions
+          </p>
+          {TRANSACTION_VIEWS.map((item) => (
+            <Link
+              key={item.href}
+              href={item.href}
+              className="block rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-800"
+              onClick={closeMenus}
+            >
+              {item.label}
+            </Link>
+          ))}
+          <p className="px-3 pt-2 text-[11px] font-semibold uppercase tracking-wider text-amber-500/80">
+            Tools
+          </p>
+          {TOOLS_VIEWS.map((item) => (
+            <Link
+              key={item.href}
+              href={item.href}
+              className="block rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-800"
+              onClick={closeMenus}
+            >
+              {item.label}
+            </Link>
+          ))}
+        </div>
+      ) : null}
     </header>
   );
 }

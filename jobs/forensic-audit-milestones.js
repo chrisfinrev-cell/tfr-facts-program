@@ -8,6 +8,10 @@
  * PM2: cron_restart "15 14 * * *" (2:15 PM UTC) — see ecosystem.config.js
  */
 
+if (require.main === module) {
+  require('../config/loadEnv')({ tfrJob: true });
+}
+
 const { Pool } = require('pg');
 const { sendAuditReminderEmail } = require('../services/auditEmailService');
 

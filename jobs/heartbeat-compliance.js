@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Heartbeat Compliance System — Monthly Heartbeat v2
+ * Heartbeat Compliance System — Monthly Audit v2
  *
  * The 7th Rule:
  *   - All affiliates must complete Monthly Check-In by the 7th of each month.
@@ -55,13 +55,13 @@ function heartbeatReminderEmail({ firstName, daysLeft, monthLabel, isUrgent = fa
     <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;background:#0a0f1a;color:#e0e0e0;padding:32px;border-radius:12px;">
       <div style="text-align:center;margin-bottom:28px;">
         <span style="font-size:2rem;">🏛️</span>
-        <h1 style="color:#d4af37;font-size:1.4rem;margin:8px 0;">Monthly Heartbeat Required</h1>
+        <h1 style="color:#d4af37;font-size:1.4rem;margin:8px 0;">Monthly Audit Required</h1>
         <p style="color:#9ca3af;margin:0;">${monthLabel} Check-In</p>
       </div>
 
       <p style="line-height:1.6;">Hi ${firstName},</p>
       <p style="line-height:1.6;">
-        Your <strong style="color:#d4af37;">Monthly Heartbeat Check-In</strong> for ${monthLabel} is due by the <strong>7th</strong>.
+        Your <strong style="color:#d4af37;">Monthly Audit Check-In</strong> for ${monthLabel} is due by the <strong>7th</strong>.
         ${!isUrgent ? `You have <strong style="color:#10b981;">${daysLeft} day${daysLeft !== 1 ? 's' : ''}</strong> to complete it.` : ''}
       </p>
 
@@ -88,7 +88,7 @@ function heartbeatReminderEmail({ firstName, daysLeft, monthLabel, isUrgent = fa
         <a href="${APP_URL}/affiliate-heartbeat"
            style="display:inline-block;background:#d4af37;color:#0a0f1a;padding:14px 32px;
                   border-radius:8px;font-weight:700;text-decoration:none;font-size:1rem;">
-          Complete My Heartbeat →
+          Complete My Monthly Audit →
         </a>
       </div>
 
@@ -106,12 +106,12 @@ function heartbeatEscrowEmail({ firstName, monthLabel, escrowAmountDollars, cons
       <div style="text-align:center;margin-bottom:28px;">
         <span style="font-size:2rem;">🔒</span>
         <h1 style="color:#f59e0b;font-size:1.4rem;margin:8px 0;">Commissions Moved to Escrow</h1>
-        <p style="color:#9ca3af;margin:0;">${monthLabel} Heartbeat Missed</p>
+        <p style="color:#9ca3af;margin:0;">${monthLabel} Monthly Audit Missed</p>
       </div>
 
       <p>Hi ${firstName},</p>
       <p style="line-height:1.6;">
-        You did not complete your ${monthLabel} Heartbeat by the 7th.
+        You did not complete your ${monthLabel} Monthly Audit by the 7th.
         Your pending commissions (<strong style="color:#f59e0b;">$${escrowAmountDollars}</strong>) have been
         placed in <strong style="color:#f59e0b;">Escrow</strong>.
       </p>
@@ -132,7 +132,7 @@ function heartbeatEscrowEmail({ firstName, monthLabel, escrowAmountDollars, cons
       <div style="background:#1a2035;border:1px solid #d4af37;border-radius:8px;padding:16px;margin:20px 0;">
         <h3 style="color:#d4af37;margin:0 0 8px 0;font-size:0.95rem;">✅ How to Release Your Escrow</h3>
         <p style="color:#d1d5db;margin:0;font-size:0.9rem;">
-          Complete your Heartbeat at any time — even late — and your escrowed commissions will be
+          Complete your Monthly Audit at any time — even late — and your escrowed commissions will be
           released immediately. Your status resets to Active.
         </p>
       </div>
@@ -141,7 +141,7 @@ function heartbeatEscrowEmail({ firstName, monthLabel, escrowAmountDollars, cons
         <a href="${APP_URL}/affiliate-heartbeat"
            style="display:inline-block;background:#d4af37;color:#0a0f1a;padding:14px 32px;
                   border-radius:8px;font-weight:700;text-decoration:none;font-size:1rem;">
-          Complete Late Heartbeat →
+          Complete Late Monthly Audit →
         </a>
       </div>
 
@@ -165,13 +165,13 @@ function heartbeatDay60WarningEmail({ firstName, escrowAmountDollars, consecutiv
       <p style="line-height:1.6;">
         Your commissions (<strong style="color:#f59e0b;">$${escrowAmountDollars}</strong>) have been in Escrow
         for <strong>60 days</strong>. You are currently at
-        <strong style="color:#ef4444;">${consecutiveMissed} of ${maxMisses} consecutive missed Heartbeats</strong>.
+        <strong style="color:#ef4444;">${consecutiveMissed} of ${maxMisses} consecutive missed Monthly Audits</strong>.
       </p>
 
       <div style="background:#2d1b1b;border:2px solid #ef4444;border-radius:8px;padding:20px;margin:24px 0;">
         <h3 style="color:#ef4444;margin:0 0 12px 0;">🚨 ${daysUntilForfeiture} Days Until Permanent Forfeiture</h3>
         <p style="color:#fca5a5;line-height:1.6;margin:0;">
-          If you do not complete your Monthly Heartbeat, your escrowed commissions will be
+          If you do not complete your Monthly Audit, your escrowed commissions will be
           <strong>permanently forfeited</strong> and routed to the Company Treasury Node.
           This action is <strong>irreversible</strong>.
         </p>
@@ -180,7 +180,7 @@ function heartbeatDay60WarningEmail({ firstName, escrowAmountDollars, consecutiv
       <div style="background:#1a2035;border:1px solid #10b981;border-radius:8px;padding:16px;margin:20px 0;">
         <h3 style="color:#10b981;margin:0 0 8px 0;font-size:0.95rem;">✅ Recover Your Commissions Now</h3>
         <p style="color:#d1d5db;margin:0;font-size:0.9rem;">
-          Complete your Heartbeat today and all escrowed commissions will be released immediately.
+          Complete your Monthly Audit today and all escrowed commissions will be released immediately.
           Your streak resets, your status restores to Active.
         </p>
       </div>
@@ -206,12 +206,12 @@ function heartbeatForfeitureNoticeEmail({ firstName, forfeitedAmountDollars }) {
       <div style="text-align:center;margin-bottom:28px;">
         <span style="font-size:2rem;">💀</span>
         <h1 style="color:#ef4444;font-size:1.4rem;margin:8px 0;">Commission Forfeiture Executed</h1>
-        <p style="color:#9ca3af;margin:0;">90-Day Cliff — 3 Consecutive Missed Heartbeats</p>
+        <p style="color:#9ca3af;margin:0;">90-Day Cliff — 3 Consecutive Missed Monthly Audits</p>
       </div>
 
       <p>Hi ${firstName},</p>
       <p style="line-height:1.6;">
-        You have missed <strong>3 consecutive Monthly Heartbeats</strong>. As per The Freedom Engine
+        You have missed <strong>3 consecutive Monthly Audits</strong>. As per The Freedom Engine
         Agreement, your escrowed commissions of
         <strong style="color:#ef4444;">$${forfeitedAmountDollars}</strong> have been
         <strong>permanently forfeited</strong> and routed to the Company Master Node.
@@ -248,12 +248,12 @@ function heartbeatEscrowReleasedEmail({ firstName, releasedAmountDollars, monthL
       <div style="text-align:center;margin-bottom:28px;">
         <span style="font-size:2rem;">✅</span>
         <h1 style="color:#10b981;font-size:1.4rem;margin:8px 0;">Escrow Released — You're Back!</h1>
-        <p style="color:#9ca3af;margin:0;">${monthLabel} Late Heartbeat Completed</p>
+        <p style="color:#9ca3af;margin:0;">${monthLabel} Late Monthly Audit Completed</p>
       </div>
 
       <p>Hi ${firstName},</p>
       <p style="line-height:1.6;">
-        You completed your ${monthLabel} Heartbeat (late submission accepted).
+        You completed your ${monthLabel} Monthly Audit (late submission accepted).
         Your escrowed commissions of <strong style="color:#10b981;">$${releasedAmountDollars}</strong>
         have been <strong>released</strong> back to your pending wallet.
       </p>
@@ -261,7 +261,7 @@ function heartbeatEscrowReleasedEmail({ firstName, releasedAmountDollars, monthL
       <div style="background:#1a2e1a;border:1px solid #10b981;border-radius:8px;padding:16px;margin:20px 0;">
         <p style="color:#10b981;margin:0;">
           ✅ <strong>Account restored to Active status</strong><br>
-          Your consecutive-miss counter has been reset. Complete your next Heartbeat by the 7th to stay current.
+          Your consecutive-miss counter has been reset. Complete your next Monthly Audit by the 7th to stay current.
         </p>
       </div>
 
@@ -298,7 +298,7 @@ function squadHealthReportEmail({ firstName, monthLabel, daysLeft, teamRows, anc
   const anchorBanner = anchorAlert ? `
     <div style="background:#2d1b00;border:2px solid #f59e0b;border-radius:8px;padding:16px;margin:20px 0;">
       <p style="color:#f59e0b;margin:0;font-weight:700;">
-        🚨 ANCHOR AT RISK: One or more of your Level 5 Anchors has not yet completed their Heartbeat.
+        🚨 ANCHOR AT RISK: One or more of your Level 5 Anchors has not yet completed their Monthly Audit.
         If they miss the deadline, your next Phase expansion may re-lock.
       </p>
     </div>
@@ -309,12 +309,12 @@ function squadHealthReportEmail({ firstName, monthLabel, daysLeft, teamRows, anc
       <div style="text-align:center;margin-bottom:28px;">
         <span style="font-size:2rem;">📋</span>
         <h1 style="color:#d4af37;font-size:1.4rem;margin:8px 0;">Squad Compliance Alert</h1>
-        <p style="color:#9ca3af;margin:0;">Day 5 of 7 — ${monthLabel} Heartbeat Window</p>
+        <p style="color:#9ca3af;margin:0;">Day 5 of 7 — ${monthLabel} Monthly Audit Window</p>
       </div>
 
       <p>Hi ${firstName},</p>
       <p style="line-height:1.6;">
-        <strong style="color:#f59e0b;">${daysLeft} days remaining</strong> in the ${monthLabel} Heartbeat window.
+        <strong style="color:#f59e0b;">${daysLeft} days remaining</strong> in the ${monthLabel} Monthly Audit window.
         Here's your squad's current compliance status:
       </p>
 
@@ -328,7 +328,7 @@ function squadHealthReportEmail({ firstName, monthLabel, daysLeft, teamRows, anc
               <th style="padding:12px;color:#d4af37;text-align:left;font-weight:600;font-size:0.85rem;">Name</th>
               <th style="padding:12px;color:#d4af37;text-align:left;font-weight:600;font-size:0.85rem;">Email</th>
               <th style="padding:12px;color:#d4af37;text-align:left;font-weight:600;font-size:0.85rem;">Level</th>
-              <th style="padding:12px;color:#d4af37;text-align:left;font-weight:600;font-size:0.85rem;">Heartbeat</th>
+              <th style="padding:12px;color:#d4af37;text-align:left;font-weight:600;font-size:0.85rem;">Monthly Audit</th>
             </tr>
           </thead>
           <tbody>
@@ -341,7 +341,7 @@ function squadHealthReportEmail({ firstName, monthLabel, daysLeft, teamRows, anc
         <a href="${APP_URL}/affiliate-heartbeat"
            style="display:inline-block;background:#d4af37;color:#0a0f1a;padding:12px 28px;
                   border-radius:8px;font-weight:700;text-decoration:none;">
-          Complete My Heartbeat
+          Complete My Monthly Audit
         </a>
       </div>
 
@@ -359,14 +359,14 @@ function familyLegacyAlertEmail({ sponsorFirstName, memberName, memberEmail, mon
       <div style="text-align:center;margin-bottom:28px;">
         <span style="font-size:2rem;">👨‍👩‍👧</span>
         <h1 style="color:#d4af37;font-size:1.4rem;margin:8px 0;">Family Legacy Alert</h1>
-        <p style="color:#9ca3af;margin:0;">${monthLabel} Heartbeat Window</p>
+        <p style="color:#9ca3af;margin:0;">${monthLabel} Monthly Audit Window</p>
       </div>
 
       <p>Hi ${sponsorFirstName},</p>
       <p style="line-height:1.6;">
         Your Family Legacy member <strong style="color:#d4af37;">${memberName}</strong>
         (${memberEmail}) has <strong style="color:#f59e0b;">not yet completed</strong> their
-        ${monthLabel} Heartbeat with <strong>${daysLeft} days remaining</strong>.
+        ${monthLabel} Monthly Audit with <strong>${daysLeft} days remaining</strong>.
       </p>
 
       <div style="background:#1a2035;border:1px solid #7c3aed;border-radius:8px;padding:16px;margin:20px 0;">
@@ -450,7 +450,7 @@ async function runDay1Reminders(pool) {
       try {
         await sendEmail(
           aff.email,
-          `🏛️ ${monthLabel} Heartbeat is Open — Complete by the 7th`,
+          `🏛️ ${monthLabel} Monthly Audit is Open — Complete by the 7th`,
           heartbeatReminderEmail({ firstName, daysLeft, monthLabel, isUrgent: false })
         );
         sent++;
@@ -797,7 +797,7 @@ async function releaseEscrow(affiliateId, monthYear, pool) {
       try {
         await sendEmail(
           aff.email,
-          `✅ Escrow Released — ${monthLabel} Heartbeat Accepted`,
+          `✅ Escrow Released — ${monthLabel} Monthly Audit Accepted`,
           heartbeatEscrowReleasedEmail({ firstName, releasedAmountDollars: releasedDollars, monthLabel })
         );
       } catch (emailErr) {
@@ -993,7 +993,7 @@ async function runSquadHealthReport(pool) {
       try {
         await sendEmail(
           leader.email,
-          `📋 Action Required: Squad Compliance Alert [2 Days Left to Complete Heartbeat]`,
+          `📋 Action Required: Squad Compliance Alert [2 Days Left to Complete Monthly Audit]`,
           squadHealthReportEmail({ firstName, monthLabel, daysLeft, teamRows, anchorAlert })
         );
         sentCount++;
@@ -1009,7 +1009,7 @@ async function runSquadHealthReport(pool) {
         try {
           await sendEmail(
             child.email,
-            `⏰ 2 Days Left — Complete Your ${monthLabel} Heartbeat Now`,
+            `⏰ 2 Days Left — Complete Your ${monthLabel} Monthly Audit Now`,
             heartbeatReminderEmail({ firstName: childFirstName, daysLeft, monthLabel, isUrgent: true })
           );
         } catch (err) {
@@ -1068,7 +1068,7 @@ async function runFamilyTagAlerts(pool) {
       try {
         await sendEmail(
           member.sponsor_email,
-          `👨‍👩‍👧 Family Legacy Alert: ${member.child_name} Heartbeat Pending`,
+          `👨‍👩‍👧 Family Legacy Alert: ${member.child_name} Monthly Audit Pending`,
           familyLegacyAlertEmail({
             sponsorFirstName,
             memberName: member.child_name,

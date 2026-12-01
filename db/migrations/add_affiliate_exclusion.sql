@@ -6,6 +6,12 @@ ALTER TABLE users
 ALTER TABLE users
   ADD COLUMN IF NOT EXISTS is_affiliate_disabled BOOLEAN NOT NULL DEFAULT FALSE;
 
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS affiliate_code VARCHAR(64);
+
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS monthly_invites_remaining INT DEFAULT 5;
+
 -- Keep EXCLUDED in affiliate_tier; boolean mirrors for fast gating
 UPDATE users
 SET is_affiliate_disabled = TRUE,

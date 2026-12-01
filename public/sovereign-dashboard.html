@@ -140,6 +140,7 @@
     ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 3px; }
   </style>
   <script defer src="/nav-bar.js"></script>
+  <script src="/js/session-identity.js"></script>
 </head>
 <body class="min-h-screen">
 
@@ -150,8 +151,8 @@
       <h2 class="text-xl font-bold mb-2">Sign In to Access Your Sovereign Dashboard</h2>
       <p class="text-gray-400 text-sm mb-6">The Sovereign Command Center requires an active affiliate account.</p>
       <div class="flex flex-col gap-3">
-        <a href="/login.html" class="btn-gold block py-3 rounded-xl text-sm text-center">Sign In</a>
-        <a href="/signup.html" class="btn-outline block py-2.5 rounded-xl text-sm text-center">Create Account</a>
+        <a href="/login.html?next=/sovereign-dashboard.html" class="btn-gold block py-3 rounded-xl text-sm text-center">Sign In</a>
+        <a href="/signup.html?next=/sovereign-dashboard.html" class="btn-outline block py-2.5 rounded-xl text-sm text-center">Create Account</a>
       </div>
     </div>
   </div>
@@ -263,7 +264,7 @@
 
               <!-- Heartbeat Status -->
               <div class="flex flex-col">
-                <div class="text-xs text-gray-400 font-semibold uppercase tracking-wide mb-2">💓 Monthly Heartbeat</div>
+                <div class="text-xs text-gray-400 font-semibold uppercase tracking-wide mb-2">💓 Monthly Audit</div>
                 <div id="heartbeat-status-block">
                   <div id="heartbeat-complete" style="display:none;" class="flex items-center gap-2">
                     <span class="text-green-400 text-lg">✓</span>
@@ -416,7 +417,7 @@
             </div>
             <!-- Legend -->
             <div class="flex flex-wrap gap-4 mt-4 pt-3 border-t text-xs text-gray-500" style="border-color:rgba(255,255,255,0.06);">
-              <span class="flex items-center gap-1.5"><span class="shield-green">🛡</span> Heartbeat complete + active subscription</span>
+              <span class="flex items-center gap-1.5"><span class="shield-green">🛡</span> Monthly Audit complete + active subscription</span>
               <span class="flex items-center gap-1.5"><span class="shield-yellow">🛡</span> Logged in but audit pending</span>
               <span class="flex items-center gap-1.5"><span class="shield-red">🛡</span> Past 7th · inactive or subscription lapsed</span>
             </div>
@@ -569,7 +570,7 @@
       } else if (!hb.this_month_complete) {
         const today = new Date().getDate();
         if (today >= 5) { // warn a couple days before the 7th
-          text.textContent = `⚠️ Complete your Heartbeat Audit by the 7th — ${hb.due_date}`;
+          text.textContent = `⚠️ Complete your Monthly Audit by the 7th — ${hb.due_date}`;
           link.textContent = 'Mark Complete →';
           link.href = '#';
           link.onclick = (e) => { e.preventDefault(); markHeartbeat(); };
@@ -956,20 +957,50 @@
 
     async function init() {
       try {
-        const r = await fetch('/api/affiliate/sovereign-dashboard', {
-          credentials: 'include'
+        const identity =
+          (window.FACTS_SESSION && (await window.FACTS_SESSION.resolveSessionIdentity())) ||
+          null;
+
+        if (!identity) {
+          document.getElementById('loading-screen').style.display = 'none';
+          document.getElementById('auth-gate').style.display = 'flex';
+          return;
+        }
+
+        const headers =
+          (window.FACTS_SESSION && window.FACTS_SESSION.authHeaders()) ||
+          { Accept: 'application/json' };
+        const url =
+          (window.FACTS_SESSION &&
+            window.FACTS_SESSION.apiUrl('/api/affiliate/sovereign-dashboard', identity)) ||
+          '/api/affiliate/sovereign-dashboard';
+
+        const r = await fetch(url, {
+          credentials: 'include',
+          headers
         });
 
         document.getElementById('loading-screen').style.display = 'none';
 
         if (r.status === 401) {
-          document.getElementById('auth-gate').style.display = 'flex';
+          // Identity exists locally but server rejected — do not bounce to login mid-program.
+          // Retry once with email-only workspace resolution already applied above; then soft-fail.
+          document.getElementById('not-affiliate-gate').style.display = 'flex';
+          const copy = document.querySelector('#not-affiliate-gate h2');
+          const sub = document.querySelector('#not-affiliate-gate p');
+          if (copy) copy.textContent = 'Could not open Command Center';
+          if (sub) {
+            sub.textContent =
+              'You are already signed in as ' +
+              (identity.email || 'this account') +
+              '. Return to The Freedom Engine dashboard and try again, or join if you are not enrolled yet.';
+          }
           return;
         }
 
         const data = await r.json();
 
-        if (!data.authenticated) {
+        if (!data.authenticated && !identity) {
           document.getElementById('auth-gate').style.display = 'flex';
           return;
         }

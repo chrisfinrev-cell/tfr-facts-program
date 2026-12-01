@@ -112,23 +112,113 @@ async function getMonthlyBucketDepositsCents(pool, userId) {
 }
 
 async function getMonthlyBucketSpendCents(pool, userId) {
-  return sumAllocationsByBucket(pool, userId, 'expense');
+  // Split expenses → transaction_allocations; single-bucket expenses → category_id only.
+  const fromAllocations = await sumAllocationsByBucket(pool, userId, 'expense');
+  const direct = await sumDirectExpenseByBucket(pool, userId);
+  const byBucket = emptyBuckets();
+  for (const slug of CANONICAL_PILLARS) {
+    byBucket[slug] = (fromAllocations[slug] || 0) + (direct[slug] || 0);
+  }
+  return byBucket;
+}
+
+async function sumDirectExpenseByBucket(pool, userId) {
+  const shape = await getSchemaShape(pool);
+  const eom = shape.skipEom ? `AND COALESCE(t.payment_method, '') <> 'EOM Sweep'` : '';
+  const { rows: colRows } = await pool.query(
+    `SELECT column_name FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'transactions'
+        AND column_name IN ('amount_cents', 'amount', 'is_split')`
+  );
+  const cols = new Set(colRows.map((r) => r.column_name));
+  const centsExpr = cols.has('amount_cents')
+    ? 't.amount_cents'
+    : 'ROUND((t.amount::numeric) * 100)';
+  const notSplit = cols.has('is_split')
+    ? 'AND (t.is_split IS NOT TRUE)'
+    : '';
+
+  const { rows } = await pool.query(
+    `SELECT
+       CASE
+         WHEN c.slug IN ('nec', 'necessities') THEN 'necessities'
+         WHEN c.slug = 'save' THEN 'reserve'
+         WHEN c.slug IN ('ff', 'financial-freedom') THEN 'growth'
+         ELSE c.slug
+       END AS bucket_slug,
+       COALESCE(SUM(${centsExpr}), 0)::INTEGER AS total_cents
+     FROM transactions t
+     JOIN categories c ON c.id = t.category_id
+     WHERE t.user_id = $1
+       AND t.type = 'expense'
+       AND t.category_id IS NOT NULL
+       ${notSplit}
+       AND DATE_TRUNC('month', ${shape.txnDate}) = DATE_TRUNC('month', CURRENT_DATE)
+       ${eom}
+     GROUP BY 1`,
+    [userId]
+  );
+
+  const byBucket = emptyBuckets();
+  for (const row of rows) {
+    const slug = normalizeBucketSlug(row.bucket_slug);
+    if (slug) byBucket[slug] = parseInt(row.total_cents, 10);
+  }
+  return byBucket;
 }
 
 async function getTargetPctByBucket(pool, userId) {
-  const { rows } = await pool.query(
-    `SELECT c.slug, ua.percentage
-       FROM user_allocations ua
-       JOIN categories c ON c.id = ua.category_id
-      WHERE ua.user_id = $1
-        AND COALESCE(ua.is_temporary, false) = false`,
-    [userId]
-  );
-  const by = emptyBuckets();
-  for (const row of rows) {
-    const slug = normalizeBucketSlug(row.slug);
-    if (slug) by[slug] = Number(row.percentage);
-  }
+  const defaults = {
+    necessities: 50,
+    reserve: 10,
+    velocity: 10,
+    growth: 10,
+    lifestyle: 10,
+    legacy: 10
+  };
+  const by = { ...defaults };
+
+  try {
+    const { rows } = await pool.query(
+      `SELECT c.slug, ac.percentage
+         FROM allocation_config ac
+         JOIN categories c ON c.id = ac.category_id`
+    );
+    for (const row of rows) {
+      const slug = normalizeBucketSlug(row.slug);
+      if (slug) by[slug] = Number(row.percentage);
+    }
+  } catch (_) { /* lean schema may lack allocation_config */ }
+
+  try {
+    const { rows } = await pool.query(
+      `SELECT c.slug, ua.percentage
+         FROM user_allocations ua
+         JOIN categories c ON c.id = ua.category_id
+        WHERE ua.user_id = $1
+          AND COALESCE(ua.is_temporary, false) = false`,
+      [userId]
+    );
+    for (const row of rows) {
+      const slug = normalizeBucketSlug(row.slug);
+      if (slug) by[slug] = Number(row.percentage);
+    }
+  } catch (_) { /* optional */ }
+
+  try {
+    const { rows } = await pool.query(
+      `SELECT c.slug, pa.percentage
+         FROM permanent_allocations pa
+         JOIN categories c ON c.id = pa.category_id
+        WHERE pa.user_id = $1`,
+      [userId]
+    );
+    for (const row of rows) {
+      const slug = normalizeBucketSlug(row.slug);
+      if (slug) by[slug] = Number(row.percentage);
+    }
+  } catch (_) { /* optional */ }
+
   return by;
 }
 

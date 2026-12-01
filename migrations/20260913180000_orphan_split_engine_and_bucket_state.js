@@ -1,18 +1,28 @@
 /**
- * 10-tier orphan split engine + default 6-bucket allocation seed.
+ * 10-tier orphan split engine + product 6-bucket allocation seed.
+ * Empty-DB safe: skips ALTER on tables that are not present yet.
  */
 module.exports = {
   name: 'orphan_split_engine_and_bucket_state',
   up: async (client) => {
     await client.query(`
-      ALTER TABLE affiliates
-        ADD COLUMN IF NOT EXISTS orphans_assigned_count INTEGER NOT NULL DEFAULT 0
-    `).catch(() => {});
+      DO $$
+      BEGIN
+        IF EXISTS (
+          SELECT 1 FROM information_schema.tables
+          WHERE table_schema = 'public' AND table_name = 'affiliates'
+        ) THEN
+          ALTER TABLE affiliates
+            ADD COLUMN IF NOT EXISTS orphans_assigned_count INTEGER NOT NULL DEFAULT 0;
+        END IF;
+      END
+      $$;
+    `);
 
     await client.query(`
       ALTER TABLE users
         ADD COLUMN IF NOT EXISTS referred_by_affiliate_id INTEGER
-    `).catch(() => {});
+    `);
 
     await client.query(`
       CREATE TABLE IF NOT EXISTS orphan_assignment_events (

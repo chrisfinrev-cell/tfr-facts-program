@@ -1,7 +1,6 @@
 'use client';
 
 import { Award, Check, ShieldCheck } from 'lucide-react';
-import { DownloadNdaButton } from './DownloadNdaButton';
 
 type SovereignPassportCardProps = {
   founderName: string;
@@ -15,7 +14,6 @@ type SovereignPassportCardProps = {
 export function SovereignPassportCard({
   founderName,
   founderNumber,
-  userId,
   sovereignScore,
   targetMonthsToIndependence,
   onEnterWorkspace
@@ -54,11 +52,6 @@ export function SovereignPassportCard({
           <Check className="h-4 w-4" />
           Beta access granted. Allocation workspace is unlocked.
         </div>
-        {userId ? (
-          <div className="mt-4">
-            <DownloadNdaButton userId={String(userId)} />
-          </div>
-        ) : null}
       </div>
 
       {onEnterWorkspace ? (

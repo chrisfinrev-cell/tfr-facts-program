@@ -978,12 +978,12 @@
       <div class="step-count">STEP 03 / 05 — IDENTITY VERIFICATION</div>
       <div class="hud-tag">Email Required</div>
       <h1>Verify Your Email</h1>
-      <p>Before your 168-Hour Audit begins, confirm your identity. A 6-digit code will be sent to your registered email address.</p>
+      <p>Before your 168-Hour Audit begins, confirm your identity. A 6-digit code is sent automatically to your registered email when you reach this step.</p>
 
       <div id="emailPhaseA">
         <div class="email-verify-box">
           <div>
-            <div class="email-label">Code will be sent to</div>
+            <div class="email-label">Sending code to</div>
             <div class="email-address" id="verifyEmailDisplay">your email</div>
           </div>
           <button onclick="sendEmailOtp()">Send Code</button>
@@ -1109,7 +1109,13 @@ function clearError(id) {
         return;
       }
       if (data.phase_zero_completed_at) {
-        window.location.href = '/app';
+        // Already done — stay on the completion screen (no flash through earlier steps / dashboard bounce).
+        showStep(4);
+        renderCompletionStats(data);
+        var banner = document.getElementById('xpBanner');
+        if (banner) {
+          banner.textContent = 'Phase Zero is already complete. Your 168-Hour Audit is active.';
+        }
         return;
       }
       // Store email for the verification step
@@ -1435,40 +1441,64 @@ function initEmailVerifyStep(email) {
     document.getElementById('verifyEmailDisplay').textContent = email;
     document.getElementById('emailOtpDisplay').textContent = email;
   }
-  // Reset to Phase A (send-code panel)
+  // Reset to Phase A (send-code panel), then auto-fire send on mount
   document.getElementById('emailPhaseA').style.display = 'block';
   document.getElementById('emailPhaseB').style.display = 'none';
   document.getElementById('otpInput').value = '';
   clearError('errEmailA');
   clearError('errEmailB');
+  var info = document.getElementById('infoEmailA');
+  if (info) {
+    info.textContent = '';
+    info.classList.remove('show');
+  }
+  // Automatic trigger as soon as the user enters Step 3
+  sendEmailOtp();
 }
 
 function sendEmailOtp() {
   clearError('errEmailA');
   var btn = document.querySelector('#emailPhaseA button');
-  btn.disabled = true;
-  btn.textContent = 'Sending...';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Sending...';
+  }
 
   fetch('/api/email-verify/send', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include'
   })
-  .then(function(r) { return r.json(); })
-  .then(function(data) {
-    btn.disabled = false;
-    btn.textContent = 'Send Code';
-    if (data.error) { showError('errEmailA', data.error); return; }
+  .then(function(r) { return r.json().then(function(data) { return { status: r.status, data: data }; }); })
+  .then(function(result) {
+    var data = result.data || {};
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Send Code';
+    }
+    if (data.error || result.status >= 400) {
+      // Keep Phase A visible so the user can retry; surface mailer/env errors
+      document.getElementById('emailPhaseA').style.display = 'block';
+      document.getElementById('emailPhaseB').style.display = 'none';
+      showError('errEmailA', data.error || 'Failed to send verification code.');
+      return;
+    }
     document.getElementById('emailOtpDisplay').textContent = verifyEmail;
     document.getElementById('emailPhaseA').style.display = 'none';
     document.getElementById('emailPhaseB').style.display = 'block';
     var info = document.getElementById('infoEmailA');
-    info.textContent = 'Code sent! Check your inbox.';
-    info.classList.add('show');
+    if (info) {
+      info.textContent = 'Code sent! Check your inbox.';
+      info.classList.add('show');
+    }
   })
   .catch(function() {
-    btn.disabled = false;
-    btn.textContent = 'Send Code';
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Send Code';
+    }
+    document.getElementById('emailPhaseA').style.display = 'block';
+    document.getElementById('emailPhaseB').style.display = 'none';
     showError('errEmailA', 'Network error. Try again.');
   });
 }
@@ -1504,10 +1534,11 @@ function confirmEmailOtp() {
 }
 
 function resendEmailOtp() {
-  document.getElementById('emailPhaseA').style.display = 'block';
-  document.getElementById('emailPhaseB').style.display = 'none';
   clearError('errEmailA');
   clearError('errEmailB');
+  document.getElementById('otpInput').value = '';
+  // Re-fire the send endpoint immediately (do not strand user on Phase A)
+  sendEmailOtp();
 }
 
 // ═══════════════════════════════════════
@@ -1549,7 +1580,8 @@ function renderCompletionStats(data) {
 }
 
 function enterDashboard() {
-  window.location.href = '/app';
+  // Prefer Next hub when available; Express non-prod maps /dashboard → /app.
+  window.location.href = '/dashboard';
 }
 </script>
 <script src="/analytics-tracker.js" defer></script>

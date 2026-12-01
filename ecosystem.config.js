@@ -1,43 +1,85 @@
 /**
- * PM2 production process file
- * Usage (Windows PowerShell):
- *   $env:DOTENV_CONFIG_PATH='.env.production'
- *   node -r dotenv/config node_modules/pm2/bin/pm2 start ecosystem.config.js --env production
+ * PM2 production process file (Linux host).
  *
- * Do not pass dotenv_config_path=... as a trailing pm2 arg — pm2 treats it as a script path.
+ * Usage:
+ *   pm2 start ecosystem.config.js
+ *   pm2 save && pm2 startup
+ *
+ * Windows / local (optional):
+ *   $env:DOTENV_CONFIG_PATH='.env.production'
+ *   node -r dotenv/config node_modules/pm2/bin/pm2 start ecosystem.config.js
+ *
+ * Apps:
+ *   facts-money-api          — Express API (server.js)
+ *   facts-money-master-cron  — 1st/7th UTC schedule watcher
+ *   facts-money-backup       — daily 03:00 UTC PG + JSON backup
  */
-require('dotenv').config({ path: require('path').resolve(__dirname, '.env.production') });
-
 module.exports = {
   apps: [
     {
-      name: 'facts-api-server',
-      script: 'server.js',
-      instances: 2, // Scaled down to free host memory
-      exec_mode: 'cluster',
-      env_production: {
-        NODE_ENV: 'production'
-      }
-    },
-    {
-      name: 'sovereign-lens-cron',
-      script: 'jobs/sovereign-lens-nightly.js',
-      cron_restart: '1 0 * * *',
-      autorestart: false,
-      env_production: {
-        NODE_ENV: 'production'
-      }
-    },
-    {
-      // Long-running node-cron worker (daily 08:00 local) — avoids double-send with cron_restart
-      name: 'audit-milestone-worker',
-      script: 'workers/auditCronWorker.js',
+      name: 'facts-money-api',
+      script: 'npm',
+      args: 'run start',
+      cwd: '/opt/facts-money/app',
       instances: 1,
       exec_mode: 'fork',
       autorestart: true,
-      env_production: {
-        NODE_ENV: 'production'
-      }
+      watch: false,
+      max_memory_restart: '512M',
+      kill_timeout: 5000,
+      env: {
+        NODE_ENV: 'production',
+        TZ: 'UTC',
+        PGSSLMODE: 'require'
+      },
+      error_file: '/var/log/pm2/facts-money-api-error.log',
+      out_file: '/var/log/pm2/facts-money-api-out.log',
+      merge_logs: true,
+      time: true
+    },
+    {
+      name: 'facts-money-master-cron',
+      script: 'node',
+      args: 'jobs/master-cron-runner.js --mode=schedule',
+      cwd: '/opt/facts-money/app',
+      instances: 1,
+      exec_mode: 'fork',
+      autorestart: true,
+      watch: false,
+      max_memory_restart: '256M',
+      kill_timeout: 10000,
+      env: {
+        NODE_ENV: 'production',
+        TZ: 'UTC',
+        PGSSLMODE: 'require',
+        MASTER_CRON_MODE: 'schedule'
+      },
+      error_file: '/var/log/pm2/facts-money-master-cron-error.log',
+      out_file: '/var/log/pm2/facts-money-master-cron-out.log',
+      merge_logs: true,
+      time: true
+    },
+    {
+      name: 'facts-money-backup',
+      script: './scripts/run-pg-and-json-backup.sh',
+      cwd: '/opt/facts-money/app',
+      instances: 1,
+      exec_mode: 'fork',
+      autorestart: false,
+      cron_restart: '0 3 * * *',
+      watch: false,
+      max_memory_restart: '512M',
+      kill_timeout: 15000,
+      env: {
+        NODE_ENV: 'production',
+        TZ: 'UTC',
+        PGSSLMODE: 'require',
+        BACKUP_DIR: '/var/backups/facts-money'
+      },
+      error_file: '/var/log/pm2/facts-money-backup-error.log',
+      out_file: '/var/log/pm2/facts-money-backup-out.log',
+      merge_logs: true,
+      time: true
     }
   ]
 };

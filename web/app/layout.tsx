@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { QueryProvider } from '@/providers/QueryProvider';
 import { NdaGate } from '@/components/NdaGate';
-import Footer from '@/components/Footer';
+import { AppChrome } from '@/components/AppChrome';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -15,8 +15,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body className="flex min-h-screen flex-col">
         <QueryProvider>
           <NdaGate>
-            <main className="flex-1">{children}</main>
-            <Footer />
+            <AppChrome>{children}</AppChrome>
           </NdaGate>
         </QueryProvider>
       </body>

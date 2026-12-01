@@ -76,6 +76,17 @@ module.exports = {
         SELECT to_regclass('public.credit_audit_items') AS reg
       `);
       if (legacy.rows[0] && legacy.rows[0].reg) {
+        const docCol = await client.query(`
+          SELECT 1
+          FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'credit_audit_items'
+            AND column_name = 'document_id'
+          LIMIT 1
+        `);
+        const documentExpr = docCol.rows.length
+          ? 'document_id'
+          : 'NULL::integer';
         await client.query(`
           INSERT INTO audit_items (
             id, user_id, document_id, account, bureau, type, details,
@@ -83,7 +94,7 @@ module.exports = {
             analysis_id, item_key, label, creditor, amount, letter_type, meta
           )
           SELECT
-            id, user_id, document_id,
+            id, user_id, ${documentExpr},
             COALESCE(NULLIF(creditor, ''), NULLIF(label, ''), 'Audit item'),
             COALESCE(bureau, ''),
             COALESCE(item_type, 'negative'),
@@ -134,11 +145,21 @@ module.exports = {
 
       // Point debts.audit_item_id at audit_items when possible
       await client.query(`
-        ALTER TABLE debts DROP CONSTRAINT IF EXISTS debts_audit_item_id_fkey
-      `).catch(() => {});
-      await client.query(`
-        ALTER TABLE debts
-          ADD COLUMN IF NOT EXISTS audit_item_id INTEGER
+        DO $$
+        BEGIN
+          IF EXISTS (
+            SELECT 1 FROM information_schema.tables
+            WHERE table_schema = 'public' AND table_name = 'debts'
+          ) THEN
+            BEGIN
+              ALTER TABLE debts DROP CONSTRAINT IF EXISTS debts_audit_item_id_fkey;
+            EXCEPTION WHEN undefined_object THEN
+              NULL;
+            END;
+            ALTER TABLE debts
+              ADD COLUMN IF NOT EXISTS audit_item_id INTEGER;
+          END IF;
+        END $$;
       `);
       await client.query(`
         DO $$

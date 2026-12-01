@@ -14,7 +14,7 @@
  * Run once: node scripts/create-exempt-accounts.js
  */
 
-require('dotenv').config();
+require('../config/loadEnv')();
 const crypto = require('crypto');
 const bcrypt = require('bcrypt');
 const { Pool } = require('pg');

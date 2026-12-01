@@ -589,6 +589,17 @@ async function handleSaveTemporary(req, res) {
   }
 }
 
+// GET /api/allocations — same six-bucket view as /api/categories (read path for dashboards/smoke).
+router.get('/', requireAuth, async (req, res) => {
+  try {
+    const view = await readUserAllocationView(req.userId);
+    res.json(view);
+  } catch (err) {
+    console.error('GET /api/allocations error:', err.message);
+    res.status(500).json({ error: 'Failed to fetch allocations' });
+  }
+});
+
 router.put('/permanent', requireAuth, handleSavePermanent);
 router.put('/temporary', requireAuth, handleSaveTemporary);
 router.put('/', requireAuth, handleSavePermanent);

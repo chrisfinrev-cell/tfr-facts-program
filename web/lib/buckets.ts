@@ -18,6 +18,15 @@ const NAMES: Record<BucketSlug, string> = {
   legacy: 'Legacy'
 };
 
+const DEFAULT_TARGETS: Record<BucketSlug, number> = {
+  necessities: 50,
+  reserve: 10,
+  velocity: 10,
+  growth: 10,
+  lifestyle: 10,
+  legacy: 10
+};
+
 export function formatCents(cents: number): string {
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
@@ -25,30 +34,62 @@ export function formatCents(cents: number): string {
   }).format((cents || 0) / 100);
 }
 
-export function normalizeBuckets(payload: unknown): BucketState[] {
-  const rows = Array.isArray(payload)
-    ? payload
-    : Array.isArray((payload as { buckets?: unknown[] } | null)?.buckets)
-      ? (payload as { buckets: unknown[] }).buckets
-      : [];
+type BucketRowLike = Partial<BucketState> & {
+  bucket_slug?: string;
+  slug?: string;
+  target_pct?: number | string;
+  deposited_cents?: number | string;
+  spent_cents?: number | string;
+  remaining_cents?: number | string;
+  name?: string;
+};
 
+function coerceRows(payload: unknown): BucketRowLike[] {
+  if (Array.isArray(payload)) return payload as BucketRowLike[];
+
+  const obj = payload as {
+    rows?: unknown[];
+    buckets?: unknown;
+  } | null;
+
+  if (Array.isArray(obj?.rows)) return obj.rows as BucketRowLike[];
+
+  if (obj?.buckets && typeof obj.buckets === 'object' && !Array.isArray(obj.buckets)) {
+    return Object.entries(obj.buckets as Record<string, BucketRowLike>).map(([slug, row]) => ({
+      ...row,
+      slug,
+      bucket_slug: slug
+    }));
+  }
+
+  if (Array.isArray(obj?.buckets)) return obj.buckets as BucketRowLike[];
+
+  return [];
+}
+
+export function normalizeBuckets(payload: unknown): BucketState[] {
+  const rows = coerceRows(payload);
   if (rows.length === 0) return DEFAULT_BUCKETS;
 
   return DEFAULT_BUCKETS.map((fallback) => {
     const match = rows.find((row) => {
-      const slug = String((row as { slug?: string; bucket_slug?: string }).slug
-        || (row as { bucket_slug?: string }).bucket_slug
-        || '').toLowerCase();
+      const slug = String(row.slug || row.bucket_slug || '').toLowerCase();
       return slug === fallback.slug;
-    }) as Partial<BucketState> | undefined;
+    });
+
+    const rawTarget = Number(match?.target_pct);
+    const target_pct =
+      Number.isFinite(rawTarget) && rawTarget > 0
+        ? rawTarget
+        : DEFAULT_TARGETS[fallback.slug];
 
     return {
       ...fallback,
       name: match?.name || NAMES[fallback.slug],
-      target_pct: Number(match?.target_pct ?? fallback.target_pct),
-      deposited_cents: Number(match?.deposited_cents ?? 0),
-      spent_cents: Number(match?.spent_cents ?? 0),
-      remaining_cents: Number(match?.remaining_cents ?? 0)
+      target_pct,
+      deposited_cents: Number(match?.deposited_cents ?? 0) || 0,
+      spent_cents: Number(match?.spent_cents ?? 0) || 0,
+      remaining_cents: Number(match?.remaining_cents ?? 0) || 0
     };
   });
 }

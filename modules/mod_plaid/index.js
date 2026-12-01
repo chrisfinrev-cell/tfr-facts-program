@@ -109,7 +109,13 @@ function decrypt(payload) {
 }
 
 // ─── Tier helpers ─────────────────────────────────────────────────────────────
-const PLAID_ALLOWED_TIERS = ['elite', 'business', 'sovereignty', 'sovereign'];
+// Plaid entitlements:
+//   free                         → none (no bank link)
+//   individual / family          → manual (link + Sync Now; NO auto-dump into ledger)
+//   elite / business / sovereign → auto (link + webhook sync + dump into FACTS ledger)
+const PLAID_MANUAL_TIERS = ['individual', 'family', 'pro'];
+const PLAID_AUTO_TIERS = ['elite', 'business', 'sovereignty', 'sovereign'];
+const PLAID_ALLOWED_TIERS = [...PLAID_MANUAL_TIERS, ...PLAID_AUTO_TIERS];
 const SOVEREIGNTY_TIER = 'sovereignty';
 const OWNER_EMAILS = (process.env.OWNER_EMAILS || process.env.FUTURE_GEN_EMAILS || 'ecci2760@gmail.com,ecci2760f@gmail.com,dianes3cps@gmail.com')
   .split(',').map((e) => e.trim().toLowerCase()).filter(Boolean);
@@ -124,17 +130,39 @@ function userTier(user) {
   if (pricing === 'sovereign_executive' || pricing === 'sovereign') return SOVEREIGNTY_TIER;
   if (pricing === 'tfr_elite' || pricing === 'elite') return 'elite';
   if (pricing === 'business_core' || pricing === 'business_bundle' || pricing === 'business') return 'business';
+  if (pricing === 'family' || pricing === 'family_pro' || pricing === 'tfr_family') return 'family';
+  if (
+    pricing === 'tfr_pro' ||
+    pricing === 'individual_pro' ||
+    pricing === 'individual' ||
+    pricing === 'pro'
+  ) {
+    return 'individual';
+  }
 
   const tier = String(user.subscription_tier || user.plan || '').toLowerCase();
   if (tier === 'sovereignty' || tier === 'sovereign') return SOVEREIGNTY_TIER;
   if (tier === 'business') return 'business';
   if (tier === 'elite') return 'elite';
-  if (user.subscription_status === 'active' && user.subscription_plan) return 'elite';
+  if (tier === 'family') return 'family';
+  if (tier === 'individual' || tier === 'pro' || tier === 'paid') return 'individual';
   return 'free';
 }
 
+/** @returns {'none'|'manual'|'auto'} */
+function plaidMode(user) {
+  const tier = userTier(user);
+  if (PLAID_AUTO_TIERS.includes(tier)) return 'auto';
+  if (PLAID_MANUAL_TIERS.includes(tier)) return 'manual';
+  return 'none';
+}
+
 function canAccessPlaid(user) {
-  return PLAID_ALLOWED_TIERS.includes(userTier(user));
+  return plaidMode(user) !== 'none';
+}
+
+function canAutoDumpPlaid(user) {
+  return plaidMode(user) === 'auto';
 }
 
 function requireAuth(req, res, next) {
@@ -174,11 +202,14 @@ function requirePlaidTier(req, res, next) {
   if (!canAccessPlaid(user)) {
     return res.status(403).json({
       error: 'Tier required',
-      message: 'Plaid bank connectivity requires Elite tier or higher.',
+      message:
+        'Plaid bank link is not included on Free. Upgrade to Individual/Family (manual sync) or Elite/Business/Sovereign (auto sync).',
       tier: userTier(user),
+      plaid_mode: 'none',
       required_tiers: PLAID_ALLOWED_TIERS,
     });
   }
+  req.plaidMode = plaidMode(user);
   next();
 }
 
@@ -356,9 +387,11 @@ async function importTxnToCoreLedger(pool, userId, txn, accountMeta) {
   return { ledger_entry_id: ledgerEntryId, core_transaction_id: coreTransactionId };
 }
 
-async function upsertSyncedTransaction(pool, userId, userItemId, txn, accountMeta) {
+async function upsertSyncedTransaction(pool, userId, userItemId, txn, accountMeta, dumpToLedger) {
   const category = txn.personal_finance_category || txn.category || null;
-  const importResult = await importTxnToCoreLedger(pool, userId, txn, accountMeta);
+  const importResult = dumpToLedger
+    ? await importTxnToCoreLedger(pool, userId, txn, accountMeta)
+    : { ledger_entry_id: null, core_transaction_id: null };
 
   const result = await pool.query(
     `INSERT INTO mod_plaid.synced_transactions
@@ -395,7 +428,7 @@ async function upsertSyncedTransaction(pool, userId, userItemId, txn, accountMet
   return result.rows[0];
 }
 
-async function syncTransactionsForItem(client, pool, userItem, accessToken) {
+async function syncTransactionsForItem(client, pool, userItem, accessToken, dumpToLedger) {
   let cursor = userItem.transactions_sync_cursor || null;
   let hasMore = true;
   let batchSynced = 0;
@@ -420,12 +453,26 @@ async function syncTransactionsForItem(client, pool, userItem, accessToken) {
     const data = syncResp.data;
 
     for (const txn of data.added || []) {
-      await upsertSyncedTransaction(pool, userItem.user_id, userItem.id, txn, accountMetaById[txn.account_id]);
+      await upsertSyncedTransaction(
+        pool,
+        userItem.user_id,
+        userItem.id,
+        txn,
+        accountMetaById[txn.account_id],
+        dumpToLedger
+      );
       batchSynced++;
     }
 
     for (const txn of data.modified || []) {
-      await upsertSyncedTransaction(pool, userItem.user_id, userItem.id, txn, accountMetaById[txn.account_id]);
+      await upsertSyncedTransaction(
+        pool,
+        userItem.user_id,
+        userItem.id,
+        txn,
+        accountMetaById[txn.account_id],
+        dumpToLedger
+      );
     }
 
     for (const removedTxn of data.removed || []) {
@@ -525,11 +572,22 @@ async function handleExchangePublicToken(req, res) {
   await mirrorLegacyConnection(pool, user, itemId, encryptedToken, institution_id, institution_name);
 
   let accountsSynced = 0;
+  let transactionsSynced = 0;
+  const mode = plaidMode(user);
   try {
     accountsSynced = await syncBalancesForItem(client, pool, userItem, accessToken);
     await pool.query(`UPDATE users SET bank_linked = true WHERE id = $1`, [user.id]).catch(() => {});
   } catch (err) {
     console.error('[mod_plaid] Balance pull after exchange failed:', err.message);
+  }
+
+  // Auto tiers: pull + dump into FACTS ledger. Manual tiers: wait for Sync Now (no auto-dump).
+  if (mode === 'auto') {
+    try {
+      transactionsSynced = await syncTransactionsForItem(client, pool, userItem, accessToken, true);
+    } catch (err) {
+      console.error('[mod_plaid] Auto transaction sync after exchange failed:', err.message);
+    }
   }
 
   // Never return access_token to the client — only encrypted copy stays in DB
@@ -539,6 +597,8 @@ async function handleExchangePublicToken(req, res) {
     item_id: itemId,
     institution_name: userItem.institution_name || institution_name,
     accounts_synced: accountsSynced,
+    transactions_synced: transactionsSynced,
+    plaid_mode: mode,
   });
 }
 
@@ -579,6 +639,17 @@ async function handlePlaidWebhook(req, res) {
         return;
       }
 
+      const owner = await loadUser(pool, userItem.user_id);
+      // Individual/Family: no webhook auto-dump. Elite/Business/Sovereign only.
+      if (!canAutoDumpPlaid(owner)) {
+        console.log('[mod_plaid] webhook skipped (manual-mode tier)', {
+          itemId,
+          userId: userItem.user_id,
+          mode: plaidMode(owner),
+        });
+        return;
+      }
+
       let accessToken;
       try {
         accessToken = decrypt(userItem.access_token_encrypted);
@@ -588,7 +659,7 @@ async function handlePlaidWebhook(req, res) {
       }
 
       const bal = await syncBalancesForItem(client, pool, userItem, accessToken);
-      const synced = await syncTransactionsForItem(client, pool, userItem, accessToken);
+      const synced = await syncTransactionsForItem(client, pool, userItem, accessToken, true);
       console.log('[mod_plaid] webhook sync complete', { itemId, bal, synced });
     } catch (err) {
       console.error('[mod_plaid] webhook sync error:', err.message);
@@ -619,6 +690,10 @@ async function handleSyncTransactions(req, res) {
 
   let totalSynced = 0;
   let totalBalances = 0;
+  const mode = plaidMode(user);
+  // Manual Sync Now: pull into Plaid tables only (no ledger dump).
+  // Auto tiers: dump into FACTS ledger.
+  const dumpToLedger = mode === 'auto';
 
   for (const userItem of items) {
     let accessToken;
@@ -636,7 +711,13 @@ async function handleSyncTransactions(req, res) {
     }
 
     try {
-      totalSynced += await syncTransactionsForItem(client, pool, userItem, accessToken);
+      totalSynced += await syncTransactionsForItem(
+        client,
+        pool,
+        userItem,
+        accessToken,
+        dumpToLedger
+      );
     } catch (err) {
       console.error('[mod_plaid] Transaction sync failed:', err.message);
     }
@@ -653,6 +734,12 @@ async function handleSyncTransactions(req, res) {
     synced: totalSynced,
     balances_updated: totalBalances,
     items: items.length,
+    plaid_mode: mode,
+    dumped_to_ledger: dumpToLedger,
+    message:
+      mode === 'manual'
+        ? 'Manual sync complete — transactions were not auto-dumped into your FACTS ledger.'
+        : undefined,
   });
 }
 
@@ -828,9 +915,51 @@ router.get('/balances', ...plaidGuard, asyncRoute(async (req, res) => {
     stale: false,
   });
 }));
+// Alias mount so /api/plaid/balances works too
+aliasRouter.get('/balances', ...plaidGuard, asyncRoute(async (req, res) => {
+  // Delegate by re-running the same path logic through a shared call is heavy;
+  // mirror the primary balances response shape with a fresh pull.
+  const user = req.plaidUser;
+  const client = req.plaidClient;
+  const pool = getPool();
+  const items = await getActiveUserItems(pool, user.id);
+  if (items.length === 0) return res.json({ accounts: [], connections: 0, stale: false });
+  const allAccounts = [];
+  for (const userItem of items) {
+    let accessToken;
+    try {
+      accessToken = decrypt(userItem.access_token_encrypted);
+    } catch (_) {
+      continue;
+    }
+    await syncBalancesForItem(client, pool, userItem, accessToken);
+    const snapshot = await pool.query(
+      `SELECT account_id, account_name, official_name, account_type, account_subtype,
+              current_balance, available_balance, currency_code, last_synced_at
+       FROM mod_plaid.account_balances WHERE user_item_id = $1 ORDER BY account_name`,
+      [userItem.id]
+    );
+    for (const acct of snapshot.rows) {
+      allAccounts.push({
+        account_id: acct.account_id,
+        name: acct.account_name,
+        official_name: acct.official_name,
+        type: acct.account_type,
+        subtype: acct.account_subtype,
+        current_balance: acct.current_balance,
+        available_balance: acct.available_balance,
+        currency_code: acct.currency_code,
+        institution_name: userItem.institution_name,
+        user_item_id: userItem.id,
+        verified: true,
+        last_sync_at: acct.last_synced_at,
+      });
+    }
+  }
+  res.json({ accounts: allAccounts, connections: items.length, stale: false });
+}));
 
-// ─── GET /connections ─────────────────────────────────────────────────────────
-router.get('/connections', requireAuth, asyncRoute(async (req, res) => {
+async function handleListConnections(req, res) {
   const pool = getPool();
   const result = await pool.query(
     `SELECT id, institution_id, institution_name, item_id, status, session_id,
@@ -856,10 +985,9 @@ router.get('/connections', requireAuth, asyncRoute(async (req, res) => {
   }));
 
   res.json({ connections });
-}));
+}
 
-// ─── GET /accounts ────────────────────────────────────────────────────────────
-router.get('/accounts', requireAuth, asyncRoute(async (req, res) => {
+async function handleListAccounts(req, res) {
   const pool = getPool();
   const result = await pool.query(
     `SELECT ab.id, ui.institution_id, ui.institution_name, ui.item_id,
@@ -872,10 +1000,9 @@ router.get('/accounts', requireAuth, asyncRoute(async (req, res) => {
     [req.session.userId]
   );
   res.json({ accounts: result.rows });
-}));
+}
 
-// ─── GET /transactions ────────────────────────────────────────────────────────
-router.get('/transactions', requireAuth, asyncRoute(async (req, res) => {
+async function handleListTransactions(req, res) {
   const pool = getPool();
   const result = await pool.query(
     `SELECT st.id, st.plaid_transaction_id, st.account_id, st.amount, st.transaction_date AS date,
@@ -899,16 +1026,16 @@ router.get('/transactions', requireAuth, asyncRoute(async (req, res) => {
   }));
 
   res.json({ transactions });
-}));
+}
 
-// ─── GET /status ──────────────────────────────────────────────────────────────
-router.get('/status', requireAuth, asyncRoute(async (req, res) => {
+async function handlePlaidStatus(req, res) {
   const pool = getPool();
   const user = await loadUser(pool, req.session.userId);
   if (!user) return res.status(401).json({ error: 'User not found' });
 
   const tier = userTier(user);
-  const canAccess = canAccessPlaid(user);
+  const mode = plaidMode(user);
+  const canAccess = mode !== 'none';
   const configured = !!getPlaidClient();
 
   let activeConnections = 0;
@@ -940,16 +1067,29 @@ router.get('/status', requireAuth, asyncRoute(async (req, res) => {
 
   res.json({
     tier,
+    plaid_mode: mode,
     can_access_plaid: canAccess,
+    can_auto_dump: mode === 'auto',
     plaid_configured: configured,
     active_connections: activeConnections,
     last_sync_at: lastSyncAt,
     is_stale: isStale,
     integrity_multiplier: integrityMultiplier,
     is_sovereignty: tier === SOVEREIGNTY_TIER,
-    is_elite_or_above: canAccess,
+    is_elite_or_above: mode === 'auto',
   });
-}));
+}
+
+// Mount read routes on both /api/mod_plaid and /api/plaid (alias was missing these).
+function registerPlaidReadRoutes(target) {
+  target.get('/connections', requireAuth, asyncRoute(handleListConnections));
+  target.get('/accounts', requireAuth, asyncRoute(handleListAccounts));
+  target.get('/transactions', requireAuth, asyncRoute(handleListTransactions));
+  target.get('/status', requireAuth, asyncRoute(handlePlaidStatus));
+}
+
+registerPlaidReadRoutes(router);
+registerPlaidReadRoutes(aliasRouter);
 
 // ─── Health check export ──────────────────────────────────────────────────────
 async function healthCheck(pool) {

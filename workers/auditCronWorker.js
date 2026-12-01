@@ -8,7 +8,7 @@
  *   npm run worker:dry          — run once with DRY_RUN email simulation
  */
 
-require('dotenv').config();
+require('../config/loadEnv')();
 const cron = require('node-cron');
 const { checkDailyAuditMilestones } = require('../cron/auditMilestoneChecker');
 

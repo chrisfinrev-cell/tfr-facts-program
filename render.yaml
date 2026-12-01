@@ -18,9 +18,18 @@ services:
       - key: CORS_ORIGIN
         value: https://financialrevolution.net
 
-      # Sensitive secrets managed securely via Render Dashboard
+      # DB — keep DATABASE_URL for zero-downtime. Optionally stage FACTS_DATABASE_URL,
+      # then set USE_FACTS_DATABASE_URL=true when ready to cut over.
+      - key: APP_SURFACE
+        value: facts_money
       - key: DATABASE_URL
-        sync: false # e.g., postgresql://user:pass@host:5432/dbname?sslmode=require
+        sync: false # current live URL (unchanged until cutover)
+      - key: FACTS_DATABASE_URL
+        sync: false # optional: stage new FACTS Money Neon ahead of cutover
+      - key: FINANCIAL_REVOLUTION_DATABASE_URL
+        sync: false # optional: TFR Neon for affiliate/engine workers
+      - key: USE_FACTS_DATABASE_URL
+        sync: false # set "true" only when FACTS Neon is migrated + ready
       - key: JWT_SECRET
         sync: false # Min 64-character random string
       - key: SESSION_SECRET
@@ -54,7 +63,13 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: APP_SURFACE
+        value: facts_money
       - key: DATABASE_URL
+        sync: false
+      - key: FACTS_DATABASE_URL
+        sync: false
+      - key: USE_FACTS_DATABASE_URL
         sync: false
       - key: RESEND_API_KEY
         sync: false

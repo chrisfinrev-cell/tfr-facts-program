@@ -61,7 +61,7 @@ export default function NdaPage() {
           onClick={() => acceptNda.mutate({ typedSignature: typedSignature.trim() })}
           className="mt-6 w-full rounded-lg bg-facts-action py-3 font-semibold text-white disabled:cursor-not-allowed disabled:bg-slate-600"
         >
-          {acceptNda.isPending ? 'Verifying…' : 'I Accept — Continue to workspace'}
+          {acceptNda.isPending ? 'Verifying…' : 'Accept & Continue'}
         </button>
       </section>
     </main>

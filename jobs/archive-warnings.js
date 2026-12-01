@@ -17,7 +17,7 @@
  *   node jobs/archive-warnings.js --dry-run # Preview without sending
  */
 
-require('dotenv').config();
+require('../config/loadEnv')();
 const { Pool } = require('pg');
 const mailer = require('../lib/mailer');
 

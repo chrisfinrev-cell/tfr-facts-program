@@ -1,64 +1,65 @@
 'use client';
 
 import { useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Navbar from '@/components/Navbar';
-import DashboardEmptyState from '@/components/DashboardEmptyState';
-import { DownloadNdaButton } from '@/components/DownloadNdaButton';
-import PlaidLinkButton, {
-  type PlaidLinkButtonHandle
-} from '@/components/PlaidLinkButton';
-import { useAuth } from '@/hooks/useAuth';
+import PlaidLinkButton, { type PlaidLinkButtonHandle } from '@/components/PlaidLinkButton';
 import { api, apiRoutes } from '@/lib/api';
-import { formatCents, normalizeBuckets } from '@/lib/buckets';
+import { normalizeBuckets } from '@/lib/buckets';
+import type { BucketSlug } from '@/lib/types';
+
+const BUCKET_META: Record<BucketSlug, { icon: string; label: string }> = {
+  necessities: { icon: '🏠', label: 'Necessities' },
+  velocity: { icon: '⚡', label: 'Velocity' },
+  reserve: { icon: '🛡️', label: 'Reserve' },
+  lifestyle: { icon: '🌿', label: 'Lifestyle' },
+  growth: { icon: '📈', label: 'Growth' },
+  legacy: { icon: '👑', label: 'Legacy' }
+};
 
 function formatUsd(amount: number): string {
   return amount.toLocaleString('en-US', {
     style: 'currency',
-    currency: 'USD'
+    currency: 'USD',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
   });
 }
 
+function statusForBucket(actualPct: number, targetPct: number, notSet: boolean) {
+  if (notSet) return 'Ø Not Set';
+  const diff = actualPct - targetPct;
+  if (Math.abs(diff) <= 2) return '✓ On Target';
+  if (diff > 2) return `▲ +${diff.toFixed(1)}% Over`;
+  return `▼ ${Math.abs(diff).toFixed(1)}% Under`;
+}
+
 export default function Dashboard() {
-  const { user } = useAuth();
   const queryClient = useQueryClient();
   const plaidRef = useRef<PlaidLinkButtonHandle>(null);
   const [bankLinkedMsg, setBankLinkedMsg] = useState<string | null>(null);
-  const [optimisticLinked, setOptimisticLinked] = useState(false);
 
-  const affiliateExcluded =
-    user?.affiliate_tier === 'EXCLUDED' ||
-    user?.is_affiliate_disabled === true ||
-    user?.affiliate_eligible === false;
-
-  const buckets = useQuery({
-    queryKey: ['engine', 'transactions'],
+  const bucketsQuery = useQuery({
+    queryKey: ['buckets', 'dashboard'],
     queryFn: async () => {
       const { data } = await api.get(apiRoutes.buckets);
       return normalizeBuckets(data);
-    }
+    },
+    staleTime: 0,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: true
   });
 
-  const plaidStatus = useQuery({
-    queryKey: ['plaid', 'status'],
-    queryFn: async () => {
-      try {
-        const { data } = await api.get<{ active_connections?: number }>(apiRoutes.plaidStatus);
-        return data;
-      } catch {
-        const { data } = await api.get<{ active_connections?: number }>(
-          apiRoutes.plaidStatusAlias
-        );
-        return data;
-      }
-    }
-  });
-
-  const hasLinkedAccounts =
-    optimisticLinked || (plaidStatus.data?.active_connections ?? 0) > 0;
+  const rows = bucketsQuery.data || [];
+  const loadError = bucketsQuery.isError
+    ? ((bucketsQuery.error as { response?: { data?: { error?: string } }; message?: string })
+        ?.response?.data?.error ||
+        (bucketsQuery.error as { message?: string })?.message ||
+        'Could not load bucket balances.')
+    : null;
 
   const financials = useMemo(() => {
-    const rows = buckets.data || [];
     const totalIncome = rows.reduce((sum, b) => sum + (b.deposited_cents || 0), 0) / 100;
     const totalExpenses = rows.reduce((sum, b) => sum + (b.spent_cents || 0), 0) / 100;
     return {
@@ -66,17 +67,40 @@ export default function Dashboard() {
       totalExpenses,
       netBalance: totalIncome - totalExpenses
     };
-  }, [buckets.data]);
+  }, [rows]);
+
+  const buckets = useMemo(() => {
+    return rows.map((bucket) => {
+      const meta = BUCKET_META[bucket.slug];
+      const setAside = (bucket.deposited_cents || 0) / 100;
+      const spent = (bucket.spent_cents || 0) / 100;
+      const notSet = setAside === 0 && spent === 0;
+      const actualPct =
+        financials.totalIncome > 0
+          ? Math.round((setAside / financials.totalIncome) * 1000) / 10
+          : 0;
+      const usedPct =
+        setAside > 0 ? Math.round((spent / setAside) * 1000) / 10 : 0;
+
+      return {
+        slug: bucket.slug,
+        name: meta.label,
+        icon: meta.icon,
+        target: `${bucket.target_pct}%`,
+        actual: `${actualPct.toFixed(1)}%`,
+        used: `${usedPct.toFixed(1)}%`,
+        status: statusForBucket(actualPct, bucket.target_pct, notSet),
+        setAside,
+        spent
+      };
+    });
+  }, [rows, financials.totalIncome]);
 
   function handleAccountLinked() {
-    setOptimisticLinked(true);
-    setBankLinkedMsg('Bank linked. Syncing balances…');
-    void queryClient.invalidateQueries({ queryKey: ['engine', 'transactions'] });
-    void queryClient.invalidateQueries({ queryKey: ['plaid', 'status'] });
-  }
-
-  function openPlaidLink() {
-    plaidRef.current?.open();
+    setBankLinkedMsg('Bank linked. Syncing balances and transactions…');
+    void queryClient.invalidateQueries({ queryKey: ['buckets', 'dashboard'] });
+    void queryClient.invalidateQueries({ queryKey: ['plaid'] });
+    void queryClient.invalidateQueries({ queryKey: ['transactions'] });
   }
 
   return (
@@ -90,12 +114,14 @@ export default function Dashboard() {
             <p className="mt-1 text-sm text-slate-400">
               Monitor your cash-flow allocations and connected financial institutions.
             </p>
-            {user?.email ? (
-              <p className="mt-1 text-xs text-slate-500">{user.email}</p>
-            ) : null}
           </div>
-          <div className="flex flex-wrap items-center gap-3">
-            {user?.id ? <DownloadNdaButton userId={String(user.id)} /> : null}
+          <div className="flex items-center space-x-3">
+            <Link
+              href="/accounts"
+              className="rounded-lg border border-slate-600 px-3 py-2 text-sm text-slate-200 hover:bg-slate-800"
+            >
+              Accounts
+            </Link>
             <PlaidLinkButton ref={plaidRef} onAccountLinked={handleAccountLinked} />
           </div>
         </div>
@@ -104,22 +130,26 @@ export default function Dashboard() {
           <p className="text-sm text-emerald-300">{bankLinkedMsg}</p>
         ) : null}
 
-        {!affiliateExcluded ? (
-          <section className="rounded-xl border border-amber-500/20 bg-amber-500/5 p-4 text-sm text-amber-100/90">
-            <p className="font-semibold text-amber-300">Future Generation referral</p>
-            <p className="mt-1 font-mono text-xs text-slate-300">
-              {user?.referral_code || 'Referral code pending'}
-            </p>
-            <p className="mt-1 text-xs text-slate-500">
-              Share your code to earn standard affiliate commissions when invited members
-              subscribe.
-            </p>
-          </section>
+        {loadError ? (
+          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+            {loadError}{' '}
+            <button
+              type="button"
+              className="underline hover:text-amber-100"
+              onClick={() => void bucketsQuery.refetch()}
+            >
+              Retry
+            </button>
+          </div>
         ) : null}
 
-        {/* Financial Summary Cards */}
+        {bucketsQuery.isFetching && !bucketsQuery.data ? (
+          <p className="text-sm text-slate-400">Loading live bucket balances…</p>
+        ) : null}
+
+        {/* Top Summary Cards — sourced from /api/mod_sweep/bucket-dashboard (current month) */}
         <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
-          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-lg">
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-6 shadow-lg">
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
               Total Income
             </span>
@@ -127,7 +157,7 @@ export default function Dashboard() {
               {formatUsd(financials.totalIncome)}
             </div>
           </div>
-          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-lg">
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-6 shadow-lg">
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
               Total Expenses
             </span>
@@ -135,15 +165,11 @@ export default function Dashboard() {
               {formatUsd(financials.totalExpenses)}
             </div>
           </div>
-          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-lg">
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-6 shadow-lg">
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
               Net Balance
             </span>
-            <div
-              className={`mt-2 text-3xl font-bold ${
-                financials.netBalance >= 0 ? 'text-emerald-400' : 'text-red-400'
-              }`}
-            >
+            <div className="mt-2 text-3xl font-bold text-emerald-400">
               {financials.netBalance >= 0
                 ? `+${formatUsd(financials.netBalance)}`
                 : `-${formatUsd(Math.abs(financials.netBalance))}`}
@@ -151,68 +177,59 @@ export default function Dashboard() {
           </div>
         </div>
 
-        {/* Conditional Onboarding vs. Active Allocation View */}
-        {!hasLinkedAccounts && !plaidStatus.isLoading ? (
-          <DashboardEmptyState onConnectClick={openPlaidLink} />
-        ) : (
-          <>
-            <div className="rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-lg">
-              <h2 className="text-xl font-bold text-white">Connected Accounts Active</h2>
-              <p className="mt-2 text-sm text-slate-400">
-                Your live transaction feed is now populating your FACTS allocation buckets.
-              </p>
-            </div>
-
-            <section id="buckets" className="grid gap-4 md:grid-cols-2">
-              {(buckets.data || []).map((bucket) => {
-                const used =
-                  bucket.deposited_cents > 0
-                    ? Math.min(
-                        100,
-                        Math.round((bucket.spent_cents / bucket.deposited_cents) * 100)
-                      )
-                    : 0;
-                return (
-                  <article
-                    key={bucket.slug}
-                    className="rounded-xl border border-facts-line bg-facts-card p-5"
-                  >
-                    <div className="flex items-center justify-between">
-                      <h2 className="text-lg font-semibold text-white">{bucket.name}</h2>
-                      <span className="text-sm text-facts-accent">{bucket.target_pct}%</span>
-                    </div>
-                    <p className="mt-3 text-2xl font-semibold">
-                      {formatCents(bucket.remaining_cents)}
-                    </p>
-                    <p className="text-sm text-slate-400">
-                      Remaining · deposited {formatCents(bucket.deposited_cents)}
-                    </p>
-                    <div className="mt-4 h-2 overflow-hidden rounded-full bg-slate-800">
-                      <div className="h-full bg-facts-accent" style={{ width: `${used}%` }} />
-                    </div>
-                  </article>
-                );
-              })}
-            </section>
-
-            <section
-              id="modules"
-              className="rounded-xl border border-slate-800 bg-slate-950/60 p-5"
+        {/* Interactive Clickable Bucket Cards */}
+        <div
+          id="buckets"
+          className="grid scroll-mt-24 grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3"
+        >
+          {buckets.map((bucket) => (
+            <Link
+              key={bucket.slug}
+              href={`/transactions?bucket=${encodeURIComponent(bucket.name)}`}
+              className="group block cursor-pointer space-y-4 rounded-2xl border border-slate-800 bg-slate-900/80 p-6 shadow-lg transition-all hover:border-emerald-500/50 hover:bg-slate-900"
             >
-              <h2 className="text-sm font-semibold text-slate-200">Core program modules</h2>
-              <p className="mt-1 text-xs text-slate-500">
-                Focused financial planning tools — budgeting, allocation, and sovereignty
-                modules.
-                {affiliateExcluded
-                  ? ' Affiliate / commission surfaces are disabled for this account.'
-                  : ''}
-              </p>
-            </section>
-          </>
-        )}
+              <div className="flex items-center justify-between">
+                <h3 className="flex items-center gap-2 text-lg font-bold text-white transition-colors group-hover:text-emerald-400">
+                  <span>{bucket.icon}</span> {bucket.name}
+                </h3>
+                <span className="rounded-md border border-slate-700/60 bg-slate-800 px-2.5 py-1 font-mono text-xs text-indigo-300">
+                  {bucket.status}
+                </span>
+              </div>
 
-        {/* Anchor targets used by Navbar / Settings deep-links */}
-        <div id="accounts" className="sr-only" aria-hidden />
+              <div className="flex items-center justify-between pt-1 text-xs font-medium">
+                <span className="text-slate-400">
+                  Target: <strong className="text-emerald-400">{bucket.target}</strong>
+                </span>
+                <span className="text-slate-400">
+                  Actual: <strong className="text-indigo-400">{bucket.actual}</strong>
+                </span>
+                <span className="text-slate-400">
+                  Used: <strong className="text-emerald-400">{bucket.used}</strong>
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 divide-x divide-slate-800 border-t border-slate-800 pt-4 text-center">
+                <div>
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Set Aside
+                  </span>
+                  <span className="mt-1 block text-lg font-bold text-white">
+                    {formatUsd(bucket.setAside)}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Spent
+                  </span>
+                  <span className="mt-1 block text-lg font-bold text-white">
+                    {formatUsd(bucket.spent)}
+                  </span>
+                </div>
+              </div>
+            </Link>
+          ))}
+        </div>
       </main>
 
       <footer className="border-t border-slate-800 py-6 text-center text-xs text-slate-500">

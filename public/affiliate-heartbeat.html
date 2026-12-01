@@ -9,7 +9,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="FACTS">
   <link rel="apple-touch-icon" href="/icons/icon-192.png">
-  <title>Monthly Heartbeat Audit — FACTS Financial</title>
+  <title>Monthly Audit — FACTS Financial</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
     body { background: #0a0f1a; color: #e0e0e0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
@@ -88,6 +88,7 @@
     #window-closed-view { display: none; }
   </style>
   <script defer src="/nav-bar.js"></script>
+  <script src="/js/session-identity.js"></script>
 </head>
 <body>
   <div class="min-h-screen">
@@ -95,8 +96,8 @@
     <header style="background:#111827; border-bottom: 1px solid rgba(212,175,55,0.2);">
       <div class="max-w-4xl mx-auto px-4 py-4 sm:px-6 flex items-center justify-between">
         <div>
-          <h1 class="text-xl font-bold gold">🏛️ Monthly Heartbeat Audit</h1>
-          <p class="text-sm text-gray-400">FACTS Financial · The Freedom Engine Affiliate</p>
+          <h1 class="text-xl font-bold gold">Monthly Audit</h1>
+          <p class="text-sm text-gray-400">Check last month’s money · due 1st–7th UTC · Your Real Rate of Pay</p>
         </div>
         <div class="flex items-center gap-3">
           <a href="/affiliate-dashboard.html" class="text-sm text-blue-400 hover:text-blue-300">← Affiliate Dashboard</a>
@@ -109,7 +110,7 @@
       <!-- Loading -->
       <div id="loading-view" class="text-center py-20">
         <div class="inline-block animate-spin rounded-full h-12 w-12 border-b-2 border-yellow-500"></div>
-        <p class="mt-4 text-gray-400">Loading your compliance status...</p>
+        <p class="mt-4 text-gray-400">Loading your monthly audit...</p>
       </div>
 
       <!-- Not Affiliate -->
@@ -117,7 +118,7 @@
         <div class="bg-card rounded-xl p-8 text-center max-w-lg mx-auto" style="border:1px solid rgba(212,175,55,0.2);">
           <div class="text-5xl mb-4">🔒</div>
           <h2 class="text-xl font-bold text-white mb-2">Affiliate Access Required</h2>
-          <p class="text-gray-400 mb-6">The Monthly Heartbeat Audit is only available to active The Freedom Engine affiliates.</p>
+          <p class="text-gray-400 mb-6">The monthly audit is only available to active Freedom Engine affiliates.</p>
           <a href="/affiliate-dashboard.html" class="btn-gold">Join the Program →</a>
         </div>
       </div>
@@ -126,12 +127,12 @@
       <div id="completed-view" class="hidden">
         <div class="bg-card rounded-xl p-8 text-center max-w-2xl mx-auto" style="border:1px solid rgba(74,222,128,0.4);">
           <div class="text-6xl mb-4">✅</div>
-          <h2 class="text-2xl font-bold text-white mb-2">Heartbeat Complete</h2>
+          <h2 class="text-2xl font-bold text-white mb-2">Monthly Audit Complete</h2>
           <p class="text-gray-300 mb-2" id="completed-month-label">Your audit is confirmed for this month.</p>
           <p class="text-sm text-gray-500 mb-6">Completed on <span id="completed-date" class="gold"></span> · Signed by <span id="completed-signer" class="gold"></span></p>
           <div class="bg-card-inner rounded-lg p-4 text-left mb-6" style="border:1px solid rgba(74,222,128,0.2);">
-            <p class="text-green-400 font-semibold mb-1">✓ Your account is in full compliance</p>
-            <p class="text-gray-400 text-sm">Commissions are processing normally. You remain eligible for Orphan Placements.</p>
+            <p class="text-green-400 font-semibold mb-1">✓ Your audit is on file</p>
+            <p class="text-gray-400 text-sm">Payouts can process normally. You stay eligible for Orphan Placements.</p>
           </div>
           <a href="/affiliate-dashboard.html" class="btn-gold">Back to Dashboard</a>
         </div>
@@ -159,135 +160,159 @@
             <div class="text-2xl">🚨</div>
             <div>
               <div class="font-bold text-red-400 mb-1">Compliance Hold Active</div>
-              <div class="text-sm text-red-300">Your commissions are currently on hold from a missed previous audit. Completing this month's Heartbeat will restore your account.</div>
+              <div class="text-sm text-red-300">Your payouts are currently on hold from a missed previous audit. Completing this month's audit will restore your account.</div>
             </div>
           </div>
+        </div>
+
+        <!-- Forfeit / window warning -->
+        <div class="mb-5 rounded-xl p-4" style="background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.45);">
+          <p class="text-sm font-bold text-red-300 mb-2">Finish by the 7th · 23:59 UTC</p>
+          <p class="text-sm text-red-100 mb-2 leading-relaxed">
+            If required audit tasks are not done before the 7th at 23:59 UTC (unless you have an approved hiatus),
+            payouts and CLEARING commissions for this cycle can be forfeited. Strikes can go up.
+            At Strike 3, your permanent subscription waiver can be revoked.
+            The $10/month Auto Mode utility fee stays separate and is not refundable.
+          </p>
+          <p class="text-xs text-red-200/80 leading-relaxed">
+            Reminder texts or emails are a courtesy only. They are not a promise or duty, and they do not
+            excuse a missed deadline or a revoked benefit.
+          </p>
+          <p class="text-xs text-gray-400 mt-2">
+            The <strong class="text-gray-300">Completed</strong> button stays locked until every expense has a bucket and income is confirmed.
+          </p>
         </div>
 
         <!-- Step Flow -->
         <div class="space-y-4 mb-6">
 
-          <!-- Step 1: Allocation Audit -->
+          <!-- Step 1: Income accuracy -->
           <div class="bg-card rounded-xl p-6" style="border:1px solid rgba(212,175,55,0.2);">
             <div class="flex items-center gap-4 mb-4">
               <div class="step-circle active" id="step1-circle">1</div>
               <div>
-                <h3 class="font-bold text-white text-lg">Allocation Audit</h3>
-                <p class="text-gray-400 text-sm">Confirm your income/expense categories are current</p>
+                <h3 class="font-bold text-white text-lg">Confirm last month’s income</h3>
+                <p class="text-gray-400 text-sm">This is part of seeing Your Real Rate of Pay for <span id="collection-month-label">last month</span></p>
               </div>
             </div>
 
-            <div id="allocation-summary" class="mb-4">
-              <div class="text-sm text-gray-400 mb-3">Previous month's allocation breakdown:</div>
-              <div id="allocation-table" class="rounded-lg overflow-hidden" style="border:1px solid #374151;">
-                <div class="text-center py-6 text-gray-500 text-sm">Loading allocation data...</div>
+            <div class="grid grid-cols-2 gap-3 mb-4">
+              <div class="rounded-lg p-3" style="background:#1f2937;border:1px solid #374151;">
+                <div class="text-xs text-gray-400 uppercase tracking-wide">Income</div>
+                <div class="text-xl font-bold text-emerald-400" id="income-total">$0.00</div>
+                <div class="text-xs text-gray-500" id="income-count">0 entries</div>
+              </div>
+              <div class="rounded-lg p-3" style="background:#1f2937;border:1px solid #374151;">
+                <div class="text-xs text-gray-400 uppercase tracking-wide">Expenses</div>
+                <div class="text-xl font-bold text-rose-300" id="expense-total">$0.00</div>
+                <div class="text-xs text-gray-500" id="expense-count">0 entries</div>
               </div>
             </div>
+            <p class="text-xs text-gray-500 mb-4" id="period-label"></p>
 
-            <label class="flex items-start gap-3 cursor-pointer" onclick="toggleCheck('alloc')">
-              <div class="checkbox-custom mt-0.5" id="check-alloc">
-                <svg id="check-alloc-icon" class="hidden w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7"/></svg>
+            <label class="flex items-start gap-3 cursor-pointer" onclick="toggleCheck('income')">
+              <div class="checkbox-custom mt-0.5" id="check-income">
+                <svg id="check-income-icon" class="hidden w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7"/></svg>
               </div>
               <span class="text-gray-300 text-sm leading-relaxed">
-                I confirm that I have reviewed my allocation categories and they accurately reflect my income and expense structure for the previous month.
+                I confirm last month’s income records for this collection month are accurate.
               </span>
             </label>
           </div>
 
-          <!-- Step 2: Transaction Ledger -->
+          <!-- Step 2: Uncategorized expenses (hard gate) -->
           <div class="bg-card rounded-xl p-6" style="border:1px solid rgba(212,175,55,0.2);">
             <div class="flex items-center gap-4 mb-4">
               <div class="step-circle pending" id="step2-circle">2</div>
-              <div>
-                <h3 class="font-bold text-white text-lg">Transaction Ledger</h3>
-                <p class="text-gray-400 text-sm">Review all transactions for the previous month</p>
+              <div class="flex-1">
+                <h3 class="font-bold text-white text-lg">Put every expense in a bucket</h3>
+                <p class="text-gray-400 text-sm">Necessities 50% · Velocity 10% · Reserves 10% · Growth 10% · Lifestyle 10% · Legacy 10%</p>
               </div>
+              <button type="button" class="text-xs px-3 py-1.5 rounded-lg" style="background:rgba(212,175,55,0.15);color:#e8c96a;border:1px solid rgba(212,175,55,0.35);" onclick="reloadAuditData()">
+                Refresh list
+              </button>
             </div>
 
-            <div id="txn-period-label" class="text-sm text-gray-400 mb-3"></div>
-            <div class="scroll-table rounded-lg mb-4" style="border:1px solid #374151;">
-              <table class="w-full text-sm" id="txn-table">
+            <div id="uncat-status" class="text-sm mb-3" style="color:#fbbf24;">Checking expenses with no bucket…</div>
+            <div class="scroll-table rounded-lg mb-3" style="border:1px solid #374151;">
+              <table class="w-full text-sm">
                 <thead style="background:#1f2937; position:sticky; top:0;">
                   <tr>
                     <th class="text-left px-3 py-2 text-gray-400 font-semibold">Date</th>
-                    <th class="text-left px-3 py-2 text-gray-400 font-semibold">Description</th>
-                    <th class="text-left px-3 py-2 text-gray-400 font-semibold">Category</th>
+                    <th class="text-left px-3 py-2 text-gray-400 font-semibold">Item</th>
                     <th class="text-right px-3 py-2 text-gray-400 font-semibold">Amount</th>
+                    <th class="text-left px-3 py-2 text-gray-400 font-semibold">Bucket</th>
                   </tr>
                 </thead>
-                <tbody id="txn-body">
-                  <tr><td colspan="4" class="text-center py-6 text-gray-500">Loading transactions...</td></tr>
+                <tbody id="uncat-body">
+                  <tr><td colspan="4" class="text-center py-6 text-gray-500">Loading…</td></tr>
                 </tbody>
               </table>
             </div>
-            <div id="txn-count-note" class="text-xs text-gray-500 mb-4"></div>
-
-            <label class="flex items-start gap-3 cursor-pointer" onclick="toggleCheck('txn')">
-              <div class="checkbox-custom mt-0.5" id="check-txn">
-                <svg id="check-txn-icon" class="hidden w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7"/></svg>
-              </div>
-              <span class="text-gray-300 text-sm leading-relaxed">
-                I confirm that I have reviewed my Transaction Ledger for the previous month and the records accurately reflect my financial activity.
-              </span>
-            </label>
+            <p class="text-xs text-gray-500" id="uncat-gate-note">
+              <strong class="text-gray-400">Completed</strong> stays locked while any expense has no bucket.
+            </p>
           </div>
 
-          <!-- Step 3: Declaration + Signature -->
+          <!-- Step 3: Allocation alignment -->
           <div class="bg-card rounded-xl p-6" style="border:1px solid rgba(212,175,55,0.2);">
-            <div class="flex items-center gap-4 mb-5">
+            <div class="flex items-center gap-4 mb-4">
               <div class="step-circle pending" id="step3-circle">3</div>
               <div>
-                <h3 class="font-bold text-white text-lg">Declaration of Accuracy</h3>
-                <p class="text-gray-400 text-sm">Sign to confirm everything is accurate</p>
+                <h3 class="font-bold text-white text-lg">Do the six buckets line up?</h3>
+                <p class="text-gray-400 text-sm">Compare actual totals and % to the target plan. Redirected payment streams should go to Velocity, not Growth.</p>
               </div>
             </div>
 
-            <!-- Declaration Text -->
-            <div class="declaration-box mb-6">
-              <p id="declaration-text">
-                "I, <span id="declaration-name" class="gold font-semibold">[Your Full Name]</span>, hereby acknowledge that I have reviewed all transactions, commissions, and organizational volume associated with my account for the period of
-                <span id="declaration-period" class="gold font-semibold">[Month/Year]</span>.
-                I confirm that these records accurately reflect my business activity and the FACTS of my financial allocation for this period."
+            <div id="alignment-table" class="rounded-lg overflow-hidden mb-4" style="border:1px solid #374151;">
+              <div class="text-center py-6 text-gray-500 text-sm">Loading bucket totals…</div>
+            </div>
+            <div id="alignment-ok" class="hidden text-sm text-emerald-400 mb-3">Buckets are close enough to the plan.</div>
+            <div id="alignment-warn" class="hidden mb-3">
+              <p class="text-sm text-amber-300 mb-2">
+                Some buckets are off by 10 points or more. Check the box to flag this for a possible adjustment at the 90 mark.
               </p>
-            </div>
-
-            <!-- Signature Input -->
-            <div class="mb-5">
-              <label class="block text-sm font-semibold text-gray-300 mb-2">
-                Type your full legal name to sign <span class="text-red-400">*</span>
+              <label class="flex items-start gap-3 cursor-pointer" onclick="toggleCheck('align')">
+                <div class="checkbox-custom mt-0.5" id="check-align">
+                  <svg id="check-align-icon" class="hidden w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7"/></svg>
+                </div>
+                <span class="text-gray-300 text-sm leading-relaxed">
+                  I see the gap and recognize a possible 90-point payout adjustment.
+                </span>
               </label>
-              <input
-                type="text"
-                id="signature-input"
-                placeholder="e.g. Jane Elizabeth Smith"
-                oninput="onSignatureInput()"
-                autocomplete="name"
-              />
-              <p class="text-xs text-gray-500 mt-1">This is your digital signature. It must match the name on your account.</p>
+            </div>
+          </div>
+
+          <!-- Step 4: Complete -->
+          <div class="bg-card rounded-xl p-6" style="border:1px solid rgba(212,175,55,0.2);">
+            <div class="flex items-center gap-4 mb-5">
+              <div class="step-circle pending" id="step4-circle">4</div>
+              <div>
+                <h3 class="font-bold text-white text-lg">Mark this audit done</h3>
+                <p class="text-gray-400 text-sm">Locked until income is confirmed and every expense has a bucket</p>
+              </div>
             </div>
 
-            <!-- Final checkbox -->
-            <label class="flex items-start gap-3 cursor-pointer mb-6" onclick="toggleCheck('final')">
-              <div class="checkbox-custom mt-0.5" id="check-final">
-                <svg id="check-final-icon" class="hidden w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7"/></svg>
+            <label class="flex items-start gap-3 cursor-pointer mb-5" onclick="toggleCheck('forfeit')">
+              <div class="checkbox-custom mt-0.5" id="check-forfeit">
+                <svg id="check-forfeit-icon" class="hidden w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7"/></svg>
               </div>
               <span class="text-gray-300 text-sm leading-relaxed">
-                I understand that by typing my name and clicking confirm, I am providing a legally binding digital signature affirming the accuracy of this Declaration.
+                I understand unfinished tasks risk forfeiting payouts/CLEARING commissions for this cycle (unless on approved hiatus).
               </span>
             </label>
 
-            <!-- Submit Button -->
+            <div id="gate-checklist" class="text-xs text-gray-400 mb-4 space-y-1"></div>
+
             <div class="text-center">
-              <button id="submit-btn" class="btn-gold pulse-gold" onclick="submitHeartbeat()" disabled>
-                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-                Acknowledge &amp; Confirm
+              <button id="submit-btn" class="btn-gold" onclick="submitHeartbeat()" disabled>
+                Completed
               </button>
               <p class="text-xs text-gray-500 mt-3">
-                Submitting this declaration will record your compliance for <span id="submit-month-label" class="gold"></span>.
+                Saves your audit for <span id="submit-month-label" class="gold"></span>.
               </p>
             </div>
 
-            <!-- Error message -->
             <div id="submit-error" class="hidden mt-4 p-3 rounded-lg text-red-400 text-sm" style="background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.3);"></div>
           </div>
 
@@ -303,11 +328,16 @@
             <p class="text-gray-400" id="window-closed-month"></p>
           </div>
           <div style="background:rgba(239,68,68,0.1); border:1px solid #ef4444; border-radius:8px; padding:16px;" class="mb-6">
-            <p class="text-red-300 text-sm">The 1st–7th window has passed. If you did not complete your Heartbeat, the system has flagged your account for compliance review. Commissions may be placed on hold pending next month's audit.</p>
+            <p class="text-red-300 text-sm leading-relaxed">
+              The audit window closed after the 7th at 23:59 UTC. Without an approved hiatus, unfinished tasks risk
+              forfeiting payouts/CLEARING commissions, adding a strike, and—at Strike 3—revoking a permanent
+              subscription waiver. The $10/month Auto Mode utility fee stays separate and is not refundable.
+            </p>
+            <p class="text-xs text-red-200/80 mt-2">Reminders are a courtesy only. They do not excuse a missed deadline.</p>
           </div>
           <div style="background:rgba(212,175,55,0.1); border:1px solid rgba(212,175,55,0.4); border-radius:8px; padding:16px;" class="mb-6">
-            <p class="gold font-semibold mb-1">🔄 How to Restore</p>
-            <p class="text-gray-300 text-sm">Complete the Heartbeat during the 1st–7th window next month. All held commissions will be released automatically upon completion.</p>
+            <p class="gold font-semibold mb-1">How to get back on track</p>
+            <p class="text-gray-300 text-sm">Finish the next monthly audit in the 1st–7th UTC window: confirm income and put every expense in a bucket.</p>
           </div>
           <div class="text-center">
             <a href="/affiliate-dashboard.html" class="btn-gold">Back to Dashboard</a>
@@ -319,18 +349,24 @@
   </div>
 
   <script>
-    const token = localStorage.getItem('token') || sessionStorage.getItem('token');
-    if (!token) {
-      window.location.href = '/login.html?redirect=' + encodeURIComponent(window.location.pathname);
-    }
+    let authToken = localStorage.getItem('token') || sessionStorage.getItem('token') || '';
+
+    const FACTS_BUCKETS = [
+      { code: 'NECESSITIES', slug: 'necessities', name: 'Necessities', pct: 50 },
+      { code: 'VELOCITY', slug: 'velocity', name: 'Velocity', pct: 10 },
+      { code: 'RESERVES', slug: 'reserve', name: 'Reserves', pct: 10 },
+      { code: 'GROWTH', slug: 'growth', name: 'Growth', pct: 10 },
+      { code: 'LIFESTYLE', slug: 'lifestyle', name: 'Lifestyle', pct: 10 },
+      { code: 'LEGACY', slug: 'legacy', name: 'Legacy', pct: 10 }
+    ];
 
     const state = {
       status: null,
       reviewData: null,
-      allocChecked: false,
-      txnChecked: false,
-      finalChecked: false,
-      signatureName: ''
+      incomeAccurate: false,
+      alignmentAcknowledged: false,
+      forfeitAcknowledged: false,
+      assigningTxnId: null
     };
 
     function fmt(cents) {
@@ -340,16 +376,123 @@
       return prefix + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     }
 
+    function bucketSelectHtml(txnId) {
+      const opts = FACTS_BUCKETS.map(
+        (b) => `<option value="${b.code}">${b.name} (${b.pct}%)</option>`
+      ).join('');
+      return `<select class="bucket-select text-xs rounded px-2 py-1.5 w-full max-w-[180px]"
+        style="background:#111827;border:1px solid #4b5563;color:#e5e7eb;"
+        data-txn-id="${txnId}"
+        onchange="assignExpenseBucket(${txnId}, this.value)">
+        <option value="">Choose bucket…</option>
+        ${opts}
+      </select>`;
+    }
+
+    async function assignExpenseBucket(txnId, bucketCode) {
+      if (!bucketCode || state.assigningTxnId) return;
+      const d = state.reviewData || {};
+      if (!d.collectionMonth) {
+        showError('Collection month is missing. Refresh the page and try again.');
+        return;
+      }
+      state.assigningTxnId = txnId;
+      try {
+        const result = await apiFetch('/api/audit/assign-bucket', {
+          method: 'POST',
+          body: JSON.stringify({
+            collectionMonth: d.collectionMonth,
+            bucketCode,
+            transactionIds: [txnId]
+          })
+        });
+        await reloadAuditData();
+        if (result && result.canCompleteExpensesTask === true) {
+          const uncatStatus = document.getElementById('uncat-status');
+          if (uncatStatus) {
+            uncatStatus.style.color = '#4ade80';
+            uncatStatus.textContent =
+              'Every expense has a bucket. Completed can unlock after income is confirmed.';
+          }
+        } else if (
+          result &&
+          typeof result.remainingUncategorizedExpenseCount === 'number' &&
+          result.remainingUncategorizedExpenseCount > 0
+        ) {
+          const uncatStatus = document.getElementById('uncat-status');
+          if (uncatStatus) {
+            uncatStatus.style.color = '#fbbf24';
+            uncatStatus.textContent = `${result.remainingUncategorizedExpenseCount} expense(s) still need a bucket — Completed stays locked.`;
+          }
+        }
+      } catch (err) {
+        showError(err.message || 'Could not assign bucket.');
+        await reloadAuditData();
+      } finally {
+        state.assigningTxnId = null;
+      }
+    }
+
     function fmtDate(d) {
       if (!d) return '—';
       return new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
     }
 
+    let sessionIdentity = null;
+
+    async function ensureSession() {
+      if (window.FACTS_SESSION) {
+        sessionIdentity = await window.FACTS_SESSION.resolveSessionIdentity();
+        if (sessionIdentity && sessionIdentity.token) {
+          authToken = sessionIdentity.token;
+        }
+        if (sessionIdentity) return true;
+      }
+      if (authToken) return true;
+      try {
+        const me = await fetch('/api/auth/me', { credentials: 'include' }).then(function (r) {
+          return r.json();
+        });
+        if (me && me.authenticated) return true;
+      } catch (_) {
+        /* fall through */
+      }
+      const storedEmail = (localStorage.getItem('user_email') || '').trim().toLowerCase();
+      if (storedEmail.includes('@')) {
+        sessionIdentity = { authenticated: true, email: storedEmail, source: 'stored_email' };
+        return true;
+      }
+      window.location.href =
+        '/login.html?next=' + encodeURIComponent(window.location.pathname + window.location.search);
+      return false;
+    }
+
     async function apiFetch(path, opts = {}) {
-      const res = await fetch(path, {
+      const headers = {
+        'Content-Type': 'application/json',
+        ...(opts.headers || {})
+      };
+      if (authToken) {
+        headers.Authorization = 'Bearer ' + authToken;
+      }
+      let url = path;
+      if (sessionIdentity && sessionIdentity.email && window.FACTS_SESSION) {
+        url = window.FACTS_SESSION.apiUrl(path, sessionIdentity);
+      }
+      const res = await fetch(url, {
         ...opts,
-        headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json', ...(opts.headers || {}) }
+        credentials: 'include',
+        headers
       });
+      if (res.status === 401) {
+        // Already inside the program with a known identity — do not force another login loop.
+        if (sessionIdentity && sessionIdentity.email) {
+          throw new Error('Could not verify monthly audit access for ' + sessionIdentity.email);
+        }
+        window.location.href =
+          '/login.html?next=' + encodeURIComponent(window.location.pathname + window.location.search);
+        throw new Error('Sign in required');
+      }
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || `HTTP ${res.status}`);
@@ -358,6 +501,8 @@
     }
 
     async function init() {
+      const ok = await ensureSession();
+      if (!ok) return;
       try {
         state.status = await apiFetch('/api/affiliate/heartbeat/status');
       } catch (err) {
@@ -375,197 +520,391 @@
 
       // Already completed this month?
       if (s.completed) {
-        document.getElementById('completed-month-label').textContent = `Heartbeat confirmed for ${s.monthLabel}`;
+        document.getElementById('completed-month-label').textContent = `Monthly audit confirmed for ${s.monthLabel}`;
         document.getElementById('completed-date').textContent = fmtDate(s.completedAt);
-        document.getElementById('completed-signer').textContent = s.signerName || '—';
+        document.getElementById('completed-signer').textContent = s.signerName || 'Allocation audit';
         show('completed-view');
         return;
       }
 
       // Load the review data for previous month
       try {
-        state.reviewData = await apiFetch('/api/affiliate/heartbeat/previous-month-data');
-        populateReviewData();
+        await reloadAuditData();
       } catch (err) {
         console.warn('Review data not available:', err.message);
-        // Not fatal — still show the form
-        document.getElementById('allocation-table').innerHTML = '<div class="text-center py-6 text-gray-500 text-sm">No transaction data available for review.</div>';
-        document.getElementById('txn-body').innerHTML = '<tr><td colspan="4" class="text-center py-6 text-gray-500 text-sm">No transactions found.</td></tr>';
+        const uncat = document.getElementById('uncat-body');
+        if (uncat) {
+          uncat.innerHTML =
+            '<tr><td colspan="3" class="text-center py-6 text-gray-500 text-sm">Could not load expenses. Try Refresh list.</td></tr>';
+        }
       }
 
-      // Within window?
-      if (s.withinWindow) {
-        // Show form
-        populateFormMeta();
-        if (s.commissionsOnHold) show('hold-warning');
-        show('audit-form');
-      } else {
-        // Window closed and not completed
-        document.getElementById('window-closed-month').textContent = `${s.monthLabel} Audit Window`;
-        show('window-closed-view');
-      }
+      // Always show the audit form for prep; Completed stays gated by API (1st–7th / late release).
+      populateFormMeta();
+      if (s.commissionsOnHold || s.heartbeatStatus === 'pending') show('hold-warning');
+      show('audit-form');
+      updateSubmitButton();
     }
 
     function populateFormMeta() {
       const s = state.status;
-      document.getElementById('banner-month').textContent = `${s.monthLabel} Compliance Audit`;
-      document.getElementById('banner-deadline').textContent = `Complete your Heartbeat by the 7th of this month`;
+      const bannerMonth = document.getElementById('banner-month');
+      const bannerDeadline = document.getElementById('banner-deadline');
+      if (bannerMonth) bannerMonth.textContent = `${s.monthLabel} Monthly Audit`;
+      if (bannerDeadline) {
+        bannerDeadline.textContent = s.withinWindow
+          ? 'Finish by the 7th at 23:59 UTC. Unfinished tasks risk forfeiting payouts/CLEARING commissions.'
+          : 'Audit window is 1st–7th UTC. You can prep now; Completed unlocks during the window (or late release).';
+      }
       const dl = s.daysLeft;
       const badge = document.getElementById('days-badge');
-      badge.textContent = dl === 0 ? 'Due Today!' : `${dl} day${dl !== 1 ? 's' : ''} remaining`;
-      if (dl <= 1) { badge.className = badge.className.replace('badge-window', 'badge-hold'); }
-      document.getElementById('submit-month-label').textContent = s.monthLabel;
-      document.getElementById('declaration-period').textContent = s.monthLabel;
+      if (badge) {
+        if (!s.withinWindow && !s.canReleaseLate) {
+          badge.textContent = 'Prep mode';
+          badge.className = badge.className.replace('badge-window', 'badge-closed');
+        } else {
+          badge.textContent = dl === 0 ? 'Due Today!' : `${dl} day${dl !== 1 ? 's' : ''} remaining`;
+          if (dl <= 1) badge.className = badge.className.replace('badge-window', 'badge-hold');
+        }
+      }
+      const submitMonth = document.getElementById('submit-month-label');
+      if (submitMonth) submitMonth.textContent = s.monthLabel;
+    }
+
+    async function reloadAuditData() {
+      state.reviewData = await apiFetch('/api/affiliate/heartbeat/previous-month-data');
+      populateReviewData();
+      updateStepCircles();
+      updateSubmitButton();
     }
 
     function populateReviewData() {
       const d = state.reviewData;
       if (!d) return;
 
-      // Period label
-      const el = document.getElementById('txn-period-label');
-      if (el) el.textContent = `Reviewing transactions for ${d.monthLabel} (${d.periodStart} – ${d.periodEnd})`;
+      const money = (n) =>
+        '$' +
+        Number(n || 0).toLocaleString('en-US', {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2
+        });
 
-      // Allocation table
-      const allocTable = document.getElementById('allocation-table');
-      if (d.allocationSummary && d.allocationSummary.length > 0) {
-        let rows = d.allocationSummary.map(r => `
-          <tr class="txn-row">
-            <td class="px-3 py-2 capitalize">${r.type || '—'}</td>
-            <td class="px-3 py-2 text-right ${r.type === 'income' ? 'txn-income' : 'txn-expense'}">${fmt(r.total_amount)}</td>
-            <td class="px-3 py-2 text-right text-gray-400">${r.count} txn${r.count !== 1 ? 's' : ''}</td>
-          </tr>
-        `).join('');
-        allocTable.innerHTML = `
-          <table class="w-full text-sm">
-            <thead style="background:#1f2937;"><tr>
-              <th class="text-left px-3 py-2 text-gray-400 font-semibold">Type</th>
-              <th class="text-right px-3 py-2 text-gray-400 font-semibold">Total</th>
-              <th class="text-right px-3 py-2 text-gray-400 font-semibold">Count</th>
-            </tr></thead>
-            <tbody>${rows}</tbody>
-          </table>`;
-      } else {
-        allocTable.innerHTML = '<div class="text-center py-4 text-gray-500 text-sm">No allocation data for previous month.</div>';
+      const incomeTotal = document.getElementById('income-total');
+      const expenseTotal = document.getElementById('expense-total');
+      const incomeCount = document.getElementById('income-count');
+      const expenseCount = document.getElementById('expense-count');
+      const periodLabel = document.getElementById('period-label');
+      if (incomeTotal) incomeTotal.textContent = money(d.incomeTotal);
+      if (expenseTotal) expenseTotal.textContent = money(d.expenseTotal);
+      if (incomeCount) incomeCount.textContent = `${d.incomeCount || 0} entries`;
+      if (expenseCount) expenseCount.textContent = `${d.expenseCount || 0} entries`;
+      if (periodLabel) {
+        periodLabel.textContent = `Collection month: ${d.collectionMonth || d.monthLabel} (${d.periodStart} – ${d.periodEnd})`;
+      }
+      const collectionLabel = document.getElementById('collection-month-label');
+      if (collectionLabel) {
+        collectionLabel.textContent = d.collectionMonth || d.monthLabel || 'last month';
       }
 
-      // Transaction ledger
-      const tbody = document.getElementById('txn-body');
-      if (d.transactions && d.transactions.length > 0) {
-        tbody.innerHTML = d.transactions.map(t => `
-          <tr class="txn-row">
-            <td class="px-3 py-2 text-gray-400">${t.date ? t.date.split('T')[0] : '—'}</td>
-            <td class="px-3 py-2 text-gray-200">${escHtml(t.description || '—')}</td>
-            <td class="px-3 py-2 text-gray-400">${escHtml(t.category || t.type || '—')}</td>
-            <td class="px-3 py-2 text-right ${parseFloat(t.amount) >= 0 ? 'txn-income' : 'txn-expense'}">${fmt(t.amount)}</td>
-          </tr>
-        `).join('');
-        const note = document.getElementById('txn-count-note');
-        if (note) note.textContent = `Showing ${d.transactions.length} transaction${d.transactions.length !== 1 ? 's' : ''}${d.transactions.length === 50 ? ' (most recent 50)' : ''}`;
+      const uncatStatus = document.getElementById('uncat-status');
+      const uncatBody = document.getElementById('uncat-body');
+      const uncategorized = d.uncategorizedExpenses || [];
+      const uncatCount = Number(d.uncategorizedCount != null ? d.uncategorizedCount : uncategorized.length);
+      if (d.allExpensesBucketed || uncatCount === 0) {
+        if (uncatStatus) {
+          uncatStatus.style.color = '#4ade80';
+          uncatStatus.textContent = 'Every expense has a bucket. Completed can unlock after income is confirmed.';
+        }
+        if (uncatBody) {
+          uncatBody.innerHTML =
+            '<tr><td colspan="4" class="text-center py-6 text-emerald-400 text-sm">No uncategorized expenses.</td></tr>';
+        }
       } else {
-        tbody.innerHTML = '<tr><td colspan="4" class="text-center py-6 text-gray-500 text-sm">No transactions found for this period.</td></tr>';
+        if (uncatStatus) {
+          uncatStatus.style.color = '#fbbf24';
+          uncatStatus.textContent = `${uncatCount} expense(s) still need a bucket — Completed stays locked.`;
+        }
+        if (uncatBody) {
+          uncatBody.innerHTML = uncategorized
+            .map((t) => {
+              const day = t.date
+                ? String(t.date).split('T')[0]
+                : (t.occurred_at_utc || t.occurredAtUtc
+                    ? String(t.occurred_at_utc || t.occurredAtUtc).split('T')[0]
+                    : '—');
+              const label = t.merchant_name || t.merchantName || t.description || '—';
+              const dollars =
+                t.amount != null
+                  ? Number(t.amount)
+                  : t.amount_cents != null || t.amountCents != null
+                    ? Number(t.amount_cents != null ? t.amount_cents : t.amountCents) / 100
+                    : 0;
+              return `
+            <tr class="txn-row">
+              <td class="px-3 py-2 text-gray-400 whitespace-nowrap">${day}</td>
+              <td class="px-3 py-2 text-gray-200">${escHtml(label)}</td>
+              <td class="px-3 py-2 text-right txn-expense whitespace-nowrap">${fmt(dollars)}</td>
+              <td class="px-3 py-2">${bucketSelectHtml(t.id)}</td>
+            </tr>`;
+            })
+            .join('');
+        }
+      }
+
+      const alignTable = document.getElementById('alignment-table');
+      const buckets = d.bucketAlignment || [];
+      if (alignTable) {
+        if (!buckets.length) {
+          alignTable.innerHTML =
+            '<div class="text-center py-4 text-gray-500 text-sm">No bucket totals for this collection month yet.</div>';
+        } else {
+          alignTable.innerHTML = `
+            <table class="w-full text-sm">
+              <thead style="background:#1f2937;"><tr>
+                <th class="text-left px-3 py-2 text-gray-400 font-semibold">Bucket</th>
+                <th class="text-right px-3 py-2 text-gray-400 font-semibold">Spent</th>
+                <th class="text-right px-3 py-2 text-gray-400 font-semibold">Target %</th>
+                <th class="text-right px-3 py-2 text-gray-400 font-semibold">Actual %</th>
+                <th class="text-right px-3 py-2 text-gray-400 font-semibold">Δ pts</th>
+              </tr></thead>
+              <tbody>
+                ${buckets
+                  .map((b) => {
+                    const color = b.misaligned ? '#fbbf24' : '#94a3b8';
+                    const note =
+                      String(b.slug || '').toLowerCase() === 'velocity'
+                        ? ' <span class="text-xs text-gray-500">(redirected streams)</span>'
+                        : '';
+                    return `<tr class="txn-row">
+                      <td class="px-3 py-2 text-gray-200">${escHtml(b.name)}${note}</td>
+                      <td class="px-3 py-2 text-right text-gray-300">${fmt(b.spent)}</td>
+                      <td class="px-3 py-2 text-right text-gray-400">${Number(b.targetPercentage).toFixed(0)}%</td>
+                      <td class="px-3 py-2 text-right" style="color:${color}">${Number(b.actualSpendPercentage).toFixed(1)}%</td>
+                      <td class="px-3 py-2 text-right" style="color:${color}">${b.variancePoints > 0 ? '+' : ''}${b.variancePoints}</td>
+                    </tr>`;
+                  })
+                  .join('')}
+              </tbody>
+            </table>
+            <p class="text-xs text-gray-500 px-3 py-2" style="border-top:1px solid #374151;">
+              Tip: redirected payment streams belong in <span class="gold">Velocity</span>, not Growth.
+            </p>`;
+        }
+      }
+
+      const alignOk = document.getElementById('alignment-ok');
+      const alignWarn = document.getElementById('alignment-warn');
+      const needs90 = d.prompt90PointAdjustmentReview === true;
+      const hasVariance =
+        d.hasAllocationVariance === true ||
+        (Array.isArray(d.outOfAlignmentBuckets) && d.outOfAlignmentBuckets.length > 0) ||
+        d.allocationsAligned === false;
+      if (needs90) {
+        if (alignOk) alignOk.classList.add('hidden');
+        if (alignWarn) alignWarn.classList.remove('hidden');
+      } else if (hasVariance && d.has90DaysConsistentData === false) {
+        if (alignOk) {
+          alignOk.classList.remove('hidden');
+          alignOk.textContent =
+            'Buckets are off the plan, but you do not yet have 90 days of consistent data for a 90-point review.';
+        }
+        if (alignWarn) alignWarn.classList.add('hidden');
+        state.alignmentAcknowledged = true;
+      } else {
+        if (alignOk) {
+          alignOk.classList.remove('hidden');
+          alignOk.textContent = 'Buckets are close enough to the plan.';
+        }
+        if (alignWarn) alignWarn.classList.add('hidden');
+        state.alignmentAcknowledged = true;
       }
     }
 
     function toggleCheck(id) {
       const el = document.getElementById(`check-${id}`);
       const icon = document.getElementById(`check-${id}-icon`);
+      if (!el || !icon) return;
       const isChecked = el.classList.contains('checked');
 
       if (!isChecked) {
         el.classList.add('checked');
         icon.classList.remove('hidden');
         icon.style.color = '#d4af37';
-        state[id === 'alloc' ? 'allocChecked' : id === 'txn' ? 'txnChecked' : 'finalChecked'] = true;
       } else {
         el.classList.remove('checked');
         icon.classList.add('hidden');
-        state[id === 'alloc' ? 'allocChecked' : id === 'txn' ? 'txnChecked' : 'finalChecked'] = false;
       }
+
+      if (id === 'income') state.incomeAccurate = !isChecked;
+      if (id === 'align') state.alignmentAcknowledged = !isChecked;
+      if (id === 'forfeit') state.forfeitAcknowledged = !isChecked;
 
       updateStepCircles();
       updateSubmitButton();
     }
 
-    function onSignatureInput() {
-      const val = document.getElementById('signature-input').value.trim();
-      state.signatureName = val;
-      // Update declaration text
-      const nameSpan = document.getElementById('declaration-name');
-      if (nameSpan) nameSpan.textContent = val || '[Your Full Name]';
-      updateStepCircles();
-      updateSubmitButton();
+    function gatesReady() {
+      const d = state.reviewData || {};
+      const uncatCount = Number(
+        d.uncategorizedCount != null
+          ? d.uncategorizedCount
+          : (d.uncategorizedExpenses && d.uncategorizedExpenses.length) || 0
+      );
+      const allBucketed = d.allExpensesBucketed === true || uncatCount === 0;
+      const alignOk =
+        d.allocationsAligned === true || state.alignmentAcknowledged === true;
+      return {
+        incomeAccurate: state.incomeAccurate === true,
+        allExpensesBucketed: allBucketed,
+        alignmentOk: alignOk,
+        forfeitAcknowledged: state.forfeitAcknowledged === true,
+        ready:
+          state.incomeAccurate === true &&
+          allBucketed &&
+          alignOk &&
+          state.forfeitAcknowledged === true
+      };
     }
 
     function updateStepCircles() {
-      // Step 1
+      const d = state.reviewData || {};
+      const g = gatesReady();
+
       const c1 = document.getElementById('step1-circle');
       if (c1) {
-        c1.className = `step-circle ${state.allocChecked ? 'done' : 'active'}`;
-        c1.textContent = state.allocChecked ? '✓' : '1';
+        c1.className = `step-circle ${g.incomeAccurate ? 'done' : 'active'}`;
+        c1.textContent = g.incomeAccurate ? '✓' : '1';
       }
-      // Step 2
       const c2 = document.getElementById('step2-circle');
       if (c2) {
-        c2.className = `step-circle ${state.txnChecked ? 'done' : (state.allocChecked ? 'active' : 'pending')}`;
-        c2.textContent = state.txnChecked ? '✓' : '2';
+        c2.className = `step-circle ${
+          g.allExpensesBucketed ? 'done' : g.incomeAccurate ? 'active' : 'pending'
+        }`;
+        c2.textContent = g.allExpensesBucketed ? '✓' : '2';
       }
-      // Step 3
       const c3 = document.getElementById('step3-circle');
       if (c3) {
-        const ready = state.allocChecked && state.txnChecked;
-        c3.className = `step-circle ${(state.finalChecked && state.signatureName.length >= 2) ? 'done' : (ready ? 'active' : 'pending')}`;
-        c3.textContent = (state.finalChecked && state.signatureName.length >= 2) ? '✓' : '3';
+        c3.className = `step-circle ${
+          g.alignmentOk ? 'done' : g.allExpensesBucketed ? 'active' : 'pending'
+        }`;
+        c3.textContent = g.alignmentOk ? '✓' : '3';
+      }
+      const c4 = document.getElementById('step4-circle');
+      if (c4) {
+        c4.className = `step-circle ${
+          g.ready ? 'done' : g.alignmentOk ? 'active' : 'pending'
+        }`;
+        c4.textContent = g.ready ? '✓' : '4';
+      }
+
+      const checklist = document.getElementById('gate-checklist');
+      if (checklist) {
+        const rows = [
+          [g.incomeAccurate, 'Income confirmed (incomeConfirmed)'],
+          [
+            g.allExpensesBucketed,
+            d.allExpensesBucketed || Number(d.uncategorizedCount || 0) === 0
+              ? 'All expenses have a bucket'
+              : `${d.uncategorizedCount || 0} expense(s) still need a bucket`
+          ],
+          [
+            g.alignmentOk,
+            d.allocationsAligned
+              ? 'Buckets line up with the plan'
+              : '90-point variance recognized'
+          ],
+          [g.forfeitAcknowledged, 'Forfeit / strike warning acknowledged']
+        ];
+        checklist.innerHTML = rows
+          .map(
+            ([ok, label]) =>
+              `<div style="color:${ok ? '#4ade80' : '#f87171'};">${ok ? '✓' : '○'} ${escHtml(
+                label
+              )}</div>`
+          )
+          .join('');
       }
     }
 
     function updateSubmitButton() {
       const btn = document.getElementById('submit-btn');
-      const ready = state.allocChecked && state.txnChecked && state.finalChecked && state.signatureName.length >= 2;
-      btn.disabled = !ready;
-      if (ready) {
-        btn.classList.add('pulse-gold');
-      } else {
-        btn.classList.remove('pulse-gold');
-      }
+      if (!btn) return;
+      const g = gatesReady();
+      const blocked =
+        !g.incomeAccurate ||
+        !g.allExpensesBucketed ||
+        !g.alignmentOk ||
+        !g.forfeitAcknowledged;
+      btn.disabled = blocked;
+      btn.textContent = 'Completed';
+      if (!blocked) btn.classList.add('pulse-gold');
+      else btn.classList.remove('pulse-gold');
     }
 
     async function submitHeartbeat() {
       const btn = document.getElementById('submit-btn');
       const errEl = document.getElementById('submit-error');
-      errEl.classList.add('hidden');
+      if (errEl) errEl.classList.add('hidden');
 
-      if (!state.allocChecked) { showError('Please confirm your Allocation Audit review.'); return; }
-      if (!state.txnChecked) { showError('Please confirm your Transaction Ledger review.'); return; }
-      if (!state.finalChecked) { showError('Please check the Declaration acknowledgment.'); return; }
-      if (!state.signatureName || state.signatureName.length < 2) { showError('Please enter your full legal name as your signature.'); return; }
+      const g = gatesReady();
+      if (!g.incomeAccurate) {
+        showError('Confirm that last month’s income records are accurate.');
+        return;
+      }
+      if (!g.allExpensesBucketed) {
+        showError('Put every expense in a bucket before marking Completed.');
+        return;
+      }
+      if (!g.alignmentOk) {
+        showError('Check the box to recognize a possible 90-point adjustment.');
+        return;
+      }
+      if (!g.forfeitAcknowledged) {
+        showError('Acknowledge the forfeit / strike warning.');
+        return;
+      }
 
       btn.disabled = true;
-      btn.innerHTML = '<svg class="animate-spin w-5 h-5" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg> Submitting...';
+      btn.textContent = 'Saving…';
 
       try {
-        const result = await apiFetch('/api/affiliate/heartbeat/complete', {
+        await reloadAuditData();
+        const refreshed = gatesReady();
+        if (!refreshed.allExpensesBucketed) {
+          throw new Error('Some expenses still have no bucket. Assign them, then try again.');
+        }
+        if (!state.incomeAccurate) {
+          throw new Error('Confirm income before completing.');
+        }
+
+        const now = new Date();
+        const auditMonth = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+        const result = await apiFetch('/api/audit/complete', {
           method: 'POST',
           body: JSON.stringify({
-            signatureName: state.signatureName,
-            allocationAuditReviewed: state.allocChecked,
-            transactionLedgerReviewed: state.txnChecked
+            auditMonth,
+            incomeConfirmed: true,
+            allocationVarianceRecognized: state.alignmentAcknowledged === true,
+            forfeitWarningAcknowledged: true
           })
         });
 
-        // Show success
         hide('audit-form');
         hide('hold-warning');
-        const monthLabel = state.status?.monthLabel || result.monthLabel;
-        document.getElementById('completed-month-label').textContent = `Heartbeat confirmed for ${monthLabel}`;
-        document.getElementById('completed-date').textContent = new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
-        document.getElementById('completed-signer').textContent = state.signatureName;
+        const monthLabel = (state.status && state.status.monthLabel) || result.auditMonth;
+        document.getElementById('completed-month-label').textContent =
+          `Monthly audit confirmed for ${monthLabel}`;
+        document.getElementById('completed-date').textContent = new Date().toLocaleDateString(
+          'en-US',
+          { month: 'long', day: 'numeric', year: 'numeric' }
+        );
+        document.getElementById('completed-signer').textContent = 'Allocation audit complete';
         show('completed-view');
-
       } catch (err) {
-        showError(err.message || 'Failed to submit. Please try again.');
+        showError(err.message || 'Could not save. Please try again.');
         btn.disabled = false;
-        btn.innerHTML = '<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg> Acknowledge & Confirm';
+        btn.textContent = 'Completed';
+        updateSubmitButton();
       }
     }
 

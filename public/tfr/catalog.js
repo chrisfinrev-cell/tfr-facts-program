@@ -66,12 +66,12 @@
         read_time: '6 min',
         icon: '📸',
         access: 'public',
-        desc: 'Before you fight your way out, document every dollar of debt that exists. That snapshot is Day Zero.',
+        desc: 'Before you fight your way out, document the debt that exists. That snapshot is Day Zero.',
         body:
-          '<p>Day Zero is the moment you commit — and write down every dollar of debt that exists.</p>' +
+          '<p>Day Zero is the moment you commit — and write down the debt that exists.</p>' +
           '<h3>What to document</h3><ul>' +
-          '<li>Every credit card balance and interest rate</li>' +
-          '<li>Every auto loan and remaining term</li>' +
+          '<li>Credit card balances and interest rates</li>' +
+          '<li>Auto loans and remaining terms</li>' +
           '<li>Student loans, federal and private, separately</li>' +
           '<li>Medical debt, personal loans, HELOC / second mortgage</li></ul>' +
           '<p>The most important number is <strong>Total Monthly Debt Service</strong> — how much of your income is already spoken for before you live.</p>' +
@@ -131,19 +131,19 @@
           '<h3>Custom splits</h3><p>The default is a starting point. Debt-heavy seasons raise Velocity. Wealth seasons raise Growth and Legacy. Business revenue uses a different split (profit, tax, owner pay, operating). The key rule: <strong>allocations must always total 100%.</strong></p>'
       },
       {
-        id: 'heartbeat',
-        title: 'The Heartbeat Audit',
+        id: 'monthly-audit',
+        title: 'The Monthly Audit',
         type: 'guide',
         read_time: '6 min',
-        icon: '💓',
+        icon: '📋',
         access: 'public',
         desc: 'Accountability that separates a protocol from a passive app. Daily, weekly, monthly rhythm.',
         body:
-          '<p>The Heartbeat Audit verifies that you are following the protocol — not just signed up, but engaged.</p>' +
+          '<p>The Monthly Audit verifies that you are following the protocol — not just signed up, but engaged.</p>' +
           '<ol><li><strong>Daily check-in</strong> — Confirm the day. Earn XP. Keep the streak.</li>' +
           '<li><strong>Weekly review</strong> — Allocation accuracy. Are you hitting the percentages?</li>' +
           '<li><strong>Monthly pulse</strong> — Reconcile actual vs allocated. Adjust for the next cycle.</li></ol>' +
-          '<p>Miss too many heartbeats and progression stalls. Stay consistent and the system rewards you.</p>'
+          '<p>Miss too many Monthly Audits and progression stalls. Stay consistent and the system rewards you.</p>'
       },
       {
         id: 'friday-sweep',
@@ -175,6 +175,24 @@
 
     programs: [
       {
+        id: 'facts-money-curriculum',
+        title: 'FACTS Money Curriculum',
+        eyebrow: 'Cash-flow mastery',
+        icon: '₣',
+        desc: 'Four modules on ledger discipline, six-bucket architecture, operational consistency, and monthly audits — with workbook checklists, knowledge checks, and case studies.',
+        includes: ['Single-column ledger & monthly close', 'Six-bucket calibration & sweeps', 'Variable-income rules', 'Printable Monthly Close & Six-Bucket Audit Sheet'],
+        cta: { label: 'Open FACTS Money curriculum', href: 'curriculum.html?track=facts-money' }
+      },
+      {
+        id: 'tfr-curriculum',
+        title: 'Financial Revolution Curriculum',
+        eyebrow: 'Wealth architecture',
+        icon: '⚔️',
+        desc: 'Four modules on mindset & institutional literacy, capital defense, staged expansion, and generational stewardship — with exercises, quizzes, and scenario walk-throughs.',
+        includes: ['Written rules & licensed boundaries', 'Runway & vulnerability mitigations', 'Surplus-split compounding', 'Household continuity index'],
+        cta: { label: 'Open TFR curriculum', href: 'curriculum.html?track=financial-revolution' }
+      },
+      {
         id: 'facts-personal',
         title: 'FACTS Personal',
         eyebrow: 'Core program',
@@ -188,8 +206,8 @@
         title: 'FACTS Business',
         eyebrow: 'Operators',
         icon: '🏛️',
-        desc: 'Profit-first allocation for operators. Friday Sweep, tax reserve, owner pay, and business heartbeat compliance.',
-        includes: ['10/10/10/70 business split', 'Friday Sweep ritual', 'Receipt capture', 'Heartbeat escrow logic'],
+        desc: 'Profit-first allocation for operators. Friday Sweep, tax reserve, owner pay, and business Monthly Audit compliance.',
+        includes: ['10/10/10/70 business split', 'Friday Sweep ritual', 'Receipt capture', 'Monthly Audit escrow logic'],
         cta: { label: 'Business onboarding', href: FACTS_APP + '/business-pro-onboarding.html' }
       },
       {
@@ -244,6 +262,14 @@
       { id: 'brokerage', title: 'Brokerage Tracker', icon: '📈', status: 'engine', desc: 'Positions, discipline rules, and growth-bucket visibility.', href: FACTS_APP + '/brokerage-tracker.html' },
       { id: 'household', title: 'Household', icon: '👨‍👩‍👧‍👦', status: 'engine', desc: 'Shared allocations, invites, and junior command for the next generation.', href: FACTS_APP + '/household-dashboard.html' }
     ],
+
+    curriculum: {
+      href: 'curriculum.html',
+      tracks: [
+        { id: 'facts-money', title: 'FACTS Money', href: 'curriculum.html?track=facts-money' },
+        { id: 'financial-revolution', title: 'The Financial Revolution', href: 'curriculum.html?track=financial-revolution' }
+      ]
+    },
 
     tools: [
       {

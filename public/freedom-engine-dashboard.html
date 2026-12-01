@@ -383,14 +383,41 @@
     }
 
     async function init() {
-      // 1. Check auth + Pro status
-      const statusRes = await fetch('/api/freedom-engine/status').catch(() => null);
+      // 1. Check auth + Pro status (reuse in-app identity — no mid-program re-login)
+      if (!window.FACTS_SESSION) {
+        await new Promise(function (resolve) {
+          const s = document.createElement('script');
+          s.src = '/js/session-identity.js';
+          s.onload = resolve;
+          s.onerror = resolve;
+          document.head.appendChild(s);
+        });
+      }
+      const identity =
+        (window.FACTS_SESSION && (await window.FACTS_SESSION.resolveSessionIdentity())) ||
+        null;
+      const headers =
+        (window.FACTS_SESSION && window.FACTS_SESSION.authHeaders()) ||
+        { Accept: 'application/json' };
+      const statusUrl =
+        (window.FACTS_SESSION &&
+          window.FACTS_SESSION.apiUrl('/api/freedom-engine/status', identity || {})) ||
+        '/api/freedom-engine/status';
+      const statusRes = await fetch(statusUrl, {
+        credentials: 'include',
+        headers
+      }).catch(() => null);
       const status = statusRes ? await statusRes.json().catch(() => null) : null;
 
       document.getElementById('loading-screen').style.display = 'none';
 
-      if (!status || !status.authenticated) {
+      if ((!status || !status.authenticated) && !identity) {
         document.getElementById('auth-gate').style.display = 'flex';
+        return;
+      }
+      if ((!status || !status.authenticated) && identity) {
+        // Known user but status endpoint did not see the session — continue with Pro/access checks soft-failed.
+        document.getElementById('pro-gate').style.display = 'flex';
         return;
       }
 

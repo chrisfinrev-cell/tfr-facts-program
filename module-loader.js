@@ -16,6 +16,10 @@ const {
   isHighRiskModule,
 } = require('./modules/shared/edu-compliance');
 const { requireAuth } = require('./routes/auth');
+const {
+  isModuleDisabledForBeta,
+  effectiveDisabledModules
+} = require('./config/betaFeatureFlags');
 
 const FINANCIAL_API_MODULES = new Set([
   'engine',
@@ -125,6 +129,11 @@ module.exports = class ModuleLoader {
    * still runs so education/engine routing does not depend on flags.
    */
   async isApiEnabled(moduleId, metadata) {
+    // Beta env kill-switch (money-critical modules are never disabled).
+    if (isModuleDisabledForBeta(moduleId)) {
+      console.log(`[ModuleLoader] ${moduleId} disabled via BETA_DISABLED_MODULES`);
+      return false;
+    }
     try {
       const flagResult = await this.pool.query(
         'SELECT status FROM core.module_flags WHERE module_id = $1 AND user_id IS NULL',
@@ -143,6 +152,9 @@ module.exports = class ModuleLoader {
    * Mount discovered modules onto an Express app
    */
   async mountModules(app) {
+    // Surface effective beta disable list once at mount time.
+    effectiveDisabledModules();
+
     for (const [moduleId, module] of this.modules) {
       try {
         const apiEnabled = await this.isApiEnabled(moduleId, module.metadata);

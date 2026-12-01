@@ -84,12 +84,17 @@ const TFR_PHASE_THEMES = new Proxy({}, { get(_t, prop) { return getTfrPhaseTheme
 // ── Freedom Engine points API + pages (legacy path: Future Generations) ──
 const PUBLIC = path.join(__dirname, '..', 'public');
 
-// GET /freedom-engine — Info landing page
-pageRouter.get('/freedom-engine', (req, res) => {
-  res.sendFile(path.join(PUBLIC, 'freedom-engine.html'));
-});
+// GET /freedom-engine — marketing HTML only in production.
+// In non-production the Next.js proxy owns /freedom-engine (FeatureHub ops).
+// Marketing copy stays at /freedom-engine.html either way.
+const isProduction = String(process.env.NODE_ENV || '').toLowerCase() === 'production';
+if (isProduction) {
+  pageRouter.get('/freedom-engine', (req, res) => {
+    res.sendFile(path.join(PUBLIC, 'freedom-engine.html'));
+  });
+}
 
-// GET /freedom-engine/dashboard — Points dashboard
+// GET /freedom-engine/dashboard — Points dashboard (static; not a Next App Router page)
 pageRouter.get('/freedom-engine/dashboard', (req, res) => {
   res.sendFile(path.join(PUBLIC, 'freedom-engine-dashboard.html'));
 });

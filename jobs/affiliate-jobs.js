@@ -9,7 +9,17 @@
  *
  * Usage (standalone): node jobs/affiliate-jobs.js
  * Usage (scheduled):  require('./jobs/affiliate-jobs').runAffiliateJobs(pool)
+ *
+ * Uses The Financial Revolution DB when FINANCIAL_REVOLUTION_DATABASE_URL is set;
+ * otherwise keeps legacy DATABASE_URL (zero interruption).
+ *
+ * IMPORTANT: only flip to TFR when this file is the CLI entrypoint. When required
+ * by server.js, mutating DATABASE_URL would break FACTS Money (bucket-dashboard).
  */
+
+if (require.main === module) {
+  require('../config/loadEnv')({ tfrJob: true });
+}
 
 const { Pool } = require('pg');
 const mailer = require('../lib/mailer');

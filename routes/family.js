@@ -111,6 +111,25 @@ householdsRouter.post('/:household_id/fi-calculator', requireAuth, async (req, r
   }
 });
 
+// DELETE /api/households/:household_id/fi-calculator
+householdsRouter.delete('/:household_id/fi-calculator', requireAuth, async (req, res) => {
+  try {
+    const hasPro = await hasProAccess(req.userId);
+    if (!hasPro) return res.status(403).json({ error: 'Paid plan required', code: 'PRO_REQUIRED' });
+
+    const householdId = parseInt(req.params.household_id);
+    if (!(await isHouseholdMember(req.userId, householdId))) {
+      return res.status(403).json({ error: 'Not a member of this family' });
+    }
+
+    await pool.query('DELETE FROM household_fi_calculator WHERE household_id = $1', [householdId]);
+    res.json({ success: true });
+  } catch (err) {
+    console.error('DELETE family fi-calculator error:', err.message);
+    res.status(500).json({ error: 'Failed to clear family FI data' });
+  }
+});
+
 // POST /api/households/:household_id/fi-calculator/calculate  (calculate, no save)
 householdsRouter.post('/:household_id/fi-calculator/calculate', requireAuth, async (req, res) => {
   try {
@@ -1091,70 +1110,89 @@ householdsRouter.delete('/:household_id/members/:user_id', requireAuth, async (r
       [household_id, targetUserId]
     );
 
-    // Clean up permissions and sharing settings
-    await client.query(
-      'DELETE FROM household_permissions WHERE household_id = $1 AND (owner_user_id = $2 OR viewer_user_id = $2)',
-      [household_id, targetUserId]
-    );
-    await client.query(
-      'DELETE FROM household_sharing_settings WHERE household_id = $1 AND user_id = $2',
-      [household_id, targetUserId]
-    );
+    const optionalCleanup = [
+      [
+        'DELETE FROM household_permissions WHERE household_id = $1 AND (owner_user_id = $2 OR viewer_user_id = $2)',
+        [household_id, targetUserId]
+      ],
+      [
+        'DELETE FROM household_sharing_settings WHERE household_id = $1 AND user_id = $2',
+        [household_id, targetUserId]
+      ],
+      [
+        `UPDATE affiliates SET family_household_id = NULL, updated_at = NOW()
+         WHERE user_id = $1 AND family_household_id = $2`,
+        [targetUserId, household_id]
+      ]
+    ];
+    for (let i = 0; i < optionalCleanup.length; i++) {
+      const [sql, params] = optionalCleanup[i];
+      const sp = `remove_cleanup_${i}`;
+      await client.query(`SAVEPOINT ${sp}`);
+      try {
+        await client.query(sql, params);
+        await client.query(`RELEASE SAVEPOINT ${sp}`);
+      } catch (cleanupErr) {
+        await client.query(`ROLLBACK TO SAVEPOINT ${sp}`);
+        if (cleanupErr.code !== '42P01' && cleanupErr.code !== '42703') throw cleanupErr;
+      }
+    }
 
-    // Affiliate offboarding: clear family_household_id from their affiliate record
-    // Their affiliate network belongs to THEM — stays with them after removal
-    // Once they leave they remain a direct leg in the owner's affiliate tree
-    await client.query(
-      `UPDATE affiliates SET family_household_id = NULL, updated_at = NOW()
-       WHERE user_id = $1 AND family_household_id = $2`,
-      [targetUserId, household_id]
-    );
-
-    // Record offboarding with 30-day grace period
     const graceExpiry = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
-    await client.query(
-      `INSERT INTO household_offboarding_records
-         (household_id, household_name, user_id, removal_type, removed_by_user_id, grace_expires_at)
-       VALUES ($1, $2, $3, 'removed', $4, $5)`,
-      [household_id, householdName, targetUserId, req.userId, graceExpiry]
-    );
+    await client.query('SAVEPOINT remove_offboard');
+    try {
+      await client.query(
+        `INSERT INTO household_offboarding_records
+           (household_id, household_name, user_id, removal_type, removed_by_user_id, grace_expires_at)
+         VALUES ($1, $2, $3, 'removed', $4, $5)`,
+        [household_id, householdName, targetUserId, req.userId, graceExpiry]
+      );
+      await client.query('RELEASE SAVEPOINT remove_offboard');
+    } catch (offboardErr) {
+      await client.query('ROLLBACK TO SAVEPOINT remove_offboard');
+      if (offboardErr.code !== '42P01') throw offboardErr;
+    }
 
     const removedUserInfo = await client.query('SELECT name, email FROM users WHERE id = $1', [targetUserId]);
     const removedUser = removedUserInfo.rows[0];
     const removedName = removedUser?.name || removedUser?.email || 'A member';
 
-    // Notify the removed member about grace period
-    await client.query(
-      `INSERT INTO household_notifications (household_id, for_user_id, type, message, metadata)
-       VALUES ($1, $2, 'you_were_removed', $3, $4)`,
-      [
-        household_id,
-        targetUserId,
-        `You've been removed from ${householdName}. You have 30 days to join another Family Plan or upgrade to individual Pro to keep your data.`,
-        JSON.stringify({ household_name: householdName, grace_expires_at: graceExpiry })
-      ]
-    );
-
-    // Notify remaining members
-    const remainingMembers = await client.query(
-      'SELECT user_id FROM household_members WHERE household_id = $1 AND user_id != $2',
-      [household_id, targetUserId]
-    );
-
-    for (const member of remainingMembers.rows) {
+    await client.query('SAVEPOINT remove_notify');
+    try {
       await client.query(
         `INSERT INTO household_notifications (household_id, for_user_id, type, message, metadata)
-         VALUES ($1, $2, 'member_removed', $3, $4)`,
+         VALUES ($1, $2, 'you_were_removed', $3, $4)`,
         [
           household_id,
-          member.user_id,
-          `${removedName} has been removed from the family`,
-          JSON.stringify({ removed_user_name: removedName, household_name: householdName })
+          targetUserId,
+          `You've been removed from ${householdName}. You have 30 days to join another Family Plan or upgrade to individual Pro to keep your data.`,
+          JSON.stringify({ household_name: householdName, grace_expires_at: graceExpiry })
         ]
       );
+
+      const remainingMembers = await client.query(
+        'SELECT user_id FROM household_members WHERE household_id = $1 AND user_id != $2',
+        [household_id, targetUserId]
+      );
+
+      for (const member of remainingMembers.rows) {
+        await client.query(
+          `INSERT INTO household_notifications (household_id, for_user_id, type, message, metadata)
+           VALUES ($1, $2, 'member_removed', $3, $4)`,
+          [
+            household_id,
+            member.user_id,
+            `${removedName} has been removed from the family`,
+            JSON.stringify({ removed_user_name: removedName, household_name: householdName })
+          ]
+        );
+      }
+      await client.query('RELEASE SAVEPOINT remove_notify');
+    } catch (notifyErr) {
+      await client.query('ROLLBACK TO SAVEPOINT remove_notify');
+      if (notifyErr.code !== '42P01') throw notifyErr;
     }
 
-    // Send grace period email to removed member
     if (removedUser?.email) {
       sendGracePeriodEmail({
         toEmail: removedUser.email,
@@ -1208,20 +1246,41 @@ householdsRouter.delete('/:household_id/leave', requireAuth, async (req, res) =>
     await client.query('BEGIN');
 
     if (memberCount === 1) {
-      // Last member — dissolve the family completely
-      await client.query('DELETE FROM household_notifications WHERE household_id = $1', [household_id]);
-      await client.query('DELETE FROM household_offboarding_records WHERE household_id = $1', [household_id]);
-      await client.query('DELETE FROM household_permissions WHERE household_id = $1', [household_id]);
-      await client.query('DELETE FROM household_invites WHERE household_id = $1', [household_id]);
-      await client.query('DELETE FROM household_links WHERE household_1_id = $1 OR household_2_id = $1', [household_id]);
-      await client.query('DELETE FROM household_sharing_settings WHERE household_id = $1', [household_id]);
-      await client.query('DELETE FROM household_members WHERE household_id = $1', [household_id]);
-      await client.query('DELETE FROM households WHERE id = $1', [household_id]);
-      // Mark any lingering offboarding records for this user as reintegrated
-      await client.query(
-        `UPDATE household_offboarding_records SET reintegrated_at = NOW() WHERE user_id = $1 AND reintegrated_at IS NULL`,
-        [req.userId]
-      );
+      // Last member — dissolve the family completely (skip missing optional tables)
+      const dissolveStatements = [
+        'DELETE FROM household_notifications WHERE household_id = $1',
+        'DELETE FROM household_offboarding_records WHERE household_id = $1',
+        'DELETE FROM household_permissions WHERE household_id = $1',
+        'DELETE FROM household_invites WHERE household_id = $1',
+        'DELETE FROM household_links WHERE household_1_id = $1 OR household_2_id = $1',
+        'DELETE FROM household_links WHERE household_id = $1 OR linked_household_id = $1',
+        'DELETE FROM household_sharing_settings WHERE household_id = $1',
+        'DELETE FROM household_fi_calculator WHERE household_id = $1',
+        'DELETE FROM household_members WHERE household_id = $1',
+        'DELETE FROM households WHERE id = $1'
+      ];
+      for (let i = 0; i < dissolveStatements.length; i++) {
+        const sp = `dissolve_${i}`;
+        await client.query(`SAVEPOINT ${sp}`);
+        try {
+          await client.query(dissolveStatements[i], [household_id]);
+          await client.query(`RELEASE SAVEPOINT ${sp}`);
+        } catch (dissolveErr) {
+          await client.query(`ROLLBACK TO SAVEPOINT ${sp}`);
+          if (dissolveErr.code !== '42P01' && dissolveErr.code !== '42703') throw dissolveErr;
+        }
+      }
+      await client.query('SAVEPOINT reintegrate_offboard');
+      try {
+        await client.query(
+          `UPDATE household_offboarding_records SET reintegrated_at = NOW() WHERE user_id = $1 AND reintegrated_at IS NULL`,
+          [req.userId]
+        );
+        await client.query('RELEASE SAVEPOINT reintegrate_offboard');
+      } catch (offboardErr) {
+        await client.query('ROLLBACK TO SAVEPOINT reintegrate_offboard');
+        if (offboardErr.code !== '42P01') throw offboardErr;
+      }
       await client.query('COMMIT');
       return res.json({ success: true, action: 'dissolved', household_name: householdName });
     }
@@ -1916,6 +1975,17 @@ householdsRouter.get('/:id/family-commissions', requireAuth, async (req, res) =>
       }))
     });
   } catch (err) {
+    // Schema drift (missing commissions / family gift columns) — keep Family Ledger card usable
+    if (err.code === '42P01' || err.code === '42703') {
+      console.warn('GET /api/households/:id/family-commissions schema pending:', err.message);
+      return res.json({
+        success: true,
+        household_id: parseInt(req.params.id),
+        owner_affiliate: null,
+        members: [],
+        schema_pending: true
+      });
+    }
     console.error('GET /api/households/:id/family-commissions error:', err.message);
     res.status(500).json({ error: 'Failed to fetch family commissions' });
   }

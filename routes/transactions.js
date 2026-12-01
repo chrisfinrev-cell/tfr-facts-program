@@ -10,7 +10,18 @@
 const express = require('express');
 const { pool } = require('../db/pool');
 const { requireAuth } = require('./auth');
-const { sanitizeNumber, loadTransactionColumns } = require('../lib/transaction-columns');
+const {
+  sanitizeNumber,
+  loadTransactionColumns,
+  ensureTransactionLedgerSchema,
+  ensureAllocationConfig,
+  loadCategoryColumns,
+  loadAllocationColumns,
+  allocationAmountExpression,
+  insertTransactionAllocation,
+  tableExists,
+  moneyExpression
+} = require('../lib/transaction-columns');
 
 const router = express.Router();
 const incomeRouter = express.Router();
@@ -37,25 +48,174 @@ function tryAutoCompleteChallenge(userId, criteriaKey) {
   return Promise.resolve(null);
 }
 
+/**
+ * Resolve a category id, slug, or display name to categories.id.
+ * Supports the web TransactionForm bucket slugs (necessities, velocity, …).
+ */
+async function resolveCategoryRef(client, ref) {
+  if (ref == null || ref === '') return null;
+  const raw = String(ref).trim();
+  const asInt = parseInt(raw, 10);
+  if (Number.isFinite(asInt) && String(asInt) === raw) {
+    const byId = await client.query('SELECT id FROM categories WHERE id = $1', [asInt]);
+    if (byId.rows[0]) return byId.rows[0].id;
+  }
+  const key = raw.toLowerCase();
+  const bySlug = await client.query(
+    'SELECT id FROM categories WHERE LOWER(slug) = $1 LIMIT 1',
+    [key]
+  );
+  if (bySlug.rows[0]) return bySlug.rows[0].id;
+  const byName = await client.query(
+    'SELECT id FROM categories WHERE LOWER(name) = $1 LIMIT 1',
+    [key]
+  );
+  if (byName.rows[0]) return byName.rows[0].id;
+  return null;
+}
+
+/**
+ * Normalize TransactionForm / blueprint payloads into the canonical create body:
+ * { type, amount, description, category_id, splits: [{ category_id, amount }] }
+ */
+function normalizeCreateTransactionBody(rawBody) {
+  const body = Object.assign({}, rawBody || {});
+  const looksLikeSplitForm =
+    body.isSplitMode != null ||
+    body.totalAmount != null ||
+    body.splitAmounts != null ||
+    body.singleBucket != null ||
+    body.singleAmount != null;
+
+  if (looksLikeSplitForm) {
+    const total = sanitizeNumber(
+      body.totalAmount != null ? body.totalAmount : (body.amount != null ? body.amount : body.singleAmount)
+    );
+    body.amount = total;
+    if (body.description == null && body.note != null) body.description = body.note;
+
+    const rawType = String(body.type || 'expense').toLowerCase();
+    body.type = rawType === 'income' ? 'income' : 'expense';
+
+    if (body.isSplitMode) {
+      const splitAmounts = body.splitAmounts && typeof body.splitAmounts === 'object'
+        ? body.splitAmounts
+        : {};
+      body.splits = Object.entries(splitAmounts)
+        .map(function (entry) {
+          return { category_id: entry[0], amount: sanitizeNumber(entry[1]) };
+        })
+        .filter(function (s) { return s.amount > 0; });
+    } else if (body.singleBucket != null && body.category_id == null) {
+      body.category_id = body.singleBucket;
+    }
+  } else {
+    // Accept Title-Case type from the Next form
+    if (typeof body.type === 'string') {
+      const rawType = body.type.toLowerCase();
+      if (rawType === 'income' || rawType === 'expense') body.type = rawType;
+    }
+    if (body.description == null && body.note != null) body.description = body.note;
+  }
+
+  // One positive split entry → treat as a normal single-bucket expense
+  if (Array.isArray(body.splits) && body.splits.length === 1 && !body.category_id) {
+    body.category_id = body.splits[0].category_id;
+    body.amount = sanitizeNumber(body.amount != null ? body.amount : body.splits[0].amount);
+    body.splits = undefined;
+  }
+
+  // Normalize multi-subcategory lines within one bucket (Growth vehicles, rent+utilities, etc.)
+  const rawLines = body.line_items != null ? body.line_items : body.lineItems;
+  if (Array.isArray(rawLines) && rawLines.length > 0) {
+    body.line_items = rawLines
+      .map(function (item) {
+        if (!item || typeof item !== 'object') return null;
+        const name = String(item.subcategory || item.name || '').trim();
+        const lineAmount = sanitizeNumber(item.amount);
+        if (!name || !(lineAmount > 0)) return null;
+        return { subcategory: name, amount: lineAmount };
+      })
+      .filter(Boolean);
+    if (body.line_items.length === 1 && !body.subcategory) {
+      body.subcategory = body.line_items[0].subcategory;
+    }
+  }
+
+  return body;
+}
+
 router.get('/', requireAuth, async (req, res) => {
   try {
     const userId = req.userId;
     const { type, category_id, limit = 50, offset = 0, start_date, end_date } = req.query;
-    let query = `
-      SELECT t.*, c.name as category_name, c.slug as category_slug,
-             c.color as category_color, c.icon as category_icon,
-             COALESCE(ba.name, bra.name) as bank_account_name,
-             ba_from.name as transfer_from_name,
-             ba_to.name as transfer_to_name,
-             EXISTS(SELECT 1 FROM transaction_splits ts WHERE ts.transaction_id = t.id) AS has_member_splits
-      FROM transactions t
-      LEFT JOIN categories c ON c.id = t.category_id
-      LEFT JOIN bank_accounts ba ON ba.id = t.bank_account_id
-      LEFT JOIN brokerage_accounts bra ON bra.id = t.brokerage_account_id
-      LEFT JOIN bank_accounts ba_from ON ba_from.id = t.bank_account_id AND t.type = 'transfer'
-      LEFT JOIN bank_accounts ba_to ON ba_to.id = t.transfer_to_account_id AND t.type = 'transfer'
-      WHERE t.user_id = $1
-    `;
+
+    // Lean Neon schemas may lack category_id / transaction_date — self-heal then query adaptively
+    const txnCols = await ensureTransactionLedgerSchema(pool);
+    const catCols = await loadCategoryColumns(pool);
+    const hasBankAccounts = await tableExists(pool, 'bank_accounts');
+    const hasBrokerageAccounts = await tableExists(pool, 'brokerage_accounts');
+    const hasTransactionSplits = await tableExists(pool, 'transaction_splits');
+    const hasAllocations = await tableExists(pool, 'transaction_allocations');
+
+    const selectParts = [
+      't.*',
+      moneyExpression(txnCols, 't') + ' AS amount'
+    ];
+    if (catCols.name) selectParts.push('c.name AS category_name');
+    else selectParts.push('NULL::text AS category_name');
+    if (catCols.slug) selectParts.push('c.slug AS category_slug');
+    else selectParts.push('NULL::text AS category_slug');
+    if (catCols.color) selectParts.push('c.color AS category_color');
+    else selectParts.push('NULL::text AS category_color');
+    if (catCols.icon) selectParts.push('c.icon AS category_icon');
+    else selectParts.push('NULL::text AS category_icon');
+
+    if (hasBankAccounts && txnCols.bank_account_id) {
+      selectParts.push('ba.name AS bank_account_name');
+      if (txnCols.transfer_to_account_id) {
+        selectParts.push('ba_from.name AS transfer_from_name');
+        selectParts.push('ba_to.name AS transfer_to_name');
+      } else {
+        selectParts.push('NULL::text AS transfer_from_name');
+        selectParts.push('NULL::text AS transfer_to_name');
+      }
+    } else if (hasBrokerageAccounts && txnCols.brokerage_account_id) {
+      selectParts.push('bra.name AS bank_account_name');
+      selectParts.push('NULL::text AS transfer_from_name');
+      selectParts.push('NULL::text AS transfer_to_name');
+    } else {
+      selectParts.push('NULL::text AS bank_account_name');
+      selectParts.push('NULL::text AS transfer_from_name');
+      selectParts.push('NULL::text AS transfer_to_name');
+    }
+
+    if (hasTransactionSplits) {
+      selectParts.push(
+        'EXISTS(SELECT 1 FROM transaction_splits ts WHERE ts.transaction_id = t.id) AS has_member_splits'
+      );
+    } else {
+      selectParts.push('FALSE AS has_member_splits');
+    }
+
+    let query = 'SELECT ' + selectParts.join(', ') + ' FROM transactions t';
+    if (txnCols.category_id) {
+      query += ' LEFT JOIN categories c ON c.id = t.category_id';
+    } else {
+      query += ' LEFT JOIN categories c ON FALSE';
+    }
+    if (hasBankAccounts && txnCols.bank_account_id) {
+      query += ' LEFT JOIN bank_accounts ba ON ba.id = t.bank_account_id';
+      if (txnCols.transfer_to_account_id) {
+        query += " LEFT JOIN bank_accounts ba_from ON ba_from.id = t.bank_account_id AND t.type = 'transfer'";
+        query += " LEFT JOIN bank_accounts ba_to ON ba_to.id = t.transfer_to_account_id AND t.type = 'transfer'";
+      }
+    }
+    if (hasBrokerageAccounts && txnCols.brokerage_account_id) {
+      query += ' LEFT JOIN brokerage_accounts bra ON bra.id = t.brokerage_account_id';
+    }
+    query += ' WHERE t.user_id = $1';
+
     const params = [userId];
     let paramIdx = 2;
 
@@ -63,36 +223,48 @@ router.get('/', requireAuth, async (req, res) => {
       query += ` AND t.type = $${paramIdx++}`;
       params.push(type);
     }
-    if (category_id) {
+    if (category_id && txnCols.category_id) {
       query += ` AND t.category_id = $${paramIdx++}`;
       params.push(parseInt(category_id));
     }
-    if (start_date) {
-      query += ` AND t.transaction_date >= $${paramIdx++}`;
+    const dateCol = txnCols.transaction_date
+      ? 't.transaction_date'
+      : (txnCols.occurred_at ? 't.occurred_at::date' : (txnCols.created_at ? 't.created_at::date' : null));
+    if (start_date && dateCol) {
+      query += ` AND ${dateCol} >= $${paramIdx++}`;
       params.push(start_date);
     }
-    if (end_date) {
-      query += ` AND t.transaction_date <= $${paramIdx++}`;
+    if (end_date && dateCol) {
+      query += ` AND ${dateCol} <= $${paramIdx++}`;
       params.push(end_date);
     }
 
-    query += ` ORDER BY t.transaction_date DESC, t.created_at DESC`;
+    if (txnCols.transaction_date) {
+      query += ' ORDER BY t.transaction_date DESC, t.created_at DESC NULLS LAST';
+    } else if (txnCols.occurred_at) {
+      query += ' ORDER BY t.occurred_at DESC, t.created_at DESC NULLS LAST';
+    } else {
+      query += ' ORDER BY t.created_at DESC NULLS LAST';
+    }
     query += ` LIMIT $${paramIdx++} OFFSET $${paramIdx++}`;
     params.push(parseInt(limit), parseInt(offset));
 
     const result = await pool.query(query, params);
 
-    // Attach allocation snapshots for income transactions and split expenses
-    const allocIds = result.rows.filter(t => t.type === 'income' || t.is_split).map(t => t.id);
+    // Attach allocation snapshots (income + split parents have null category_id)
+    const allocIds = result.rows.map((t) => t.id);
     let allocMap = {};
-    if (allocIds.length > 0) {
+    if (hasAllocations && allocIds.length > 0) {
+      const allocCols = await loadAllocationColumns(pool);
+      const amountExpr = allocationAmountExpression(allocCols, 'ta');
       const allocResult = await pool.query(`
-        SELECT ta.transaction_id, ta.percentage, ta.amount,
-               c.name as category_name, c.slug as category_slug, c.color as category_color
+        SELECT ta.transaction_id, ta.percentage, ${amountExpr} AS amount,
+               c.name as category_name, c.slug as category_slug,
+               ${catCols.color ? 'c.color' : 'NULL::text'} as category_color
         FROM transaction_allocations ta
         JOIN categories c ON c.id = ta.category_id
         WHERE ta.transaction_id = ANY($1)
-        ORDER BY ta.transaction_id, c.sort_order
+        ORDER BY ta.transaction_id, ${catCols.sort_order ? 'c.sort_order' : 'c.id'}
       `, [allocIds]);
       for (const row of allocResult.rows) {
         if (!allocMap[row.transaction_id]) allocMap[row.transaction_id] = [];
@@ -101,21 +273,25 @@ router.get('/', requireAuth, async (req, res) => {
           category_slug: row.category_slug,
           category_color: row.category_color,
           percentage: parseFloat(row.percentage),
-          amount: row.amount ? parseFloat(row.amount) : null
+          amount: row.amount != null ? parseFloat(row.amount) : null
         });
       }
     }
 
-    const rows = result.rows.map(t => ({
-      ...t,
-      // Normalize transaction_date to YYYY-MM-DD string (pg returns Date objects for DATE columns)
-      transaction_date: t.transaction_date
-        ? (t.transaction_date instanceof Date
-            ? t.transaction_date.toISOString().split('T')[0]
-            : String(t.transaction_date).split('T')[0])
-        : null,
-      allocations: (t.type === 'income' || t.is_split) ? (allocMap[t.id] || []) : undefined
-    }));
+    const rows = result.rows.map((t) => {
+      const rawDate = t.transaction_date || t.occurred_at || t.created_at || null;
+      const allocations = allocMap[t.id] || [];
+      return {
+        ...t,
+        amount: Number(t.amount) || 0,
+        transaction_date: rawDate
+          ? (rawDate instanceof Date
+              ? rawDate.toISOString().split('T')[0]
+              : String(rawDate).split('T')[0])
+          : null,
+        allocations: allocations.length ? allocations : undefined
+      };
+    });
 
     res.json(rows);
   } catch (err) {
@@ -126,9 +302,11 @@ router.get('/', requireAuth, async (req, res) => {
 
 router.post('/', requireAuth, async (req, res) => {
   const userId = req.userId;
-  const body = req.body || {};
-  const { type, description, category_id, subcategory, payment_method, transaction_date, bank_account_id, splits, brokerage_income } = body;
+  const body = normalizeCreateTransactionBody(req.body || {});
+  let { type, description, category_id, subcategory, payment_method, transaction_date, bank_account_id, splits, brokerage_income } = body;
   const amount = sanitizeNumber(body.amount);
+  const lineItems = Array.isArray(body.line_items) ? body.line_items : [];
+  const isMultiLine = type === 'expense' && lineItems.length > 1;
 
   if (!type || !['income', 'expense'].includes(type)) {
     return res.status(400).json({ success: false, error: 'type must be "income" or "expense"' });
@@ -137,7 +315,14 @@ router.post('/', requireAuth, async (req, res) => {
     return res.status(400).json({ success: false, error: 'Invalid amount' });
   }
 
-  const isSplit = type === 'expense' && Array.isArray(splits) && splits.length > 1;
+  let isSplit = type === 'expense' && Array.isArray(splits) && splits.length > 1;
+
+  if (isMultiLine && isSplit) {
+    return res.status(400).json({
+      success: false,
+      error: 'Cannot combine multi-subcategory lines with cross-bucket splits in one request.'
+    });
+  }
 
   if (type === 'expense' && !isSplit && !category_id) {
     return res.status(400).json({ success: false, error: 'category_id required for expenses' });
@@ -148,16 +333,63 @@ router.post('/', requireAuth, async (req, res) => {
     }
     const splitTotal = splits.reduce((sum, s) => sum + sanitizeNumber(s.amount), 0);
     if (Math.abs(splitTotal - amount) > 0.01) {
-      return res.status(400).json({ success: false, error: `Split amounts ($${splitTotal.toFixed(2)}) must equal total ($${amount.toFixed(2)})` });
+      return res.status(400).json({
+        success: false,
+        error: 'Split amounts must equal the total receipt amount.'
+      });
     }
+  }
+  if (isMultiLine) {
+    const lineTotal = lineItems.reduce((sum, item) => sum + sanitizeNumber(item.amount), 0);
+    if (Math.abs(lineTotal - amount) > 0.01) {
+      return res.status(400).json({
+        success: false,
+        error: 'Line amounts must equal the total receipt amount.'
+      });
+    }
+  }
+  if (lineItems.length === 1 && !subcategory) {
+    subcategory = lineItems[0].subcategory;
   }
 
   const client = await pool.connect();
   let open = false;
   try {
     await client.query("SET statement_timeout = '8000'");
+    await ensureTransactionLedgerSchema(client);
+    await ensureAllocationConfig(client);
     await client.query('BEGIN');
     open = true;
+
+    // Resolve bucket slugs / names → category ids (TransactionForm sends slugs)
+    if (!isSplit && category_id != null) {
+      const resolved = await resolveCategoryRef(client, category_id);
+      if (!resolved) {
+        await client.query('ROLLBACK');
+        open = false;
+        return res.status(400).json({ success: false, error: 'Unknown bucket/category: ' + category_id });
+      }
+      category_id = resolved;
+    }
+    if (isSplit) {
+      const resolvedSplits = [];
+      for (const split of splits) {
+        const resolved = await resolveCategoryRef(client, split.category_id);
+        if (!resolved) {
+          await client.query('ROLLBACK');
+          open = false;
+          return res.status(400).json({
+            success: false,
+            error: 'Unknown bucket/category in split: ' + split.category_id
+          });
+        }
+        resolvedSplits.push({
+          category_id: resolved,
+          amount: sanitizeNumber(split.amount)
+        });
+      }
+      splits = resolvedSplits;
+    }
 
     // Validate bank account ownership if provided
     if (bank_account_id) {
@@ -178,45 +410,87 @@ router.post('/', requireAuth, async (req, res) => {
     }
 
     // Create transaction. Older ledgers store dollars in amount; the book schema stores cents.
+    // Split expenses stay as ONE parent row + transaction_allocations children (FACTS ledger model).
+    // Multi-subcategory lines (Growth vehicles, multi-item Necessities, etc.) insert one row per line
+    // under the same bucket so each vehicle/subcategory remains trackable.
     const txnCols = await loadTransactionColumns(client);
-    const fields = ['user_id', 'type'];
-    const values = [userId, type];
-    function addTxnColumn(column, value) {
-      if (!txnCols[column]) return;
-      fields.push(column);
-      values.push(value);
-    }
-    if (txnCols.amount) addTxnColumn('amount', amount);
-    if (txnCols.amount_cents) addTxnColumn('amount_cents', Math.round(amount * 100));
-    addTxnColumn('description', description || null);
-    addTxnColumn('category_id', isSplit ? null : (category_id || null));
-    addTxnColumn('subcategory', subcategory || null);
-    addTxnColumn('payment_method', payment_method || null);
     const when = transaction_date || new Date().toISOString().split('T')[0];
-    addTxnColumn('transaction_date', when);
-    if (!txnCols.transaction_date) addTxnColumn('occurred_at', when);
-    addTxnColumn('bank_account_id', bank_account_id ? parseInt(bank_account_id, 10) : null);
-    addTxnColumn('is_split', !!isSplit);
-    const placeholders = values.map(function (_, index) { return '$' + (index + 1); }).join(', ');
-    const result = await client.query(
-      `INSERT INTO transactions (${fields.join(', ')}) VALUES (${placeholders}) RETURNING *`,
-      values
-    );
+    const bankAccountId = bank_account_id ? parseInt(bank_account_id, 10) : null;
 
-    const transaction = result.rows[0];
+    async function insertLedgerRow(opts) {
+      const fields = ['user_id', 'type'];
+      const values = [userId, opts.type];
+      function addTxnColumn(column, value) {
+        if (!txnCols[column]) return;
+        fields.push(column);
+        values.push(value);
+      }
+      if (txnCols.amount) addTxnColumn('amount', opts.amount);
+      if (txnCols.amount_cents) addTxnColumn('amount_cents', Math.round(opts.amount * 100));
+      addTxnColumn('description', opts.description || null);
+      addTxnColumn('category_id', opts.category_id || null);
+      addTxnColumn('subcategory', opts.subcategory || null);
+      addTxnColumn('payment_method', payment_method || null);
+      addTxnColumn('transaction_date', when);
+      if (!txnCols.transaction_date) addTxnColumn('occurred_at', when);
+      addTxnColumn('bank_account_id', bankAccountId);
+      addTxnColumn('is_split', !!opts.is_split);
+      const placeholders = values.map(function (_, index) { return '$' + (index + 1); }).join(', ');
+      const result = await client.query(
+        `INSERT INTO transactions (${fields.join(', ')}) VALUES (${placeholders}) RETURNING *`,
+        values
+      );
+      return result.rows[0];
+    }
 
-    // Update bank account balance if tagged
-    if (bank_account_id) {
+    let transaction;
+    let createdTransactions = null;
+
+    if (isMultiLine) {
+      const baseNote = description || null;
+      createdTransactions = [];
+      for (const line of lineItems) {
+        const lineAmount = sanitizeNumber(line.amount);
+        const lineDesc = baseNote
+          ? (line.subcategory + ' — ' + baseNote)
+          : line.subcategory;
+        const row = await insertLedgerRow({
+          type: 'expense',
+          amount: lineAmount,
+          description: lineDesc,
+          category_id: category_id || null,
+          subcategory: line.subcategory,
+          is_split: false
+        });
+        createdTransactions.push(row);
+      }
+      transaction = createdTransactions[0];
+    } else {
+      const splitNote = isSplit && description
+        ? ('Split receipt: ' + description)
+        : (description || null);
+      transaction = await insertLedgerRow({
+        type: type,
+        amount: amount,
+        description: splitNote,
+        category_id: isSplit ? null : (category_id || null),
+        subcategory: subcategory || null,
+        is_split: !!isSplit
+      });
+    }
+
+    // Update bank account balance if tagged (once for the full receipt total)
+    if (bankAccountId) {
       const balanceChange = type === 'income' ? amount : -amount;
       await client.query(
         'UPDATE bank_accounts SET current_balance = current_balance + $1, updated_at = NOW() WHERE id = $2',
-        [balanceChange, parseInt(bank_account_id)]
+        [balanceChange, bankAccountId]
       );
     }
 
     // CRITICAL: Snapshot current allocations for this transaction (forward-only logic)
     // This ensures allocation changes never retroactively affect past transactions
-    if (type === 'income') {
+    if (!isMultiLine && type === 'income') {
       if (brokerage_income) {
         // Brokerage income (dividends, interest, deposits): snapshot as 100% Financial Freedom
         // Money already in a brokerage account is already "invested" — no 6-category split needed
@@ -231,45 +505,74 @@ router.post('/', requireAuth, async (req, res) => {
         }
         // Temporary allocations are NOT consumed — they remain for the next non-brokerage income
       } else {
-        // Normal income: snapshot current allocations (temporary if active, otherwise permanent)
+        // Normal income: snapshot current allocations (temporary if active, otherwise permanent / defaults)
         const allocations = await client.query(`
           SELECT c.id as category_id,
-                 COALESCE(ua.percentage, pa.percentage, ac.percentage) as percentage
+                 c.slug as bucket_slug,
+                 COALESCE(
+                   ua.percentage,
+                   pa.percentage,
+                   ac.percentage,
+                   CASE LOWER(c.slug)
+                     WHEN 'necessities' THEN 50
+                     WHEN 'reserve' THEN 10
+                     WHEN 'velocity' THEN 10
+                     WHEN 'lifestyle' THEN 10
+                     WHEN 'growth' THEN 10
+                     WHEN 'legacy' THEN 10
+                     ELSE 0
+                   END
+                 ) as percentage
           FROM categories c
-          JOIN allocation_config ac ON ac.category_id = c.id
+          LEFT JOIN allocation_config ac ON ac.category_id = c.id
           LEFT JOIN permanent_allocations pa ON pa.category_id = c.id AND pa.user_id = $1
           LEFT JOIN user_allocations ua ON ua.category_id = c.id AND ua.user_id = $1 AND ua.is_temporary = TRUE
-          ORDER BY c.sort_order
+          WHERE LOWER(c.slug) IN ('necessities','reserve','velocity','lifestyle','growth','legacy')
+          ORDER BY COALESCE(c.sort_order, c.id)
         `, [userId]);
 
         // Snapshot allocations into transaction_allocations
         for (const alloc of allocations.rows) {
-          await client.query(
-            `INSERT INTO transaction_allocations (transaction_id, category_id, percentage)
-             VALUES ($1, $2, $3)`,
-            [transaction.id, alloc.category_id, alloc.percentage]
-          );
+          const pct = sanitizeNumber(alloc.percentage);
+          if (!(pct > 0)) continue;
+          const dollars = Number(((amount * pct) / 100).toFixed(2));
+          await insertTransactionAllocation(client, {
+            transactionId: transaction.id,
+            categoryId: alloc.category_id,
+            percentage: pct,
+            amountDollars: dollars,
+            bucketSlug: alloc.bucket_slug || undefined
+          });
         }
 
         // If temporary allocations were used, delete them (revert to permanent)
         await client.query(
           `DELETE FROM user_allocations WHERE user_id = $1 AND is_temporary = TRUE`,
           [userId]
-        );
+        ).catch(function () { /* table may lack is_temporary on lean schemas */ });
       }
     }
 
     // For split expenses: record each category split with its dollar amount
-    if (isSplit) {
+    // Neon uses amount_cents (and optional bucket_slug); insertTransactionAllocation adapts.
+    if (!isMultiLine && isSplit) {
       const totalAmount = amount;
       for (const split of splits) {
         const splitAmount = sanitizeNumber(split.amount);
         const splitPercentage = totalAmount > 0 ? (splitAmount / totalAmount * 100) : 0;
-        await client.query(
-          `INSERT INTO transaction_allocations (transaction_id, category_id, percentage, amount)
-           VALUES ($1, $2, $3, $4)`,
-          [transaction.id, parseInt(split.category_id), splitPercentage.toFixed(2), splitAmount]
-        );
+        const catId = parseInt(split.category_id, 10);
+        let bucketSlug = null;
+        try {
+          const slugRow = await client.query('SELECT slug FROM categories WHERE id = $1', [catId]);
+          bucketSlug = slugRow.rows[0] && slugRow.rows[0].slug;
+        } catch (_) { /* ignore */ }
+        await insertTransactionAllocation(client, {
+          transactionId: transaction.id,
+          categoryId: catId,
+          percentage: Number(splitPercentage.toFixed(2)),
+          amountDollars: splitAmount,
+          bucketSlug: bucketSlug || undefined
+        });
       }
     }
 
@@ -371,6 +674,16 @@ router.post('/', requireAuth, async (req, res) => {
     });
 
     if (!res.headersSent) {
+      if (isMultiLine && createdTransactions) {
+        return res.status(201).json({
+          success: true,
+          multi_line: true,
+          count: createdTransactions.length,
+          transactions: createdTransactions,
+          id: transaction && transaction.id,
+          amount: amount
+        });
+      }
       return res.status(201).json(Object.assign({}, transaction, { success: true }));
     }
   } catch (error) {

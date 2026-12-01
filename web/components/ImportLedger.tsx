@@ -1,0 +1,808 @@
+'use client';
+
+import { useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import Navbar from '@/components/Navbar';
+import { api, apiRoutes } from '@/lib/api';
+
+type ImportPanel =
+  | 'csv'
+  | 'receipt'
+  | 'rules'
+  | 'history'
+  | 'duplicates'
+  | 'review';
+
+type PreviewTxn = {
+  date?: string;
+  description?: string;
+  amount?: number;
+  type?: string;
+  is_duplicate?: boolean;
+  duplicate_reason?: string | null;
+  duplicate_match_date?: string | null;
+  suggested_category_id?: number | null;
+  suggested_category_name?: string | null;
+  category_id?: number | null;
+  merchant_key?: string | null;
+};
+
+function duplicateReasonLabel(reason?: string | null): string {
+  if (reason === 'duplicate_in_csv') {
+    return 'Same date + amount + description appears earlier in this file';
+  }
+  if (reason === 'exists_in_account') {
+    return 'Already in your ledger on this same date';
+  }
+  return reason || 'duplicate';
+}
+
+type PreviewResponse = {
+  success?: boolean;
+  format_description?: string;
+  file_type?: string;
+  parsed?: number;
+  duplicate_count?: number;
+  transactions?: PreviewTxn[];
+  error?: string;
+};
+
+const PANELS: { id: ImportPanel; label: string; blurb: string }[] = [
+  {
+    id: 'csv',
+    label: '📁 CSV transaction import',
+    blurb: 'Upload bank CSV / OFX / QFX and preview mapped rows.'
+  },
+  {
+    id: 'receipt',
+    label: '📄 Receipt / document intake',
+    blurb: 'Scan a receipt image into FACTS with OCR assist.'
+  },
+  {
+    id: 'rules',
+    label: '🧠 Merchant → bucket learning rules',
+    blurb: 'Saved merchant mappings that auto-bucket future imports.'
+  },
+  {
+    id: 'history',
+    label: '🕘 Import batch history',
+    blurb: 'Past import batches with undo support.'
+  },
+  {
+    id: 'duplicates',
+    label: '⚠️ Duplicate detection',
+    blurb: 'Rows that already exist in your ledger.'
+  },
+  {
+    id: 'review',
+    label: '✅ Review & commit to ledger',
+    blurb: 'Confirm categories and write the batch.'
+  }
+];
+
+const BUCKET_OPTIONS = [
+  { id: 1, name: 'Necessities' },
+  { id: 2, name: 'Reserve' },
+  { id: 3, name: 'Velocity' },
+  { id: 4, name: 'Growth' },
+  { id: 5, name: 'Lifestyle' },
+  { id: 6, name: 'Legacy' }
+];
+
+export default function ImportLedger() {
+  const queryClient = useQueryClient();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const receiptInputRef = useRef<HTMLInputElement>(null);
+
+  const [panel, setPanel] = useState<ImportPanel>('csv');
+  const [status, setStatus] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [fileName, setFileName] = useState('');
+  const [preview, setPreview] = useState<PreviewResponse | null>(null);
+  const [includeDuplicates, setIncludeDuplicates] = useState<Record<number, boolean>>({});
+  const [categoryOverrides, setCategoryOverrides] = useState<Record<number, number>>({});
+  const [newRuleMerchant, setNewRuleMerchant] = useState('');
+  const [newRuleCategory, setNewRuleCategory] = useState(1);
+  const [receiptResult, setReceiptResult] = useState<string | null>(null);
+
+  const historyQuery = useQuery({
+    queryKey: ['import', 'history'],
+    enabled: panel === 'history',
+    queryFn: async () => {
+      const { data } = await api.get<{ batches?: unknown[] }>(apiRoutes.importHistory);
+      return Array.isArray(data?.batches) ? data.batches : [];
+    }
+  });
+
+  const rulesQuery = useQuery({
+    queryKey: ['import', 'merchant-rules'],
+    enabled: panel === 'rules',
+    queryFn: async () => {
+      const { data } = await api.get<{ rules?: unknown[] }>(apiRoutes.importMerchantRules);
+      return Array.isArray(data?.rules) ? data.rules : [];
+    }
+  });
+
+  const accountsQuery = useQuery({
+    queryKey: ['bank-accounts'],
+    queryFn: async () => {
+      try {
+        const { data } = await api.get<{ bank_accounts?: { id: number; name: string }[] }>(
+          apiRoutes.bankAccounts
+        );
+        return Array.isArray(data?.bank_accounts) ? data.bank_accounts : [];
+      } catch {
+        return [];
+      }
+    }
+  });
+
+  const [selectedAccountId, setSelectedAccountId] = useState<number | ''>('');
+
+  const rows = preview?.transactions || [];
+  const duplicateRows = useMemo(
+    () => rows.map((tx, idx) => ({ tx, idx })).filter(({ tx }) => Boolean(tx.is_duplicate)),
+    [rows]
+  );
+
+  const commitRows = useMemo(() => {
+    return rows
+      .map((tx, idx) => ({ tx, idx }))
+      .filter(({ tx, idx }) => !tx.is_duplicate || includeDuplicates[idx])
+      .map(({ tx, idx }) => {
+        const categoryId =
+          categoryOverrides[idx] ??
+          tx.category_id ??
+          tx.suggested_category_id ??
+          (tx.type === 'expense' ? 1 : null);
+        return {
+          date: tx.date,
+          description: tx.description || 'Imported transaction',
+          amount: tx.amount,
+          type: tx.type,
+          category_id: tx.type === 'expense' ? categoryId : null,
+          subcategory: null
+        };
+      });
+  }, [rows, includeDuplicates, categoryOverrides]);
+
+  async function processFile(file: File) {
+    setError(null);
+    setStatus(null);
+    setBusy(true);
+    setFileName(file.name);
+    setIncludeDuplicates({});
+    setCategoryOverrides({});
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      const { data } = await api.post<PreviewResponse>(apiRoutes.importCsv, form, {
+        timeout: 60000
+      });
+      if (!data?.success && data?.error) throw new Error(data.error);
+      setPreview(data);
+      setPanel('review');
+      setStatus(
+        `Parsed ${data.parsed ?? data.transactions?.length ?? 0} rows` +
+          (data.duplicate_count ? ` · ${data.duplicate_count} possible duplicates` : '')
+      );
+    } catch (err) {
+      const message =
+        (err as { response?: { data?: { error?: string } }; message?: string })?.response?.data
+          ?.error ||
+        (err as { message?: string })?.message ||
+        'Upload failed';
+      setError(message);
+      setPreview(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function commitImport() {
+    if (!preview || commitRows.length === 0) {
+      setError('Nothing to commit. Upload a file first.');
+      setPanel('csv');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const body: Record<string, unknown> = {
+        transactions: commitRows,
+        file_name: fileName || 'upload.csv',
+        file_type: preview.file_type || 'csv'
+      };
+      if (selectedAccountId) body.bank_account_id = selectedAccountId;
+
+      const { data } = await api.post<{
+        success?: boolean;
+        imported?: number;
+        duplicates_skipped?: number;
+        error?: string;
+      }>(apiRoutes.importCsvSave, body);
+
+      if (data?.success === false) throw new Error(data.error || 'Save failed');
+
+      setStatus(
+        `Committed ${data?.imported ?? commitRows.length} transactions` +
+          (data?.duplicates_skipped ? ` · skipped ${data.duplicates_skipped} duplicates` : '')
+      );
+      setPreview(null);
+      setFileName('');
+      await queryClient.invalidateQueries({ queryKey: ['import', 'history'] });
+      await queryClient.invalidateQueries({ queryKey: ['buckets', 'dashboard'] });
+      await queryClient.invalidateQueries({ queryKey: ['transactions', 'history'] });
+      setPanel('history');
+    } catch (err) {
+      const message =
+        (err as { response?: { data?: { error?: string } }; message?: string })?.response?.data
+          ?.error ||
+        (err as { message?: string })?.message ||
+        'Commit failed';
+      setError(message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function undoBatch(id: number) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.delete(`${apiRoutes.importBatch}/${id}`);
+      setStatus(`Undid import batch #${id}`);
+      await queryClient.invalidateQueries({ queryKey: ['import', 'history'] });
+      await queryClient.invalidateQueries({ queryKey: ['buckets', 'dashboard'] });
+    } catch (err) {
+      setError(
+        (err as { response?: { data?: { error?: string } }; message?: string })?.response?.data
+          ?.error ||
+          (err as { message?: string })?.message ||
+          'Undo failed'
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveRule() {
+    const merchant = newRuleMerchant.trim();
+    if (!merchant) {
+      setError('Enter a merchant key (e.g. uber, whole foods).');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await api.post(apiRoutes.importMerchantRules, {
+        merchant_key: merchant,
+        category_id: newRuleCategory
+      });
+      setNewRuleMerchant('');
+      setStatus(`Saved rule for “${merchant}”`);
+      await queryClient.invalidateQueries({ queryKey: ['import', 'merchant-rules'] });
+    } catch (err) {
+      setError(
+        (err as { response?: { data?: { error?: string } }; message?: string })?.response?.data
+          ?.error ||
+          (err as { message?: string })?.message ||
+          'Could not save rule'
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteRule(id: number) {
+    setBusy(true);
+    try {
+      await api.delete(`${apiRoutes.importMerchantRules}/${id}`);
+      await queryClient.invalidateQueries({ queryKey: ['import', 'merchant-rules'] });
+    } catch (err) {
+      setError(
+        (err as { response?: { data?: { error?: string } }; message?: string })?.response?.data
+          ?.error || 'Delete failed'
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function receiptUploadError(err: unknown): string {
+    const axiosErr = err as {
+      response?: { data?: { error?: string; message?: string }; status?: number };
+      message?: string;
+    };
+    const data = axiosErr.response?.data;
+    if (data?.error && data.error !== 'Server error') return data.error;
+    if (data?.message) return data.message;
+    if (data?.error) return data.error;
+    return axiosErr.message || 'Receipt scan failed';
+  }
+
+  async function scanReceipt(file: File) {
+    const mime = (file.type || '').toLowerCase();
+    const allowed = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'];
+    if (mime && !allowed.includes(mime)) {
+      setError(
+        'Only JPG, PNG, WEBP, or HEIC images are supported for receipt scanning (PDF is not supported here).'
+      );
+      return;
+    }
+
+    setBusy(true);
+    setError(null);
+    setReceiptResult(null);
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      // Let the browser set multipart boundaries — do not force Content-Type manually.
+      const { data } = await api.post(apiRoutes.receiptsScan, form);
+      setReceiptResult(JSON.stringify(data, null, 2));
+      setStatus('Receipt scanned — review extracted fields below.');
+    } catch (err) {
+      setError(receiptUploadError(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex min-h-screen flex-col bg-slate-950 font-sans text-slate-100">
+      <Navbar />
+
+      <main className="mx-auto w-full max-w-5xl flex-1 space-y-6 px-6 py-8">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
+            Ledger intake
+          </p>
+          <h1 className="mt-1 text-3xl font-bold tracking-tight text-white">Import Ledger</h1>
+          <p className="mt-1 max-w-2xl text-sm text-slate-400">
+            Upload CSV and document imports into your FACTS transaction history with merchant
+            learning rules.
+          </p>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          {PANELS.map((item) => {
+            const active = panel === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setPanel(item.id);
+                  setError(null);
+                }}
+                className={`rounded-xl border px-4 py-3 text-left transition ${
+                  active
+                    ? 'border-emerald-500/50 bg-emerald-500/10 text-white'
+                    : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-600'
+                }`}
+              >
+                <div className="text-sm font-semibold">{item.label}</div>
+                <div className="mt-1 text-xs text-slate-400">{item.blurb}</div>
+              </button>
+            );
+          })}
+        </div>
+
+        {status ? (
+          <p className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200">
+            {status}
+          </p>
+        ) : null}
+        {error ? (
+          <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+            {error}
+          </p>
+        ) : null}
+
+        <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-6">
+          {panel === 'csv' ? (
+            <div className="space-y-4">
+              <h2 className="text-lg font-semibold text-white">CSV / OFX / QFX upload</h2>
+              <p className="text-sm text-slate-400">
+                Drop a bank export. We’ll detect columns, flag duplicates, and suggest FACTS
+                buckets.
+              </p>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".csv,.ofx,.qfx,text/csv"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void processFile(file);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => fileInputRef.current?.click()}
+                className="rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+              >
+                {busy ? 'Processing…' : 'Choose file to import'}
+              </button>
+              {fileName ? (
+                <p className="text-xs text-slate-500">Last file: {fileName}</p>
+              ) : null}
+            </div>
+          ) : null}
+
+          {panel === 'receipt' ? (
+            <div className="space-y-4">
+              <h2 className="text-lg font-semibold text-white">Receipt / document intake</h2>
+              <p className="text-sm text-slate-400">
+                Upload a receipt photo (JPG, PNG, WEBP, or HEIC) for OCR extraction. PDF is not
+                supported on this path — use CSV import for statement files.
+              </p>
+              <input
+                ref={receiptInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.jpg,.jpeg,.png,.webp,.heic,.heif"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void scanReceipt(file);
+                  e.target.value = '';
+                }}
+              />
+              <div className="flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => receiptInputRef.current?.click()}
+                  className="rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                >
+                  {busy ? 'Scanning…' : 'Upload receipt'}
+                </button>
+                <a
+                  href="/receipt-scanner"
+                  className="rounded-xl border border-slate-700 px-4 py-2.5 text-sm text-slate-200 hover:border-slate-500"
+                >
+                  Open receipt scanner
+                </a>
+              </div>
+              {receiptResult ? (
+                <pre className="max-h-72 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs text-slate-300">
+                  {receiptResult}
+                </pre>
+              ) : null}
+            </div>
+          ) : null}
+
+          {panel === 'rules' ? (
+            <div className="space-y-4">
+              <h2 className="text-lg font-semibold text-white">Merchant → bucket rules</h2>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  value={newRuleMerchant}
+                  onChange={(e) => setNewRuleMerchant(e.target.value)}
+                  placeholder="Merchant key (e.g. shell, netflix)"
+                  className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                />
+                <select
+                  value={newRuleCategory}
+                  onChange={(e) => setNewRuleCategory(Number(e.target.value))}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                >
+                  {BUCKET_OPTIONS.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void saveRule()}
+                  className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-500"
+                >
+                  Save rule
+                </button>
+              </div>
+              {rulesQuery.isLoading ? (
+                <p className="text-sm text-slate-500">Loading rules…</p>
+              ) : (rulesQuery.data || []).length === 0 ? (
+                <p className="text-sm text-slate-500">No merchant rules yet.</p>
+              ) : (
+                <ul className="divide-y divide-slate-800 rounded-xl border border-slate-800">
+                  {(rulesQuery.data || []).map((rule) => {
+                    const r = rule as {
+                      id: number;
+                      merchant_key: string;
+                      category_name?: string;
+                      use_count?: number;
+                    };
+                    return (
+                      <li
+                        key={r.id}
+                        className="flex items-center justify-between gap-3 px-4 py-3 text-sm"
+                      >
+                        <div>
+                          <div className="font-medium text-white">{r.merchant_key}</div>
+                          <div className="text-xs text-slate-400">
+                            {r.category_name || 'Bucket'} · used {r.use_count ?? 0}×
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void deleteRule(r.id)}
+                          className="text-xs text-rose-300 hover:underline"
+                        >
+                          Delete
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          ) : null}
+
+          {panel === 'history' ? (
+            <div className="space-y-4">
+              <h2 className="text-lg font-semibold text-white">Import batch history</h2>
+              {historyQuery.isLoading ? (
+                <p className="text-sm text-slate-500">Loading history…</p>
+              ) : (historyQuery.data || []).length === 0 ? (
+                <p className="text-sm text-slate-500">No import batches yet.</p>
+              ) : (
+                <ul className="divide-y divide-slate-800 rounded-xl border border-slate-800">
+                  {(historyQuery.data || []).map((batch) => {
+                    const b = batch as {
+                      id: number;
+                      file_name?: string;
+                      record_count?: number;
+                      imported_at?: string;
+                      file_type?: string;
+                    };
+                    return (
+                      <li
+                        key={b.id}
+                        className="flex items-center justify-between gap-3 px-4 py-3 text-sm"
+                      >
+                        <div>
+                          <div className="font-medium text-white">
+                            {b.file_name || `Batch #${b.id}`}
+                          </div>
+                          <div className="text-xs text-slate-400">
+                            {b.record_count ?? 0} rows · {b.file_type || 'csv'} ·{' '}
+                            {b.imported_at
+                              ? String(b.imported_at).slice(0, 19).replace('T', ' ')
+                              : '—'}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void undoBatch(b.id)}
+                          className="text-xs text-amber-300 hover:underline"
+                        >
+                          Undo
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          ) : null}
+
+          {panel === 'duplicates' ? (
+            <div className="space-y-4">
+              <h2 className="text-lg font-semibold text-white">Duplicate detection</h2>
+              {!preview ? (
+                <p className="text-sm text-slate-400">
+                  Upload a CSV first — duplicates are detected against your existing ledger.
+                </p>
+              ) : duplicateRows.length === 0 ? (
+                <p className="text-sm text-emerald-300">No duplicates found in this preview.</p>
+              ) : (
+                <>
+                  <p className="text-xs text-slate-500">
+                    Duplicates require the same calendar date. Different dates are never treated as
+                    duplicates.
+                  </p>
+                  <ul className="space-y-2">
+                    {duplicateRows.map(({ tx, idx }) => (
+                      <li
+                        key={idx}
+                        className="flex items-center justify-between gap-3 rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-sm"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-white">
+                            <span className="font-mono text-xs text-emerald-300">
+                              {tx.duplicate_match_date || tx.date || '—'}
+                            </span>
+                            <span className="mx-2 text-slate-600">·</span>
+                            <span className="text-slate-200">{tx.description || '—'}</span>
+                          </div>
+                          <div className="text-xs text-slate-400">
+                            ${Number(tx.amount || 0).toFixed(2)} ·{' '}
+                            {duplicateReasonLabel(tx.duplicate_reason)}
+                          </div>
+                        </div>
+                        <label className="flex shrink-0 items-center gap-2 text-xs text-slate-300">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(includeDuplicates[idx])}
+                            onChange={(e) =>
+                              setIncludeDuplicates((prev) => ({
+                                ...prev,
+                                [idx]: e.target.checked
+                              }))
+                            }
+                          />
+                          Import anyway
+                        </label>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              {preview ? (
+                <button
+                  type="button"
+                  onClick={() => setPanel('review')}
+                  className="text-sm text-emerald-400 hover:underline"
+                >
+                  Continue to review →
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setPanel('csv')}
+                  className="text-sm text-emerald-400 hover:underline"
+                >
+                  ← Go to CSV upload
+                </button>
+              )}
+            </div>
+          ) : null}
+
+          {panel === 'review' ? (
+            <div className="space-y-4">
+              <h2 className="text-lg font-semibold text-white">Review &amp; commit</h2>
+              {!preview ? (
+                <p className="text-sm text-slate-400">
+                  No preview loaded.{' '}
+                  <button
+                    type="button"
+                    className="text-emerald-400 hover:underline"
+                    onClick={() => setPanel('csv')}
+                  >
+                    Upload a file
+                  </button>
+                </p>
+              ) : (
+                <>
+                  <p className="text-sm text-slate-400">
+                    {preview.format_description || 'Import preview'} · {rows.length} rows · committing{' '}
+                    {commitRows.length}
+                  </p>
+
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <label className="text-xs text-slate-400">Destination account</label>
+                    <select
+                      value={selectedAccountId}
+                      onChange={(e) =>
+                        setSelectedAccountId(
+                          e.target.value ? Number(e.target.value) : ''
+                        )
+                      }
+                      className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                    >
+                      <option value="">Auto — Manual Ledger</option>
+                      {(accountsQuery.data || []).map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="max-h-80 overflow-auto rounded-xl border border-slate-800">
+                    <table className="w-full text-left text-sm">
+                      <thead className="sticky top-0 bg-slate-950 text-xs uppercase text-slate-500">
+                        <tr>
+                          <th className="px-3 py-2">Date</th>
+                          <th className="px-3 py-2">Description</th>
+                          <th className="px-3 py-2">Type</th>
+                          <th className="px-3 py-2">Bucket</th>
+                          <th className="px-3 py-2 text-right">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800">
+                        {rows.map((tx, idx) => {
+                          const skipped = Boolean(tx.is_duplicate) && !includeDuplicates[idx];
+                          return (
+                            <tr
+                              key={idx}
+                              className={skipped ? 'opacity-40' : undefined}
+                            >
+                              <td className="px-3 py-2 font-mono text-xs text-slate-300">
+                                {tx.date || '—'}
+                              </td>
+                              <td className="px-3 py-2 text-slate-200">
+                                {tx.description || '—'}
+                                {tx.is_duplicate ? (
+                                  <span className="ml-2 text-[10px] uppercase text-amber-400">
+                                    dup
+                                  </span>
+                                ) : null}
+                              </td>
+                              <td className="px-3 py-2 capitalize text-slate-400">
+                                {tx.type || '—'}
+                              </td>
+                              <td className="px-3 py-2">
+                                {tx.type === 'expense' ? (
+                                  <select
+                                    value={
+                                      categoryOverrides[idx] ??
+                                      tx.suggested_category_id ??
+                                      1
+                                    }
+                                    onChange={(e) =>
+                                      setCategoryOverrides((prev) => ({
+                                        ...prev,
+                                        [idx]: Number(e.target.value)
+                                      }))
+                                    }
+                                    className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs"
+                                  >
+                                    {BUCKET_OPTIONS.map((b) => (
+                                      <option key={b.id} value={b.id}>
+                                        {b.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : (
+                                  <span className="text-xs text-slate-500">—</span>
+                                )}
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono">
+                                ${Number(tx.amount || 0).toFixed(2)}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div className="flex flex-wrap gap-3">
+                    <button
+                      type="button"
+                      disabled={busy || commitRows.length === 0}
+                      onClick={() => void commitImport()}
+                      className="rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                    >
+                      {busy ? 'Committing…' : `Commit ${commitRows.length} transactions`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPanel('duplicates')}
+                      className="rounded-xl border border-slate-700 px-4 py-2.5 text-sm text-slate-200"
+                    >
+                      Review duplicates
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          ) : null}
+        </section>
+
+        <Link href="/dashboard" className="inline-block text-sm text-slate-400 hover:text-white">
+          ← Back to Dashboard
+        </Link>
+      </main>
+    </div>
+  );
+}

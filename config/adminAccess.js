@@ -43,9 +43,9 @@ function userIsAdminAccount(row) {
   return !!(row.is_admin || roleIsAdmin(row.role) || isAllowlistedAdminEmail(row.email));
 }
 
-/** Where a successful login should land. Allowlisted admins stay on the admin panel. */
-function loginRedirectFor(user) {
-  return userIsAdminAccount(user) ? '/admin' : '/app';
+/** Where a successful login should land. Admins use the same user app; open /admin explicitly when needed. */
+function loginRedirectFor(_user) {
+  return '/app';
 }
 
 async function loadAdminFlags(db, userId) {

@@ -8,15 +8,43 @@ export function ndaIsAccepted(user?: FactsUser | null): boolean {
   return Boolean(user.nda_accepted || user.nda_accepted_at);
 }
 
+export function onboardingIsCompleted(user?: FactsUser | null): boolean {
+  if (!user) return false;
+  if (user.nda_required === false) return true;
+  return Boolean(user.onboarding_completed);
+}
+
+/** Post-auth destination for first-login initialization → NDA → welcome → customize → dashboard. */
+export function postAuthPath(user?: FactsUser | null): string {
+  if (!user) return '/login';
+  if (onboardingIsCompleted(user)) return '/dashboard';
+  return '/initialization';
+}
+
 export async function fetchCurrentUser(): Promise<FactsUser | null> {
   const { data } = await api.get<AuthMeResponse>(apiRoutes.me);
   if (!data.authenticated || !data.user) return null;
   return data.user;
 }
 
-export async function login(email: string, password: string): Promise<FactsUser | null> {
-  await api.post(apiRoutes.login, { email, password });
-  return fetchCurrentUser();
+export async function completeOnboarding(): Promise<string> {
+  const { data } = await api.post<{ redirectUrl?: string }>(apiRoutes.onboardingComplete);
+  return data.redirectUrl || '/dashboard';
+}
+
+export async function login(
+  email: string,
+  password: string
+): Promise<{ user: FactsUser | null; redirectUrl: string }> {
+  const { data } = await api.post<{
+    success?: boolean;
+    redirect?: string;
+    redirectUrl?: string;
+  }>(apiRoutes.login, { email, password });
+  const user = await fetchCurrentUser();
+  const redirectUrl =
+    data.redirectUrl || data.redirect || postAuthPath(user);
+  return { user, redirectUrl };
 }
 
 export async function registerBeta(input: {
@@ -48,10 +76,10 @@ export async function acceptNda(input?: { typedSignature?: string }): Promise<st
   const payload = { typedSignature: input?.typedSignature || '', ndaSignature: input?.typedSignature || '' };
   try {
     const { data } = await api.post(apiRoutes.ndaAccept, payload);
-    return data.redirectUrl || '/dashboard';
+    return data.redirectUrl || '/welcome';
   } catch {
     const { data } = await api.post(apiRoutes.ndaAcceptV1, payload);
-    return data.redirectUrl || '/dashboard';
+    return data.redirectUrl || '/welcome';
   }
 }
 

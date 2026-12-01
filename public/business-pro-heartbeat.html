@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Business — Heartbeat Audit | FACTS Finance</title>
+<title>Business — Monthly Audit | FACTS Finance</title>
 <link rel="icon" href="/favicon.ico" type="image/x-icon">
 <style>
   :root {
@@ -111,14 +111,14 @@
   <div class="nav-links">
     <a class="nav-link" href="/app.html">← Main App</a>
     <a class="nav-link" href="/business-pro-dashboard.html">Friday Sweep</a>
-    <a class="nav-link active" href="/business-pro-heartbeat.html">Heartbeat Audit</a>
+    <a class="nav-link active" href="/business-pro-heartbeat.html">Monthly Audit</a>
   </div>
 </nav>
 
 <div id="toast"></div>
 
 <div class="container">
-  <div class="page-title">🫀 Business — Heartbeat Audit</div>
+  <div class="page-title">🫀 Business — Monthly Audit</div>
   <div class="page-sub">Monthly reconciliation. 1st–7th of each month. Bank Balance vs. Ledger Balance must align to stay "In Truth."</div>
 
   <!-- Current Status -->
@@ -133,7 +133,7 @@
   <div class="section">
     <div class="section-title">💰 Elite Affiliate — 5-Tier Unified Payout</div>
     <div style="color:var(--muted);font-size:0.85rem;margin-bottom:16px;">
-      Commissions are released only after <strong style="color:var(--text);">3 consecutive</strong> successful Heartbeat Audits.
+      Commissions are released only after <strong style="color:var(--text);">3 consecutive</strong> successful Monthly Audits.
       Out of Truth status freezes all pending commissions.
     </div>
     <div class="payout-grid">
@@ -150,7 +150,7 @@
 
   <!-- History -->
   <div class="section">
-    <div class="section-title">📋 Heartbeat Audit History</div>
+    <div class="section-title">📋 Monthly Audit History</div>
     <div id="history-body"><div style="color:var(--muted);font-size:0.88rem;text-align:center;padding:24px;">Loading…</div></div>
   </div>
 </div>
@@ -262,7 +262,7 @@
       // Audit window open — show form
       area.innerHTML = `
         <div class="section">
-          <div class="section-title">🫀 Submit ${d.monthLabel} Heartbeat Audit</div>
+          <div class="section-title">🫀 Submit ${d.monthLabel} Monthly Audit</div>
           <div class="window-open">
             ✅ Audit window is open. You have ${d.daysLeft} day${d.daysLeft \!== 1 ? 's' : ''} remaining (closes on the 8th).
           </div>
@@ -300,7 +300,7 @@
           </div>
 
           <button class="btn-submit" id="submit-btn" onclick="submitAudit()">
-            🫀 Submit Heartbeat Audit
+            🫀 Submit Monthly Audit
           </button>
         </div>
       `;
@@ -313,7 +313,7 @@
             ⏳ Audit window is closed. Opens on the 1st of next month (1st–7th only).
           </div>
           <div style="color:var(--muted);font-size:0.88rem;line-height:1.6;">
-            The Heartbeat Audit can only be submitted between the <strong style="color:var(--text);">1st and 7th</strong> of each month.
+            The Monthly Audit can only be submitted between the <strong style="color:var(--text);">1st and 7th</strong> of each month.
             Mark your calendar — missing the window forfeits your In Truth pass for the month and resets your consecutive count.
           </div>
         </div>
@@ -355,14 +355,14 @@
         signer_name:          signer
       });
       if (\!d.success) {
-        btn.disabled = false; btn.textContent = '🫀 Submit Heartbeat Audit';
+        btn.disabled = false; btn.textContent = '🫀 Submit Monthly Audit';
         toast(d.message || 'Submission failed.', 'error'); return;
       }
       toast(d.in_truth ? '✅ In Truth — Pass recorded\!' : '🚫 Out of Truth — Commissions frozen.', d.in_truth ? 'success' : 'error');
       await loadStatus();
       loadHistory();
     } catch(e) {
-      btn.disabled = false; btn.textContent = '🫀 Submit Heartbeat Audit';
+      btn.disabled = false; btn.textContent = '🫀 Submit Monthly Audit';
       toast('Network error.', 'error');
     }
   }
@@ -390,7 +390,7 @@
           <div style="color:var(--dim);font-size:0.78rem;margin-top:12px;">Showing this month's completed audit.</div>
         `;
       } else {
-        area.innerHTML = '<div style="color:var(--muted);font-size:0.88rem;text-align:center;padding:24px;">No audits completed yet. Complete your first Heartbeat Audit above.</div>';
+        area.innerHTML = '<div style="color:var(--muted);font-size:0.88rem;text-align:center;padding:24px;">No audits completed yet. Complete your first Monthly Audit above.</div>';
       }
     } catch(e) { area.innerHTML = '<div style="color:var(--rose);padding:20px;">Failed to load history.</div>'; }
   }
