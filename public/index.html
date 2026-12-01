@@ -6,6 +6,26 @@
   <title>FACTS — The Allocation Engine | factsmoney.com</title>
   <meta name="description" content="FACTS is the allocation engine: six buckets, paycheck in, surplus sweep, Sovereign Score. Education lives at thefinancialrevolution.net.">
   <script src="/tfr-host-gate.js"></script>
+  <script>
+    // The old app registered a service worker for the whole domain.
+    // It can paint this page, then swap in a cached copy of the previous site.
+    (function () {
+      if (!('serviceWorker' in navigator)) return;
+      var key = 'facts-home-sw-reset';
+      navigator.serviceWorker.getRegistrations().then(function (regs) {
+        var broad = regs.filter(function (r) {
+          try { return new URL(r.scope).pathname === '/'; } catch (e) { return false; }
+        });
+        if (!broad.length) return;
+        return Promise.all(broad.map(function (r) { return r.unregister(); })).then(function () {
+          if (navigator.serviceWorker.controller && !sessionStorage.getItem(key)) {
+            sessionStorage.setItem(key, '1');
+            location.reload();
+          }
+        });
+      });
+    })();
+  </script>
 
   <!-- Favicon -->
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231a1f2e'/%3E%3Ctext x='50%25' y='62%25' dominant-baseline='middle' text-anchor='middle' font-size='18' font-weight='bold' fill='%23c9a227'%3E%F0%9F%93%8A%3C/text%3E%3C/svg%3E">
