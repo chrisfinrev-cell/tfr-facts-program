@@ -3,7 +3,7 @@
  * Provides offline support, caching, and push notifications
  */
 
-const CACHE_VERSION = 'v8';
+const CACHE_VERSION = 'v9';
 const APP_SHELL_CACHE = `facts-shell-${CACHE_VERSION}`;
 const DYNAMIC_CACHE = `facts-dynamic-${CACHE_VERSION}`;
 const OFFLINE_URL = '/offline.html';
@@ -37,12 +37,10 @@ self.addEventListener('activate', (event) => {
       // Purge stale caches from older versions
       caches.keys().then((cacheNames) => {
         return Promise.all(
-          cacheNames
-            .filter(name => name.startsWith('facts-') && name !== APP_SHELL_CACHE && name !== DYNAMIC_CACHE)
-            .map(name => {
-              console.log('[SW] Deleting old cache:', name);
-              return caches.delete(name);
-            })
+          cacheNames.map(name => {
+            console.log('[SW] Deleting cache:', name);
+            return caches.delete(name);
+          })
         );
       }),
       // Enable navigation preload where supported — lets the browser start the

@@ -240,7 +240,7 @@
   // ── Service Worker Registration ───────────────────────────────────────────────
   function registerSW() {
     if (!('serviceWorker' in navigator)) return;
-    navigator.serviceWorker.register('/sw.js', { scope: '/' }).then(function (reg) {
+    navigator.serviceWorker.register('/sw.js', { scope: '/app' }).then(function (reg) {
       console.log('[PWA] Service worker registered:', reg.scope);
 
       // Check for updates

@@ -723,6 +723,8 @@ app.use(function tfrEducationHost(req, res, next) {
         if (!html.includes('facts-logout.js')) {
           html = html.replace(/<\/body>/i, '\n<script src="/js/facts-logout.js"></script>\n</body>');
         }
+      } else if (p === '/' || p === '/index.html') {
+        res.setHeader('Cache-Control', 'no-store');
       } else {
         res.setHeader('Cache-Control', 'no-cache');
       }
@@ -16024,13 +16026,9 @@ if (PLAID_USE_LEGACY) app.delete('/api/plaid/accounts/:id', requireAuth, require
 // ─── PAGE ROUTES ─────────────────────────────────────────
 // ═══════════════════════════════════════════════════════════
 
-// TFR Brand Hub landing page — logged-in users go straight to the app
+// Public homepage stays the new FACTS marketing page.
+// Do not send visitors into the legacy /app shell from here.
 app.get('/', optionalAuth, (req, res) => {
-  // Already authenticated → skip the intro, go to dashboard
-  if (req.userId) {
-    return res.redirect('/app');
-  }
-
   const htmlPath = path.join(__dirname, 'public', 'index.html');
 
   if (fs.existsSync(htmlPath)) {
