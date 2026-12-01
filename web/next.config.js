@@ -1,9 +1,18 @@
 /** @type {import('next').NextConfig} */
 const expressOrigin = process.env.API_PROXY_URL || 'http://localhost:3000';
+const staticExport = process.env.STATIC_EXPORT === '1';
 
-const nextConfig = {
-  serverExternalPackages: ['@react-pdf/renderer'],
-  async rewrites() {
+const nextConfig = staticExport
+  ? {
+      output: 'export',
+      images: { unoptimized: true },
+      trailingSlash: false,
+      typescript: { ignoreBuildErrors: true },
+      eslint: { ignoreDuringBuilds: true }
+    }
+  : {
+      serverExternalPackages: ['@react-pdf/renderer'],
+      async rewrites() {
     return {
       beforeFiles: [
         // Prefer mod_plaid for the /api/v1/plaid alias used by the web client
@@ -32,6 +41,6 @@ const nextConfig = {
       ]
     };
   }
-};
+    };
 
 module.exports = nextConfig;

@@ -61,7 +61,9 @@ const NEXT_PAGE_PATHS = [
   '/education',
   '/archive',
   '/upgrade',
-  '/freedom-engine'
+  '/freedom-engine',
+  '/checkout',
+  '/register'
 ];
 
 // ─── Module Architecture ─────────────────────────────────────────────
@@ -609,9 +611,73 @@ const betaFeedbackRouter = require('./routes/betaFeedback');
 app.use('/api/feedback', betaFeedbackRouter); // POST /api/feedback
 app.use('/api/beta', betaFeedbackRouter);     // POST /api/beta/feedback (legacy)
 
-// Legacy NDA HTML — production only. In dev, /nda is proxied to Next (React gate).
+// The new FACTS app is the Next.js export in web/out. Production used to send
+// /dashboard to the legacy /app shell, which is the old dashboard.
+const NEXT_OUT_DIR = path.join(__dirname, 'web', 'out');
+
+function nextExportHtml(urlPath) {
+  const clean = String(urlPath || '/').split('?')[0].replace(/\/$/, '') || '/';
+  const candidates = clean === '/'
+    ? [path.join(NEXT_OUT_DIR, 'index.html')]
+    : [path.join(NEXT_OUT_DIR, clean + '.html'), path.join(NEXT_OUT_DIR, clean, 'index.html')];
+  const root = path.resolve(NEXT_OUT_DIR);
+  for (const candidate of candidates) {
+    const resolved = path.resolve(candidate);
+    if (resolved.startsWith(root + path.sep) && fs.existsSync(resolved)) return resolved;
+  }
+  return null;
+}
+
+function isNextAppPath(urlPath) {
+  const clean = String(urlPath || '').split('?')[0].replace(/\/$/, '') || '/';
+  return NEXT_PAGE_PATHS.some((prefix) => clean === prefix || clean.startsWith(prefix + '/'));
+}
+
+function sendNextHtml(res, file) {
+  res.setHeader('Cache-Control', 'no-store');
+  res.type('html').sendFile(file);
+}
+
+if (isProduction) {
+  app.use('/_next', (req, res, next) => {
+    const assetRoot = path.join(NEXT_OUT_DIR, '_next');
+    if (!fs.existsSync(assetRoot)) return next();
+    return express.static(assetRoot, { fallthrough: true, maxAge: '1h' })(req, res, next);
+  });
+
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    if (!fs.existsSync(NEXT_OUT_DIR)) return next();
+    const pathname = req.path || '/';
+
+    if (pathname === '/app' || pathname === '/app.html') {
+      if (nextExportHtml('/dashboard')) return res.redirect(302, '/dashboard');
+      return next();
+    }
+
+    const barePath = pathname.replace(/\.[^.]+$/, '');
+    if (pathname.includes('.') && isNextAppPath(barePath)) {
+      const asset = path.resolve(NEXT_OUT_DIR, pathname.replace(/^\/+/, ''));
+      const root = path.resolve(NEXT_OUT_DIR);
+      if (asset.startsWith(root + path.sep) && fs.existsSync(asset) && fs.statSync(asset).isFile()) {
+        return res.sendFile(asset);
+      }
+    }
+
+    if (!isNextAppPath(pathname)) return next();
+    const file = nextExportHtml(pathname);
+    if (!file) return next();
+    if (pathname === '/register') return sendNextHtml(res, file);
+    return enforceNda(req, res, () => sendNextHtml(res, file));
+  });
+}
+
+// Legacy NDA HTML — production only, when the Next export is not present.
+// In dev, /nda is proxied to Next (React gate).
 if (isProduction) {
   app.get('/nda', (req, res) => {
+    const exported = nextExportHtml('/nda');
+    if (exported) return sendNextHtml(res, exported);
     res.sendFile(path.join(__dirname, 'public', 'nda.html'));
   });
 }
@@ -621,6 +687,8 @@ if (isProduction) {
 // proxied to the Next.js dev server below — /api/* stays on Express.
 if (isProduction) {
   app.get('/dashboard', enforceNda, (req, res) => {
+    const exported = nextExportHtml('/dashboard');
+    if (exported) return sendNextHtml(res, exported);
     res.redirect('/app');
   });
 } else {

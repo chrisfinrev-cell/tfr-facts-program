@@ -5,7 +5,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js",
-    "build": "npm run migrate && node scripts/seed-sandbox.js && node scripts/ensure-pwa-icons.js",
+    "build": "npm run migrate && node scripts/seed-sandbox.js && node scripts/ensure-pwa-icons.js && node scripts/export-web.js",
     "migrate": "node migrate.js",
     "promote:admin": "node scripts/promote-founder-admin.js",
     "schema:export": "node db/export-schema.js",

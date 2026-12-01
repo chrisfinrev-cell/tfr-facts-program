@@ -18,7 +18,7 @@ type MultiBucketSplitProps = {
 };
 
 function sumAmounts(amounts: SplitAmounts): number {
-  return Object.values(amounts).reduce((sum, val) => sum + (typeof val === 'number' ? val : 0), 0);
+  return Object.values(amounts).reduce<number>((sum, val) => sum + (typeof val === 'number' ? val : 0), 0);
 }
 
 export default function MultiBucketSplit({
