@@ -27,7 +27,6 @@ validateBetaEnvironment();
 validateProductionSecurity();
 
 const express = require('express');
-const { createProxyMiddleware } = require('http-proxy-middleware');
 const helmet = require('helmet');
 const cors = require('cors');
 const { Pool } = require('pg');
@@ -627,6 +626,7 @@ if (isProduction) {
 } else {
   // Use pathFilter (not Express mount paths) so /dashboard is forwarded intact —
   // app.use('/dashboard', …) would strip the prefix and break the Next App Router.
+  const { createProxyMiddleware } = require('http-proxy-middleware');
   app.use(createProxyMiddleware({
     target: NEXT_DEV_URL,
     changeOrigin: true,
