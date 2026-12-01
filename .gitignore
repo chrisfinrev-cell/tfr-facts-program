@@ -15,7 +15,6 @@ archive/
 desktop.ini
 web/node_modules/
 web/.next/
-web/out/
 web/.export-hold/
 backups/
 logs/
