@@ -43,7 +43,7 @@ function validateBetaEnvironment(env) {
     console.error(
       '[envCheck] CRITICAL SAFETY BLOCK: BETA_MODE/staging is enabled but live Stripe keys (sk_live_) were detected. Switch to test keys (sk_test_).'
     );
-    process.exit(1);
+    throw new Error('[envCheck] Refusing to start. BETA_MODE cannot use a live Stripe key.');
   }
 
   const dbUrl = String(e.DATABASE_URL || '').toLowerCase();
@@ -62,7 +62,7 @@ function validateBetaEnvironment(env) {
     console.error(
       '[envCheck] CRITICAL SAFETY BLOCK: BETA_MODE/staging requires PLAID_ENV=sandbox (or development), not production.'
     );
-    process.exit(1);
+    throw new Error('[envCheck] Refusing to start. BETA_MODE requires PLAID_ENV=sandbox.');
   }
 
   // Soft warning — money-critical modules are ignored by betaFeatureFlags, but operators should clean env.
@@ -128,7 +128,7 @@ function validateAuthEnvironment(env) {
     for (const err of errors) {
       console.error('  -', err);
     }
-    process.exit(1);
+    throw new Error('[envCheck] Refusing to start. ' + errors.join(' '));
   }
 
   validateBetaEnvironment(e);
@@ -178,7 +178,7 @@ function validateProductionSecurity(env) {
     for (const err of errors) {
       console.error('  -', err);
     }
-    process.exit(1);
+    throw new Error('[envCheck] Refusing to start. ' + errors.join(' '));
   }
 
   return true;
