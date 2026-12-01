@@ -84,9 +84,17 @@ export async function acceptNda(input?: { typedSignature?: string }): Promise<st
 }
 
 export async function logout(): Promise<void> {
+  const hardLeave = (window as Window & { factsLogout?: (path?: string) => Promise<void> }).factsLogout;
+  if (typeof hardLeave === 'function') {
+    await hardLeave('/login');
+    return;
+  }
   try {
     await api.post(apiRoutes.logout);
   } finally {
     clearAccessToken();
+    try { localStorage.clear(); } catch { /* storage may be blocked */ }
+    try { sessionStorage.clear(); } catch { /* storage may be blocked */ }
+    window.location.replace('/login');
   }
 }
