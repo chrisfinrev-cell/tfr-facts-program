@@ -59,7 +59,6 @@ export function useAuth() {
     mutationFn: logout,
     onSuccess: () => {
       queryClient.clear();
-      router.replace('/login');
     }
   });
 
