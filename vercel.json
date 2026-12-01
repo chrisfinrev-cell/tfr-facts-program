@@ -1,7 +1,7 @@
 {
   "version": 2,
   "builds": [
-    { "src": "vercel-entry.js", "use": "@vercel/node" }
+    { "src": "vercel-entry.js", "use": "@vercel/node", "config": { "includeFiles": "web/out/**" } }
   ],
   "routes": [
     { "src": "/(.*)", "dest": "vercel-entry.js" }

@@ -34,7 +34,7 @@ export function formatCents(cents: number): string {
   }).format((cents || 0) / 100);
 }
 
-type BucketRowLike = Partial<BucketState> & {
+type BucketRowLike = Omit<Partial<BucketState>, 'slug'> & {
   bucket_slug?: string;
   slug?: string;
   target_pct?: number | string;
