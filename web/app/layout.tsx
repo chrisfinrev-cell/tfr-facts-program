@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { QueryProvider } from '@/providers/QueryProvider';
 import { NdaGate } from '@/components/NdaGate';
 import { AppChrome } from '@/components/AppChrome';
+import { InactivityGuard } from '@/components/InactivityGuard';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -17,6 +18,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <NdaGate>
             <AppChrome>{children}</AppChrome>
           </NdaGate>
+          <InactivityGuard />
         </QueryProvider>
       </body>
     </html>
