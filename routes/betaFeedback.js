@@ -205,6 +205,9 @@ async function listFeedback(db, opts) {
   return result.rows;
 }
 
+const { createBetaBugRouter } = require('./betaBugs');
+router.use(createBetaBugRouter());
+
 // Canonical: POST /api/feedback
 router.post('/', createFeedback);
 // Legacy: POST /api/beta/feedback
