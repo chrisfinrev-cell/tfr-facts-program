@@ -149,7 +149,18 @@ function applyPhaseZeroNavigationGate(app, db) {
     '/health', '/compliance-disclaimer.js',
     '/terms-of-service', '/terms-of-service.html',
     '/nda', '/nda.html', '/dashboard',
-    '/privacy-policy', '/privacy-policy.html'
+    '/privacy-policy', '/privacy-policy.html',
+    '/training', '/knowledge-vault', '/benefits-masterclass.html',
+    '/education', '/family', '/accounts-manager', '/archive', '/freedom-engine'
+  ];
+  // Education / TFR literacy surfaces stay reachable while Phase Zero is incomplete.
+  var PZ_BYPASS_PREFIXES = [
+    '/tfr',
+    '/education',
+    '/training',
+    '/knowledge-vault',
+    '/benefits-masterclass',
+    '/_next'
   ];
   var PZ_EXT_RE = /\.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot|webp|map|json|txt|xml)$/i;
 
@@ -157,6 +168,11 @@ function applyPhaseZeroNavigationGate(app, db) {
     if (req.path.startsWith('/api/')) return next();
     if (PZ_EXT_RE.test(req.path)) return next();
     if (PZ_BYPASS_PATHS.indexOf(req.path) !== -1) return next();
+    if (PZ_BYPASS_PREFIXES.some(function (prefix) {
+      return req.path === prefix
+        || req.path.indexOf(prefix + '/') === 0
+        || req.path.indexOf(prefix + '.') === 0;
+    })) return next();
     if (!req.session || !req.session.userId) return next();
     var email = (req.session.email || '').toLowerCase();
     var creator = (process.env.CREATOR_EMAIL || '').toLowerCase();
@@ -222,11 +238,17 @@ function applyPhaseZeroGates(app, db) {
   applyAuditLockoutGuard(app, database);
 }
 
-pageRouter.get('/phase-zero', (req, res) => {
+function sendPhaseZeroPage(req, res) {
   res.sendFile(path.join(__dirname, '..', 'public', 'phase-zero.html'));
-});
+}
+
+pageRouter.get('/phase-zero', sendPhaseZeroPage);
+pageRouter.get('/phase-zero.html', sendPhaseZeroPage);
 
 pageRouter.get('/lockout', (req, res) => {
+  res.sendFile(path.join(__dirname, '..', 'public', 'lockout.html'));
+});
+pageRouter.get('/lockout.html', (req, res) => {
   res.sendFile(path.join(__dirname, '..', 'public', 'lockout.html'));
 });
 
@@ -384,7 +406,7 @@ Respond with JSON only:
       // Normalize if needed
       if (Math.abs(total - 100) > 2) {
         // Fall through to rule-based
-        throw new Error('AI allocation did not sum to 100: ' + total);
+        throw new Error('Allocation did not sum to 100: ' + total);
       }
       // Adjust final bucket to ensure exact 100
       var buckets = ['necessities','velocity','reserve','lifestyle','growth','legacy'];
@@ -395,7 +417,7 @@ Respond with JSON only:
       }
       parsed.legacy = 100 - runningTotal;
 
-      suggestion = { allocations: parsed, rationale: parsed.rationale || 'AI-optimized allocation based on your financial situation.' };
+      suggestion = { allocations: parsed, rationale: parsed.rationale || 'Rule-based allocation optimized for your financial situation.' };
     } catch(aiErr) {
       console.warn('[PhaseZero] AI suggest fallback:', aiErr.message);
       suggestion = buildAllocationSuggestion({ income, debt, emergency, goal });
@@ -471,33 +493,35 @@ emailRouter.post('/send', requireAuth, async (req, res) => {
       [userId, otp, expiresAt, attempts, !!(windowOpen)]
     );
 
-    // Send OTP via Resend
+    // Send OTP via Resend (sendEmail never throws — check .sent)
     var appName = 'FACTS';
     var appUrl = process.env.APP_URL || 'https://app.factsmoney.com';
-    try {
-      await sendEmail({
-          to: user.email,
-          subject: `${otp} is your ${appName} verification code`,
-          text: `Your ${appName} Phase Zero verification code is: ${otp}\n\nThis code expires in 10 minutes.\n\nIf you didn't request this, you can ignore this email.`,
-          html: `
-            <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:520px;margin:0 auto;padding:32px 24px;background:#0a0f1a;border-radius:16px;">
-              <h2 style="color:#10b981;margin:0 0 8px;font-size:1.4rem;">${appName} Verification Code</h2>
-              <p style="color:#94a3b8;margin:0 0 28px;font-size:0.95rem;">Hi ${user.name || 'there'},</p>
-              <p style="color:#e2e8f0;margin:0 0 24px;font-size:0.95rem;line-height:1.6;">
-                Use the code below to complete your Phase Zero identity verification. It expires in <strong style="color:#f59e0b;">10 minutes</strong>.
-              </p>
-              <div style="background:#1a2332;border:2px solid #10b981;border-radius:12px;padding:24px;text-align:center;margin-bottom:28px;">
-                <span style="font-size:2.5rem;font-weight:700;letter-spacing:12px;color:#10b981;font-family:'Courier New',monospace;">${otp}</span>
-              </div>
-              <p style="color:#64748b;font-size:0.85rem;line-height:1.5;">
-                If you didn't request this, you can safely ignore this email.<br>
-                <a href="${appUrl}" style="color:#10b981;">${appUrl}</a>
-              </p>
-            </div>`
+    var mailResult = await sendEmail({
+        to: user.email,
+        subject: `${otp} is your ${appName} verification code`,
+        text: `Your ${appName} Phase Zero verification code is: ${otp}\n\nThis code expires in 10 minutes.\n\nIf you didn't request this, you can ignore this email.`,
+        html: `
+          <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:520px;margin:0 auto;padding:32px 24px;background:#0a0f1a;border-radius:16px;">
+            <h2 style="color:#10b981;margin:0 0 8px;font-size:1.4rem;">${appName} Verification Code</h2>
+            <p style="color:#94a3b8;margin:0 0 28px;font-size:0.95rem;">Hi ${user.name || 'there'},</p>
+            <p style="color:#e2e8f0;margin:0 0 24px;font-size:0.95rem;line-height:1.6;">
+              Use the code below to complete your Phase Zero identity verification. It expires in <strong style="color:#f59e0b;">10 minutes</strong>.
+            </p>
+            <div style="background:#1a2332;border:2px solid #10b981;border-radius:12px;padding:24px;text-align:center;margin-bottom:28px;">
+              <span style="font-size:2.5rem;font-weight:700;letter-spacing:12px;color:#10b981;font-family:'Courier New',monospace;">${otp}</span>
+            </div>
+            <p style="color:#64748b;font-size:0.85rem;line-height:1.5;">
+              If you didn't request this, you can safely ignore this email.<br>
+              <a href="${appUrl}" style="color:#10b981;">${appUrl}</a>
+            </p>
+          </div>`
+    });
+
+    if (!mailResult || !mailResult.sent) {
+      console.error('[PhaseZero] email-verify send failed:', mailResult && mailResult.error);
+      return res.status(503).json({
+        error: (mailResult && mailResult.error) || 'Email service unavailable. Code was not delivered.'
       });
-    } catch (emailErr) {
-      console.error('[PhaseZero] email-verify send error:', emailErr.message);
-      // Still return success — code is stored, user can retry
     }
 
     res.json({ ok: true, message: 'Code sent to your email.' });
@@ -762,7 +786,7 @@ router.post('/complete', requireAuth, async (req, res) => {
 
     // Award 25 bonus wallet points for AI-guided path
     if (user.ai_guided_setup) {
-      await pzAwardWalletPoints(userId, 25, 'phase_zero_ai_bonus', 'Phase Zero AI-Guided Setup Bonus — 25 Points');
+      await pzAwardWalletPoints(userId, 25, 'phase_zero_ai_bonus', 'Phase Zero Guided Setup Bonus — 25 Points');
     }
 
     // Log rewards for retroactive application

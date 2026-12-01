@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Request Payout — Freedom Engine | FACTS</title>
+  <meta name="theme-color" content="#0d1117">
+  <link rel="manifest" href="/manifest.json">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <script defer src="/nav-bar.js"></script>
+  <script src="/js/session-identity.js"></script>
+  <style>
+    * { font-family: 'Inter', system-ui, sans-serif; box-sizing: border-box; }
+    body { background: #0d1117; color: #e2e8f0; margin: 0; min-height: 100vh; }
+    .gold-text {
+      background: linear-gradient(135deg, #c9a227, #e8c96a, #c9a227);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;
+    }
+    .card {
+      background: linear-gradient(145deg, #13192a, #1a2235);
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 1rem;
+    }
+    .stat {
+      background: rgba(255,255,255,0.03);
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 0.875rem;
+      padding: 1rem;
+    }
+    .btn-gold {
+      background: linear-gradient(135deg, #c9a227, #e8c96a);
+      color: #0d1117; font-weight: 700; border: none; border-radius: 0.75rem;
+      padding: 0.85rem 1.25rem; cursor: pointer; font-size: 0.95rem;
+    }
+    .btn-gold:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-ghost {
+      background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.12);
+      color: #e2e8f0; border-radius: 0.75rem; padding: 0.7rem 1rem; text-decoration: none;
+      font-weight: 600; font-size: 0.875rem; display: inline-flex;
+    }
+    .panel-hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header style="border-bottom:1px solid rgba(201,162,39,0.18);background:rgba(13,17,23,0.96);">
+    <div class="max-w-3xl mx-auto px-4 py-5 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <p class="text-xs font-semibold uppercase tracking-wider text-emerald-400 mb-1">Freedom Engine</p>
+        <h1 class="text-2xl font-bold gold-text">Request Payout</h1>
+        <p class="text-sm text-slate-400 mt-1">Approved balance · $50 minimum · Net-30</p>
+      </div>
+      <a href="/affiliate-dashboard.html" class="btn-ghost">← Affiliate dashboard</a>
+    </div>
+  </header>
+
+  <main class="max-w-3xl mx-auto px-4 py-8 space-y-5">
+    <div id="loading" class="card p-10 text-center text-slate-400">Loading payout workspace…</div>
+    <div id="error" class="card p-8 text-center panel-hidden">
+      <p class="text-white font-semibold mb-2" id="error-title">Could not load payouts</p>
+      <p class="text-sm text-slate-400 mb-4" id="error-body">Return to the affiliate dashboard and try again.</p>
+      <a href="/affiliate-dashboard.html" class="btn-ghost">← Affiliate dashboard</a>
+    </div>
+
+    <div id="content" class="space-y-5 panel-hidden">
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div class="stat text-center">
+          <div class="text-xs text-slate-500 mb-1">Pending</div>
+          <div id="pending-balance" class="text-2xl font-extrabold text-amber-300">$0.00</div>
+        </div>
+        <div class="stat text-center">
+          <div class="text-xs text-slate-500 mb-1">Approved</div>
+          <div id="approved-balance" class="text-2xl font-extrabold text-emerald-300">$0.00</div>
+        </div>
+        <div class="stat text-center">
+          <div class="text-xs text-slate-500 mb-1">Lifetime earned</div>
+          <div id="lifetime-earnings" class="text-2xl font-extrabold text-white">$0.00</div>
+        </div>
+      </div>
+
+      <div class="card p-6 space-y-4">
+        <h2 class="text-lg font-bold text-white">Cash out approved commissions</h2>
+        <p class="text-sm text-slate-400">
+          Minimum payout is <strong class="text-slate-200">$50.00</strong>. Approved funds follow Net-30 timing.
+          Bank withdrawal uses Stripe Connect when connected.
+        </p>
+        <p id="account-line" class="text-xs text-slate-500"></p>
+        <div class="flex flex-wrap gap-3 items-center">
+          <button type="button" id="payout-btn" class="btn-gold" disabled>Request Payout</button>
+          <span id="payout-hint" class="text-sm text-slate-400">Loading eligibility…</span>
+        </div>
+        <p id="payout-msg" class="text-sm hidden"></p>
+      </div>
+
+      <div class="card p-6">
+        <h2 class="text-lg font-bold text-white mb-3">Recent payouts</h2>
+        <div id="payout-list" class="text-sm text-slate-400">No payout history yet.</div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    let userEmail = null;
+
+    function showOnly(id) {
+      ['loading', 'error', 'content'].forEach(function (panelId) {
+        const el = document.getElementById(panelId);
+        if (!el) return;
+        if (panelId === id) el.classList.remove('panel-hidden');
+        else el.classList.add('panel-hidden');
+      });
+    }
+
+    function money(cents) {
+      return '$' + (Number(cents || 0) / 100).toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      });
+    }
+
+    function resolveEmailLocally() {
+      const params = new URLSearchParams(window.location.search);
+      const fromQuery = (params.get('email') || '').trim().toLowerCase();
+      if (fromQuery.includes('@')) {
+        try { localStorage.setItem('user_email', fromQuery); } catch (_) {}
+        return fromQuery;
+      }
+      try {
+        const stored = (localStorage.getItem('user_email') || '').trim().toLowerCase();
+        if (stored.includes('@')) return stored;
+      } catch (_) {}
+      return null;
+    }
+
+    async function init() {
+      showOnly('loading');
+      try {
+        let email = resolveEmailLocally();
+        if (!email && window.FACTS_SESSION) {
+          const identity = await window.FACTS_SESSION.resolveSessionIdentity();
+          email = identity && identity.email ? identity.email : null;
+        }
+        if (!email) {
+          document.getElementById('error-title').textContent = 'Account needed';
+          document.getElementById('error-body').textContent =
+            'Open Request Payout from the Affiliate dashboard so your account is passed automatically.';
+          showOnly('error');
+          return;
+        }
+        userEmail = email;
+        const headers =
+          (window.FACTS_SESSION && window.FACTS_SESSION.authHeaders()) ||
+          { Accept: 'application/json' };
+        const url =
+          (window.FACTS_SESSION &&
+            window.FACTS_SESSION.apiUrl(
+              '/api/affiliate/dashboard?email=' + encodeURIComponent(userEmail),
+              { email: userEmail }
+            )) ||
+          '/api/affiliate/dashboard?email=' + encodeURIComponent(userEmail);
+        const res = await fetch(url, { credentials: 'include', headers });
+        if (!res.ok) throw new Error('Failed to load payout data');
+        const data = await res.json();
+        const aff = data.affiliate || {};
+        const info = data.payout_info || {};
+
+        document.getElementById('pending-balance').textContent = money(aff.pending_balance_cents);
+        document.getElementById('approved-balance').textContent = money(aff.approved_balance_cents);
+        document.getElementById('lifetime-earnings').textContent = money(aff.lifetime_earnings_cents);
+        document.getElementById('account-line').textContent = 'Account: ' + (aff.email || userEmail);
+
+        const btn = document.getElementById('payout-btn');
+        const hint = document.getElementById('payout-hint');
+        const canPay =
+          info.can_request_payout === true &&
+          (!aff.status || aff.status === 'active');
+        btn.disabled = !canPay;
+        hint.textContent = canPay
+          ? 'Ready — request your full approved balance.'
+          : 'Need at least $50 approved (and an active account) before requesting.';
+
+        btn.onclick = async function () {
+          if (!confirm('Request payout of your full approved balance?')) return;
+          btn.disabled = true;
+          btn.textContent = 'Submitting…';
+          try {
+            const pr = await fetch('/api/affiliate/request-payout', {
+              method: 'POST',
+              credentials: 'include',
+              headers: Object.assign(
+                { 'Content-Type': 'application/json' },
+                headers
+              ),
+              body: JSON.stringify({ email: userEmail })
+            });
+            const body = await pr.json().catch(function () { return {}; });
+            if (!pr.ok) throw new Error(body.error || 'Payout request failed');
+            const msg = document.getElementById('payout-msg');
+            msg.classList.remove('hidden');
+            msg.style.color = '#6ee7b7';
+            msg.textContent = 'Payout requested. Processing usually takes 3–5 business days.';
+            btn.textContent = 'Requested';
+            setTimeout(function () { window.location.reload(); }, 1200);
+          } catch (err) {
+            const msg = document.getElementById('payout-msg');
+            msg.classList.remove('hidden');
+            msg.style.color = '#f87171';
+            msg.textContent = err.message || 'Payout failed';
+            btn.disabled = false;
+            btn.textContent = 'Request Payout';
+          }
+        };
+
+        const list = document.getElementById('payout-list');
+        const payouts = data.payouts || [];
+        if (payouts.length) {
+          list.innerHTML = payouts
+            .map(function (p) {
+              return (
+                '<div style="display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid rgba(255,255,255,0.06);">' +
+                '<span>' +
+                new Date(p.created_at).toLocaleDateString() +
+                '</span><span class="font-semibold text-white">' +
+                money(p.amount_cents) +
+                '</span><span class="text-slate-400">' +
+                (p.status || '—') +
+                '</span></div>'
+              );
+            })
+            .join('');
+        }
+
+        showOnly('content');
+      } catch (err) {
+        document.getElementById('error-body').textContent =
+          (err && err.message) || 'Could not load payout workspace.';
+        showOnly('error');
+      }
+    }
+
+    init();
+  </script>
+  <script defer src="/legal-disclaimer.js"></script>
+  <script src="/js/global-footer.js"></script>
+</body>
+</html>

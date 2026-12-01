@@ -3,17 +3,33 @@
  * FACTS Finance Server
  *
  * Required environment variables:
- * - DATABASE_URL: PostgreSQL connection string
- * - SESSION_SECRET: Secret for session encryption
- * - CREATOR_EMAIL: Email address that bypasses launch gate and gets admin access
- * - LAUNCH_DATE: ISO date when launch gate lifts (default: 2026-03-31T23:59:00)
+ * - NODE_ENV: development | test | staging | production
+ * - FACTS_DATABASE_URL (preferred) or DATABASE_URL: FACTS Money Neon
+ * - FINANCIAL_REVOLUTION_DATABASE_URL: optional TFR-only Neon (never share FACTS ledger)
+ * - APP_SURFACE: facts_money (default) | financial_revolution
+ * - SESSION_SECRET: Secret for session encryption (>= 32 chars)
+ * - TWILIO_*: Verify OTP credentials
+ * - PLAID_CLIENT_ID / PLAID_SECRET / PLAID_ENV (sandbox|production) for bank link
+ * Recommended in production:
+ * - CORS_ORIGIN: comma-separated allowlist of frontend origins
+ * - JWT_SECRET: Bearer token signing (>= 64 chars) when JWT routes are used
+ * - PORT: host-assigned listen port
+ * - PLAID_WEBHOOK_URL: public HTTPS webhook for TRANSACTIONS sync
+ * See .env.production.example
  */
 
-const { validateAuthEnvironment, validateBetaEnvironment } = require('./config/envCheck');
+// Load local .env + seamless DB URL aliases (legacy DATABASE_URL keeps working).
+require('./config/loadEnv')();
+
+const { validateAuthEnvironment, validateBetaEnvironment, validateProductionSecurity } = require('./config/envCheck');
 validateAuthEnvironment();
 validateBetaEnvironment();
+validateProductionSecurity();
 
 const express = require('express');
+const { createProxyMiddleware } = require('http-proxy-middleware');
+const helmet = require('helmet');
+const cors = require('cors');
 const { Pool } = require('pg');
 const path = require('path');
 const fs = require('fs');
@@ -27,6 +43,27 @@ const { getOpenAI } = require('./lib/aiClient');
 const { uploadFile } = require('./lib/fileStorage');
 const nodeFetch = require('node-fetch'); // r2-proxy: use node-fetch v2, not native fetch
 const FormData = require('form-data');   // r2-proxy: use form-data for correct multipart boundaries
+
+// Next.js web app (web/) — Express stays on PORT (default 3000); Next dev listens on 3001.
+const NEXT_DEV_URL = process.env.NEXT_DEV_URL || 'http://localhost:3001';
+const NEXT_PAGE_PATHS = [
+  '/dashboard',
+  '/settings',
+  '/allocations',
+  '/history',
+  '/transactions',
+  '/accounts',
+  '/welcome',
+  '/initialization',
+  '/nda',
+  '/import',
+  '/accounts-manager',
+  '/family',
+  '/education',
+  '/archive',
+  '/upgrade',
+  '/freedom-engine'
+];
 
 // ─── Module Architecture ─────────────────────────────────────────────
 const ModuleLoader = require('./module-loader');
@@ -47,10 +84,36 @@ const { isConfigured: twilioConfigured, sendVerification, checkVerification } = 
 
 const app = express();
 const port = process.env.PORT || 3000;
+const isProduction = String(process.env.NODE_ENV || '').toLowerCase() === 'production';
 
 // Stop a stuck database or middleware call from leaving the browser tab spinning.
 app.use(function requestTimeoutGuard(req, res, next) {
   if (req.path === '/api/plaid/sync') return next();
+  // Next.js first-compile / HMR through the page proxy can exceed 10s.
+  if (!isProduction) {
+    const p = req.path || '';
+    if (
+      p.startsWith('/_next')
+      || p === '/dashboard' || p.startsWith('/dashboard/')
+      || p === '/settings' || p.startsWith('/settings/')
+      || p === '/allocations' || p.startsWith('/allocations/')
+      || p === '/history' || p.startsWith('/history/')
+      || p === '/transactions' || p.startsWith('/transactions/')
+      || p === '/accounts' || p.startsWith('/accounts/')
+      || p === '/welcome' || p.startsWith('/welcome/')
+      || p === '/initialization' || p.startsWith('/initialization/')
+      || p === '/nda' || p.startsWith('/nda/')
+      || p === '/import' || p.startsWith('/import/')
+      || p === '/accounts-manager' || p.startsWith('/accounts-manager/')
+      || p === '/family' || p.startsWith('/family/')
+      || p === '/education' || p.startsWith('/education/')
+      || p === '/archive' || p.startsWith('/archive/')
+      || p === '/upgrade' || p.startsWith('/upgrade/')
+      || p === '/freedom-engine' || p.startsWith('/freedom-engine/')
+    ) {
+      return next();
+    }
+  }
   if (req.path === '/favicon.ico') {
     res.status(204).end();
     return;
@@ -230,28 +293,111 @@ try {
 // ─── Middleware ──────────────────────────────────────────
 app.set('trust proxy', 1);
 
-// ─── Security Headers ────────────────────────────────────
-// Applied to every response before static files or routes are processed
-app.use(function (req, res, next) {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+// ─── Security Headers (Helmet) ───────────────────────────
+// HSTS, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, CSP, etc.
+// Dev note: Next.js webpack needs 'unsafe-eval' + localhost:3001 connect/ws when
+// Express proxies /dashboard (and /_next) to the Next dev server.
+app.use(helmet({
+  contentSecurityPolicy: {
+    useDefaults: false,
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: [
+        "'self'",
+        "'unsafe-inline'",
+        ...(isProduction ? [] : ["'unsafe-eval'"]),
+        'https://js.stripe.com',
+        'https://cdn.tailwindcss.com',
+        'https://cdnjs.cloudflare.com',
+        'https://cdn.jsdelivr.net',
+        'https://cdn.plaid.com',
+        'https://fonts.googleapis.com'
+      ],
+      styleSrc: [
+        "'self'",
+        "'unsafe-inline'",
+        'https://fonts.googleapis.com',
+        'https://cdnjs.cloudflare.com'
+      ],
+      fontSrc: [
+        "'self'",
+        'https://fonts.gstatic.com',
+        'https://cdnjs.cloudflare.com',
+        'data:'
+      ],
+      imgSrc: ["'self'", 'data:', 'https:', 'blob:'],
+      connectSrc: [
+        "'self'",
+        ...(isProduction
+          ? []
+          : [
+              'http://localhost:3001',
+              'ws://localhost:3001',
+              'http://127.0.0.1:3001',
+              'ws://127.0.0.1:3001'
+            ]),
+        'https://api.stripe.com',
+        'https://api.openai.com',
+        'https://api.coinbase.com',
+        'https://sandbox.plaid.com',
+        'https://production.plaid.com',
+        'https://cdn.plaid.com'
+      ],
+      frameSrc: [
+        'https://js.stripe.com',
+        'https://hooks.stripe.com',
+        'https://cdn.plaid.com'
+      ],
+      objectSrc: ["'none'"],
+      baseUri: ["'self'"],
+      formAction: ["'self'"],
+      frameAncestors: ["'none'"]
+    }
+  },
+  crossOriginEmbedderPolicy: false,
+  referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+  hsts: isProduction
+    ? { maxAge: 31536000, includeSubDomains: true, preload: true }
+    : false
+}));
+// Helmet no longer ships Permissions-Policy; keep the prior lock-down header.
+app.use(function permissionsPolicyHeader(_req, res, next) {
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
-  res.setHeader(
-    'Content-Security-Policy',
-    [
-      "default-src 'self'",
-      "script-src 'self' 'unsafe-inline' https://js.stripe.com https://cdn.tailwindcss.com https://cdnjs.cloudflare.com https://fonts.googleapis.com",
-      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com",
-      "font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com",
-      "img-src 'self' data: https: blob:",
-      "connect-src 'self' https://api.stripe.com https://api.openai.com https://api.coinbase.com https://sandbox.plaid.com https://production.plaid.com",
-      "frame-src https://js.stripe.com https://hooks.stripe.com",
-      "object-src 'none'",
-      "base-uri 'self'"
-    ].join('; ')
-  );
   next();
+});
+
+// ─── Strict CORS (credentialed) ──────────────────────────
+const defaultCorsOrigins = [
+  'https://financialrevolution.net',
+  'https://www.financialrevolution.net',
+  'https://app.factsmoney.com',
+  'https://www.factsmoney.com',
+  'https://factsmoney.com'
+];
+const allowedOrigins = String(process.env.CORS_ORIGIN || '')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+const corsAllowlist = allowedOrigins.length ? allowedOrigins : defaultCorsOrigins;
+
+app.use(cors({
+  origin(origin, callback) {
+    // Same-origin / non-browser clients send no Origin header
+    if (!origin) return callback(null, true);
+    if (corsAllowlist.includes(origin)) return callback(null, true);
+    if (!isProduction && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) {
+      return callback(null, true);
+    }
+    return callback(new Error('Not allowed by CORS'));
+  },
+  credentials: true
+}));
+// Convert CORS rejections into JSON 403 instead of unhandled errors
+app.use(function corsErrorHandler(err, req, res, next) {
+  if (err && err.message === 'Not allowed by CORS') {
+    return res.status(403).json({ error: 'Not allowed by CORS' });
+  }
+  return next(err);
 });
 
 // ─── In-Memory Rate Limiter for /api/* ──────────────────
@@ -305,6 +451,7 @@ app.use(express.json({ limit: '5mb' }));
 
 // Session management — PostgreSQL-backed when DB available, memory fallback otherwise
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const { useSecureCookies } = require('./lib/cookieSecure');
 const sessionOpts = {
   secret: SESSION_SECRET,
   resave: false,
@@ -312,7 +459,7 @@ const sessionOpts = {
   cookie: {
     maxAge: 30 * 24 * 60 * 60 * 1000, // 30 days
     httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
+    secure: useSecureCookies(),
     sameSite: 'lax'
   }
 };
@@ -375,6 +522,8 @@ app.use('/api/income', incomeRouter);
 app.use('/api/allocations', allocationsRouter);
 app.use('/api/categories', allocationsCategoriesRouter);
 app.use('/api/bills', billsRouter);
+const { router: subcategoriesRouter } = require('./routes/subcategories');
+app.use('/api/subcategories', subcategoriesRouter);
 const {
   router: debtRouter,
   bindDebtRuntime
@@ -436,7 +585,8 @@ app.use('/api/shared-budget-expenses', sharedBudgetExpensesRouter);
 app.use('/api/tfr', tfrRouter);
 app.use('/api/engagement', engagementRouter);
 app.use('/api/rewards', rewardsRouter);
-app.use('/api/future-generations', futureGenerationsRouter);
+app.use('/api/freedom-engine', futureGenerationsRouter);
+app.use('/api/future-generations', futureGenerationsRouter); // legacy alias
 app.use(gamificationPageRouter);
 app.set('db', pool);
 const { router: betaNdaRouter, enforceNda } = require('./routes/betaNda');
@@ -460,33 +610,55 @@ const betaFeedbackRouter = require('./routes/betaFeedback');
 app.use('/api/feedback', betaFeedbackRouter); // POST /api/feedback
 app.use('/api/beta', betaFeedbackRouter);     // POST /api/beta/feedback (legacy)
 
-// NDA Gate Page Route
-app.get('/nda', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'nda.html'));
-});
-
-// Apply NDA Enforcement to the protected dashboard
-app.get('/dashboard', enforceNda, (req, res) => {
-  res.redirect('/app');
-});
-
-// Auth middleware — attaches req.user if session exists
-function requireAuth(req, res, next) {
-  if (!req.session || !req.session.userId) {
-    return res.status(401).json({ error: 'Authentication required' });
-  }
-  req.userId = req.session.userId;
-  next();
+// Legacy NDA HTML — production only. In dev, /nda is proxied to Next (React gate).
+if (isProduction) {
+  app.get('/nda', (req, res) => {
+    res.sendFile(path.join(__dirname, 'public', 'nda.html'));
+  });
 }
 
+// Apply NDA Enforcement to the protected dashboard (legacy /app).
+// In non-production, page views for /dashboard (and related Next routes) are
+// proxied to the Next.js dev server below — /api/* stays on Express.
+if (isProduction) {
+  app.get('/dashboard', enforceNda, (req, res) => {
+    res.redirect('/app');
+  });
+} else {
+  // Use pathFilter (not Express mount paths) so /dashboard is forwarded intact —
+  // app.use('/dashboard', …) would strip the prefix and break the Next App Router.
+  app.use(createProxyMiddleware({
+    target: NEXT_DEV_URL,
+    changeOrigin: true,
+    ws: true,
+    pathFilter: (pathname) =>
+      NEXT_PAGE_PATHS.some((p) => pathname === p || pathname.startsWith(p + '/'))
+      || pathname.startsWith('/_next'),
+    // Drop Express CORP/COOP that can interfere with Next HMR when proxied.
+    onProxyRes(proxyRes) {
+      delete proxyRes.headers['cross-origin-opener-policy'];
+      delete proxyRes.headers['cross-origin-resource-policy'];
+      delete proxyRes.headers['cross-origin-embedder-policy'];
+    }
+  }));
+  console.log(`[Next] Dev page proxy → ${NEXT_DEV_URL} for ${NEXT_PAGE_PATHS.join(', ')} + /_next`);
+}
 
+// Auth middleware — attaches req.user if session exists
+const {
+  requireAuthSessionOrJwt,
+  optionalAuthSessionOrJwt,
+  resolveRequestUserId
+} = require('./lib/resolveRequestUser');
+
+// Session cookie OR Bearer JWT — avoid re-prompting signed-in users mid-program.
+function requireAuth(req, res, next) {
+  return requireAuthSessionOrJwt(req, res, next);
+}
 
 // Optional auth — attaches req.userId if available but doesn't block
 function optionalAuth(req, res, next) {
-  if (req.session && req.session.userId) {
-    req.userId = req.session.userId;
-  }
-  next();
+  return optionalAuthSessionOrJwt(req, res, next);
 }
 
 // Phase Zero deadline lockout, navigation gate, and audit write lockout
@@ -522,6 +694,10 @@ app.use(function tfrEducationHost(req, res, next) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return next();
     const p = req.path;
     if (p.startsWith('/api/')) return next();
+    // Never steal Next.js page paths (extensionless → public/*.html would win).
+    if (!isProduction && NEXT_PAGE_PATHS.some((np) => p === np || p.startsWith(np + '/'))) {
+      return next();
+    }
     // Only intercept .html paths (or extensionless that resolve to HTML)
     if (p.includes('.') && !p.endsWith('.html')) return next();
     if (REPORT_SKIP_PATHS.has(p) || REPORT_SKIP_PATHS.has(p + '.html')) return next();
@@ -2283,102 +2459,7 @@ app.get('/api/trial/status', requireAuth, async (req, res) => {
 
 
 
-// ─── SUBCATEGORIES (per-user) ──────────────────────────────
-app.get('/api/subcategories', requireAuth, async (req, res) => {
-  try {
-    const userId = req.userId;
-    const { category_id } = req.query;
-    let query = 'SELECT * FROM subcategories WHERE (user_id = $1 OR user_id IS NULL)';
-    const params = [userId];
-    let paramIdx = 2;
-
-    if (category_id) {
-      query += ` AND category_id = $${paramIdx++}`;
-      params.push(parseInt(category_id));
-    }
-
-    query += ' ORDER BY category_id, name';
-
-    const result = await pool.query(query, params);
-    res.json(result.rows);
-  } catch (err) {
-    console.error('GET /api/subcategories error:', err.message);
-    res.status(500).json({ error: 'Failed to fetch subcategories' });
-  }
-});
-
-app.post('/api/subcategories', requireAuth, async (req, res) => {
-  try {
-    const { category_id, name } = req.body;
-    const userId = req.userId;
-
-    if (!category_id || !name) {
-      return res.status(400).json({ error: 'category_id and name are required' });
-    }
-
-    if (name.trim().length === 0) {
-      return res.status(400).json({ error: 'name cannot be empty' });
-    }
-
-    const result = await pool.query(
-      `INSERT INTO subcategories (category_id, name, user_id)
-       VALUES ($1, $2, $3)
-       RETURNING *`,
-      [parseInt(category_id), name.trim(), userId]
-    );
-
-    res.status(201).json(result.rows[0]);
-  } catch (err) {
-    console.error('POST /api/subcategories error:', err.message);
-    res.status(500).json({ error: 'Failed to create subcategory' });
-  }
-});
-
-app.put('/api/subcategories/:id', requireAuth, async (req, res) => {
-  try {
-    const { name } = req.body;
-    const userId = req.userId;
-
-    if (!name || name.trim().length === 0) {
-      return res.status(400).json({ error: 'name is required' });
-    }
-
-    const result = await pool.query(
-      `UPDATE subcategories SET name = $1, updated_at = NOW()
-       WHERE id = $2 AND user_id = $3
-       RETURNING *`,
-      [name.trim(), parseInt(req.params.id), userId]
-    );
-
-    if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Subcategory not found' });
-    }
-
-    res.json(result.rows[0]);
-  } catch (err) {
-    console.error('PUT /api/subcategories error:', err.message);
-    res.status(500).json({ error: 'Failed to update subcategory' });
-  }
-});
-
-app.delete('/api/subcategories/:id', requireAuth, async (req, res) => {
-  try {
-    const userId = req.userId;
-    const result = await pool.query(
-      'DELETE FROM subcategories WHERE id = $1 AND user_id = $2 RETURNING *',
-      [parseInt(req.params.id), userId]
-    );
-
-    if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Subcategory not found' });
-    }
-
-    res.json({ deleted: result.rows[0] });
-  } catch (err) {
-    console.error('DELETE /api/subcategories error:', err.message);
-    res.status(500).json({ error: 'Failed to delete subcategory' });
-  }
-});
+// ─── SUBCATEGORIES → routes/subcategories.js (mounted above) ───
 
 // ─── TRANSACTIONS (per-user) ──────────────────────────────
 // [Phase2] transactions+bills → routes/transactions.js + routes/bills.js
@@ -11236,12 +11317,18 @@ app.get('/api/pricing/info', async (req, res) => {
 // Old 50%/10% model removed — all commission rates are in FG_INITIAL_RATES / FG_RECURRING_RATES below
 const PAYOUT_MINIMUM_CENTS = 5000;
 
-// Future Generations 5-Level Commission Rates (percentage of payment)
-// Flat rate: same for initial AND all renewals. 31% total max payout, 69% margin.
-// relationship_tag (FAMILY / CLOSE_CONTACT) is disclosure-only — never alter these standard rates.
-// Use lib/relationshipTags.resolveCommissionRates() for payout parity helpers.
-const FG_INITIAL_RATES = [16, 8, 4, 2, 1]; // Levels 1-5 (= STANDARD_COMMISSION_RATES)
-const FG_RECURRING_RATES = [16, 8, 4, 2, 1]; // Levels 1-5 (same as initial)
+// Freedom Engine 5-Tier Commission Rates (integer % for DB storage).
+// Split math source of truth: lib/commissionWaterfall.js (0.16/0.08/0.04/0.02/0.01).
+// Flat rate: same for initial AND all renewals. 31% field pool; unassigned → Company.
+// Users are capped at 16% per referral event (Tier 1 only — no Full Capture).
+const {
+  processCommission: calculateCommissionWaterfall,
+  TOTAL_POOL_RATE: FG_POOL_RATE_DECIMAL
+} = require('./lib/commissionWaterfall');
+const FG_INITIAL_RATES = [16, 8, 4, 2, 1]; // Tiers 1-5 (= STANDARD_COMMISSION_RATES)
+const FG_RECURRING_RATES = [16, 8, 4, 2, 1]; // Tiers 1-5 (same as initial)
+const FG_POOL_PCT = Math.round(FG_POOL_RATE_DECIMAL * 100); // 31
+const FG_USER_CAP_PCT = 16; // Max any single non-company affiliate may earn on one event
 
 // Legacy Placement Startup Rates — Month 1 ONLY (20-5-3-2-1 = 31% total)
 // Enroller (who recruited) = 20%, Placement Parent = 5%,
@@ -12012,7 +12099,9 @@ app.post('/api/affiliate/join', async (req, res) => {
 
     const normalizedEmail = email.toLowerCase();
     const userResult = await pool.query(
-      'SELECT id, plan, paid_until, is_creator, is_admin, income_programs_blocked, promo_code_used, email FROM users WHERE LOWER(email) = $1',
+      `SELECT id, plan, paid_until, is_creator, is_admin, income_programs_blocked, promo_code_used,
+              email, name, display_name, referral_code, affiliate_code, affiliate_tier, is_affiliate_disabled
+         FROM users WHERE LOWER(email) = $1`,
       [normalizedEmail]
     );
 
@@ -12024,31 +12113,68 @@ app.post('/api/affiliate/join', async (req, res) => {
     const hasPro = await hasProAccess(user.id);
 
     if (!hasPro) {
-      return res.status(403).json({ error: 'Only active paid subscribers can join Future Generations.' });
+      return res.status(403).json({ error: 'Only active paid subscribers can join The Freedom Engine.' });
     }
 
-    // Admin and Future Generations accounts are permanently blocked from affiliate enrollment.
-    // Future Generations (OWNER_EMAILS) get free sovereign access but earn no commissions or referral payouts.
+    // Admin and owner (ex-Future Gen allowlist) accounts are permanently blocked from affiliate enrollment.
+    // Owner emails (OWNER_EMAILS) get free sovereign access but earn no commissions or referral payouts.
     if (isAdminIncomeBlockedUser(user)) {
       return res.status(403).json({ error: INCOME_BLOCK_ERROR, code: 'ADMIN_INCOME_BLOCKED' });
     }
 
-    const existingAffiliate = await pool.query(
-      'SELECT * FROM affiliates WHERE email = $1',
-      [normalizedEmail]
-    );
+    const {
+      findAffiliateByUserId,
+      ensureLeanAffiliate,
+      getTableColumns
+    } = require('./lib/affiliateWorkspace');
 
-    if (existingAffiliate.rows.length > 0) {
-      return res.json({ message: 'Already an affiliate', affiliate: existingAffiliate.rows[0] });
+    const existingAffiliate = await findAffiliateByUserId(pool, user.id);
+    if (existingAffiliate) {
+      return res.json({ message: 'Already an affiliate', affiliate: existingAffiliate });
     }
 
-    let referralCode;
-    let attempts = 0;
-    while (attempts < 10) {
-      referralCode = generateReferralCode(email);
-      const codeCheck = await pool.query('SELECT id FROM affiliates WHERE referral_code = $1', [referralCode]);
-      if (codeCheck.rows.length === 0) break;
-      attempts++;
+    const userCols = await getTableColumns(pool, 'users');
+    let referralCode = user.referral_code || null;
+    if (!referralCode) {
+      let attempts = 0;
+      while (attempts < 10) {
+        referralCode = generateReferralCode(email);
+        const codeCheck = userCols.has('referral_code')
+          ? await pool.query('SELECT id FROM users WHERE referral_code = $1', [referralCode])
+          : { rows: [] };
+        if (codeCheck.rows.length === 0) break;
+        attempts++;
+      }
+      if (userCols.has('referral_code') && referralCode) {
+        await pool.query(`UPDATE users SET referral_code = $1 WHERE id = $2`, [
+          referralCode,
+          user.id
+        ]);
+      }
+    }
+
+    // Prefer lean ensure when fat affiliate columns are absent
+    const affCols = await getTableColumns(pool, 'affiliates');
+    const leanOnly = !affCols.has('email') || !affCols.has('referral_code');
+    if (leanOnly) {
+      const lean = await ensureLeanAffiliate(pool, {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        display_name: user.display_name,
+        referral_code: referralCode,
+        affiliate_code: user.affiliate_code,
+        affiliate_tier: user.affiliate_tier,
+        is_affiliate_disabled: user.is_affiliate_disabled,
+        _forceEnsure: true
+      });
+      if (!lean) {
+        return res.status(500).json({ error: 'Failed to create affiliate record' });
+      }
+      return res.json({
+        message: 'Welcome to The Freedom Engine!',
+        affiliate: { ...lean, email: normalizedEmail, referral_code: referralCode }
+      });
     }
 
     // If user already has an active Pro subscription, start the good standing clock immediately.
@@ -12116,7 +12242,7 @@ app.post('/api/affiliate/join', async (req, res) => {
     res.json({ message: 'Welcome to the affiliate program!', affiliate: newAffiliate, placement_type: enrollmentType });
   } catch (err) {
     console.error('POST /api/affiliate/join error:', err.message);
-    res.status(500).json({ error: 'Failed to join Future Generations' });
+    res.status(500).json({ error: 'Failed to join The Freedom Engine' });
   }
 });
 
@@ -12127,164 +12253,18 @@ app.get('/api/affiliate/dashboard', async (req, res) => {
       return res.status(400).json({ error: 'email query parameter required' });
     }
 
-    const normalizedEmail = email.toLowerCase();
-    const affiliateResult = await pool.query('SELECT * FROM affiliates WHERE email = $1', [normalizedEmail]);
-
-    if (affiliateResult.rows.length === 0) {
-      return res.status(404).json({ error: 'Not an affiliate' });
+    const {
+      buildAffiliateDashboardPayload
+    } = require('./lib/affiliateWorkspace');
+    const built = await buildAffiliateDashboardPayload(
+      pool,
+      email,
+      process.env.APP_URL || 'https://app.factsmoney.com'
+    );
+    if (!built.ok) {
+      return res.status(built.status || 404).json({ error: built.error || 'Not an affiliate' });
     }
-
-    const affiliate = affiliateResult.rows[0];
-
-    const referralStats = await pool.query(
-      `SELECT COUNT(*) as total_referrals,
-              COUNT(*) FILTER (WHERE status = 'converted') as converted_referrals
-       FROM referrals WHERE affiliate_id = $1`,
-      [affiliate.id]
-    );
-
-    const referrals = await pool.query(
-      `SELECT r.id, r.referred_email, r.converted_at, r.status,
-              COALESCE(SUM(c.amount_cents), 0) as total_commission_cents
-       FROM referrals r LEFT JOIN commissions c ON c.referral_id = r.id
-       WHERE r.affiliate_id = $1
-       GROUP BY r.id, r.referred_email, r.converted_at, r.status
-       ORDER BY r.created_at DESC LIMIT 20`,
-      [affiliate.id]
-    );
-
-    const pendingCommissions = await pool.query(
-      `SELECT c.id, c.type, c.amount_cents, c.earned_at, r.referred_email
-       FROM commissions c JOIN referrals r ON r.id = c.referral_id
-       WHERE c.affiliate_id = $1 AND c.status = 'pending'
-       ORDER BY c.earned_at DESC`,
-      [affiliate.id]
-    );
-
-    const approvedCommissions = await pool.query(
-      `SELECT c.id, c.type, c.amount_cents, c.earned_at, c.approved_at, r.referred_email
-       FROM commissions c JOIN referrals r ON r.id = c.referral_id
-       WHERE c.affiliate_id = $1 AND c.status = 'approved'
-       ORDER BY c.approved_at DESC`,
-      [affiliate.id]
-    );
-
-    const payouts = await pool.query(
-      `SELECT id, amount_cents, status, processed_at, created_at
-       FROM payouts WHERE affiliate_id = $1 ORDER BY created_at DESC LIMIT 10`,
-      [affiliate.id]
-    );
-
-    // Orphan & Phase data
-    const tankCountResult = await pool.query(
-      `SELECT COUNT(*) AS count FROM orphan_pool WHERE status = 'waiting_upgrade'`
-    );
-    const ghostCountResult = await pool.query(
-      `SELECT COUNT(*) AS count FROM affiliates WHERE parent_affiliate_id = $1 AND is_ghost_slot = true`,
-      [affiliate.id]
-    );
-
-    // ── 30-Day Vesting Wallet data ──────────────────────────────────────────
-    // Oldest pending commission date (drives the countdown timer)
-    // Vesting window: 30 days after referral signup (updated from 90d)
-    let vestingData = {
-      oldest_pending_earned_at: null,
-      days_elapsed: 0,
-      days_until_release: 30,
-      vesting_progress_pct: 0,
-      next_payout_date: null,
-      heartbeats_completed_count: 0,
-      show_day91_celebration: false,
-      first_release_amount_cents: affiliate.first_release_amount_cents || 0
-    };
-    try {
-      const vestingNow = new Date();
-      const oldestPendingRes = await pool.query(
-        `SELECT MIN(earned_at) AS oldest_pending FROM commissions
-         WHERE affiliate_id = $1 AND status = 'pending'`,
-        [affiliate.id]
-      );
-      if (oldestPendingRes.rows[0]?.oldest_pending) {
-        const oldestEarnedAt = new Date(oldestPendingRes.rows[0].oldest_pending);
-        const daysElapsed = Math.floor((vestingNow - oldestEarnedAt) / 86400000);
-        const daysLeft = Math.max(0, 30 - daysElapsed);
-        vestingData.oldest_pending_earned_at = oldestPendingRes.rows[0].oldest_pending;
-        vestingData.days_elapsed = daysElapsed;
-        vestingData.days_until_release = daysLeft;
-        vestingData.vesting_progress_pct = Math.min(100, Math.round((daysElapsed / 30) * 100));
-      }
-
-      // Count heartbeats completed in the last 3 months
-      const last3Months = [1, 2, 3].map(i => {
-        const d = new Date(vestingNow.getFullYear(), vestingNow.getMonth() - i, 1);
-        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      });
-      const hbCountRes = await pool.query(
-        `SELECT COUNT(DISTINCT month_year) AS cnt
-         FROM affiliate_heartbeats
-         WHERE user_id = $1
-           AND month_year = ANY($2)
-           AND signature_confirmed = true`,
-        [affiliate.user_id, last3Months]
-      );
-      vestingData.heartbeats_completed_count = parseInt(hbCountRes.rows[0]?.cnt || 0);
-
-      // Next payout date: 1st of next month + 30 days (Net-30 on approved)
-      const nextPayoutDate = new Date(vestingNow.getFullYear(), vestingNow.getMonth() + 1, 1);
-      nextPayoutDate.setDate(nextPayoutDate.getDate() + 30);
-      vestingData.next_payout_date = nextPayoutDate.toISOString().split('T')[0];
-
-      // Show Day 91 celebration if the affiliate just had their first release
-      // (first_release_sent_at was set within the last 24h)
-      if (affiliate.first_release_sent_at) {
-        const hoursSinceRelease = (new Date() - new Date(affiliate.first_release_sent_at)) / 3600000;
-        vestingData.show_day91_celebration = hoursSinceRelease <= 24;
-      }
-    } catch (vestingErr) {
-      console.error('Vesting data fetch error (non-fatal):', vestingErr.message);
-    }
-
-    res.json({
-      affiliate: {
-        id: affiliate.id, email: affiliate.email,
-        referral_code: affiliate.referral_code,
-        referral_link: `${process.env.APP_URL || 'https://app.factsmoney.com'}/pricing.html?ref=${affiliate.referral_code}`,
-        status: affiliate.status,
-        pending_balance_cents: affiliate.pending_balance_cents,
-        approved_balance_cents: affiliate.approved_balance_cents,
-        lifetime_earnings_cents: affiliate.lifetime_earnings_cents,
-        grace_period_ends_at: affiliate.grace_period_ends_at,
-        stripe_connect_onboarding_completed: affiliate.stripe_connect_onboarding_completed,
-        // Tree placement
-        affiliate_level: affiliate.affiliate_level || 1,
-        placement_method: affiliate.placement_method || 'seed',
-        // Phase & Orphan data
-        current_phase: affiliate.current_phase || 1,
-        personal_recruit_count: affiliate.personal_recruit_count || 0,
-        orphan_placement_eligible: affiliate.orphan_placement_eligible || false,
-        orphan_waiting_since: affiliate.orphan_waiting_since || null,
-        orphans_received: affiliate.orphans_received || 0,
-        next_orphan_slot: affiliate.next_orphan_slot || null,
-        ghost_slots_count: parseInt(ghostCountResult.rows[0].count)
-      },
-      stats: referralStats.rows[0],
-      referrals: referrals.rows,
-      pending_commissions: pendingCommissions.rows,
-      approved_commissions: approvedCommissions.rows,
-      payouts: payouts.rows,
-      payout_info: {
-        can_request_payout: affiliate.approved_balance_cents >= PAYOUT_MINIMUM_CENTS,
-        minimum_cents: PAYOUT_MINIMUM_CENTS,
-        minimum_display: '$50.00'
-      },
-      // 30-Day Vesting Wallet data
-      vesting: vestingData,
-      // Holding Tank counter (shown to all affiliates)
-      holding_tank: {
-        waiting_count: parseInt(tankCountResult.rows[0].count),
-        label: `${parseInt(tankCountResult.rows[0].count)} Free Users in the Waiting Tank`
-      }
-    });
+    res.json(built.payload);
   } catch (err) {
     console.error('GET /api/affiliate/dashboard error:', err.message);
     res.status(500).json({ error: 'Failed to fetch affiliate dashboard' });
@@ -12296,23 +12276,44 @@ app.post('/api/affiliate/request-payout', async (req, res) => {
     const { email } = req.body;
     if (!email) return res.status(400).json({ error: 'email required' });
 
-    const normalizedEmail = email.toLowerCase();
-    const affiliateResult = await pool.query('SELECT * FROM affiliates WHERE email = $1', [normalizedEmail]);
+    const {
+      resolveAffiliateWorkspace,
+      getTableColumns,
+      buildAffiliateDashboardPayload
+    } = require('./lib/affiliateWorkspace');
+    const { tableExists } = require('./lib/transaction-columns');
 
-    if (affiliateResult.rows.length === 0) {
-      return res.status(404).json({ error: 'Not an affiliate' });
+    const resolved = await resolveAffiliateWorkspace(pool, email, { ensure: false });
+    if (!resolved.ok) {
+      return res.status(resolved.status || 404).json({ error: resolved.error || 'Not an affiliate' });
     }
 
-    const affiliate = affiliateResult.rows[0];
-    if (affiliate.user_id && (await userBlockedFromIncomePrograms(pool, affiliate.user_id))) {
+    const { user, affiliate } = resolved;
+    if (user.id && (await userBlockedFromIncomePrograms(pool, user.id))) {
       return res.status(403).json({ error: INCOME_BLOCK_ERROR, code: 'ADMIN_INCOME_BLOCKED' });
     }
-    if (affiliate.status !== 'active') {
+    if (affiliate.status && affiliate.status !== 'active') {
       return res.status(403).json({ error: 'Affiliate account is not active' });
     }
-    if (affiliate.approved_balance_cents < PAYOUT_MINIMUM_CENTS) {
+
+    const dash = await buildAffiliateDashboardPayload(
+      pool,
+      email,
+      process.env.APP_URL || 'https://app.factsmoney.com'
+    );
+    const approvedBalanceCents = dash.ok
+      ? Number(dash.payload.affiliate.approved_balance_cents) || 0
+      : Number(affiliate.approved_balance_cents) || 0;
+
+    if (approvedBalanceCents < PAYOUT_MINIMUM_CENTS) {
       return res.status(400).json({
-        error: `Minimum payout is $50. Your approved balance: $${(affiliate.approved_balance_cents / 100).toFixed(2)}`
+        error: `Minimum payout is $50. Your approved balance: $${(approvedBalanceCents / 100).toFixed(2)}`
+      });
+    }
+
+    if (!(await tableExists(pool, 'payouts'))) {
+      return res.status(503).json({
+        error: 'Payout requests are not available yet on this environment. Contact support to process your balance.'
       });
     }
 
@@ -12321,10 +12322,30 @@ app.post('/api/affiliate/request-payout', async (req, res) => {
       await client.query('BEGIN');
       const payoutResult = await client.query(
         `INSERT INTO payouts (affiliate_id, amount_cents, status) VALUES ($1, $2, 'requested') RETURNING *`,
-        [affiliate.id, affiliate.approved_balance_cents]
+        [affiliate.id, approvedBalanceCents]
       );
-      await client.query(`UPDATE affiliates SET approved_balance_cents = 0, updated_at = NOW() WHERE id = $1`, [affiliate.id]);
-      await client.query(`UPDATE commissions SET status = 'paid', updated_at = NOW() WHERE affiliate_id = $1 AND status = 'approved'`, [affiliate.id]);
+      const cols = await getTableColumns(pool, 'affiliates');
+      if (cols.has('approved_balance_cents')) {
+        await client.query(
+          `UPDATE affiliates SET approved_balance_cents = 0${cols.has('updated_at') ? ', updated_at = NOW()' : ''} WHERE id = $1`,
+          [affiliate.id]
+        );
+      }
+      if (await tableExists(pool, 'commissions')) {
+        await client.query(
+          `UPDATE commissions SET status = 'paid', updated_at = NOW()
+            WHERE affiliate_id = $1 AND status = 'approved'`,
+          [affiliate.id]
+        );
+      } else if (await tableExists(pool, 'affiliate_commissions')) {
+        await client.query(
+          `UPDATE affiliate_commissions
+              SET payout_status = 'paid', updated_at = NOW()
+            WHERE affiliate_id = $1
+              AND LOWER(COALESCE(payout_status, '')) IN ('approved', 'payable', 'ready')`,
+          [affiliate.id]
+        );
+      }
       await client.query('COMMIT');
       res.json({ message: 'Payout requested successfully', payout: payoutResult.rows[0] });
     } catch (err) {
@@ -12345,27 +12366,51 @@ app.get('/api/affiliate/tier-tree', async (req, res) => {
     const { email } = req.query;
     if (!email) return res.status(400).json({ error: 'email required' });
 
-    const normalizedEmail = email.toLowerCase();
-    const affResult = await pool.query(
-      'SELECT a.id, a.user_id FROM affiliates a WHERE LOWER(a.email) = $1',
-      [normalizedEmail]
-    );
-    if (affResult.rows.length === 0) return res.status(404).json({ error: 'Not an affiliate' });
+    const { resolveAffiliateWorkspace, getTableColumns } = require('./lib/affiliateWorkspace');
+    const resolved = await resolveAffiliateWorkspace(pool, email, { ensure: true });
+    if (!resolved.ok) {
+      return res.status(resolved.status || 404).json({ error: resolved.error || 'Not an affiliate' });
+    }
 
-    const { user_id: rootUserId } = affResult.rows[0];
+    const rootUserId = resolved.user.id;
+    const userCols = await getTableColumns(pool, 'users');
+    const childLinkCol = userCols.has('referrer_id')
+      ? 'referrer_id'
+      : userCols.has('referred_by_user_id')
+        ? 'referred_by_user_id'
+        : null;
+
+    const affCols = await getTableColumns(pool, 'affiliates');
+    const affSelectParts = [];
+    if (affCols.has('status')) affSelectParts.push('a.status AS affiliate_status');
+    else affSelectParts.push(`'active'::text AS affiliate_status`);
+    if (affCols.has('referral_code')) affSelectParts.push('a.referral_code AS aff_referral_code');
+    else affSelectParts.push('NULL::text AS aff_referral_code');
+    if (affCols.has('pending_balance_cents')) affSelectParts.push('a.pending_balance_cents');
+    else affSelectParts.push('0::int AS pending_balance_cents');
+    if (affCols.has('approved_balance_cents')) affSelectParts.push('a.approved_balance_cents');
+    else affSelectParts.push('0::int AS approved_balance_cents');
+    if (affCols.has('affiliate_level')) affSelectParts.push('a.affiliate_level');
+    else affSelectParts.push('NULL::int AS affiliate_level');
+    if (affCols.has('placement_method')) affSelectParts.push('a.placement_method');
+    else affSelectParts.push('NULL::text AS placement_method');
+    if (affCols.has('is_ghost_slot')) affSelectParts.push('a.is_ghost_slot');
+    else affSelectParts.push('FALSE AS is_ghost_slot');
+    if (affCols.has('ghost_upgraded_at')) affSelectParts.push('a.ghost_upgraded_at');
+    else affSelectParts.push('NULL::timestamptz AS ghost_upgraded_at');
 
     // Recursive BFS — walk up to 5 levels deep
     async function getChildren(userId, depth) {
       if (depth > 5) return [];
+      if (!childLinkCol) return [];
       const kids = await pool.query(
         `SELECT u.id, u.name, u.email, u.plan, u.paid_until,
-                a.status AS affiliate_status, a.referral_code,
-                a.pending_balance_cents, a.approved_balance_cents,
-                a.affiliate_level, a.placement_method,
-                a.is_ghost_slot, a.ghost_upgraded_at
+                u.referral_code AS user_referral_code,
+                u.affiliate_code AS user_affiliate_code,
+                ${affSelectParts.join(',\n                ')}
          FROM users u
          LEFT JOIN affiliates a ON a.user_id = u.id
-         WHERE u.referred_by_user_id = $1
+         WHERE u.${childLinkCol} = $1
          ORDER BY u.created_at ASC`,
         [userId]
       );
@@ -12375,19 +12420,18 @@ app.get('/api/affiliate/tier-tree', async (req, res) => {
         const isGhost = k.is_ghost_slot === true;
         nodes.push({
           id: k.id,
-          name: k.name || k.email.split('@')[0],
+          name: k.name || (k.email ? k.email.split('@')[0] : 'Member'),
           email: k.email,
           is_pro: isPro,
           affiliate_status: k.affiliate_status || null,
-          referral_code: k.referral_code || null,
+          referral_code: k.aff_referral_code || k.user_referral_code || k.user_affiliate_code || null,
           pending_balance_cents: k.pending_balance_cents || 0,
           approved_balance_cents: k.approved_balance_cents || 0,
           affiliate_level: k.affiliate_level || depth,
           placement_method: k.placement_method || null,
-          // Ghost Slot fields
           is_ghost_slot: isGhost,
           ghost_upgraded_at: k.ghost_upgraded_at || null,
-          slot_status: isGhost ? 'ghost' : 'gold', // UI label
+          slot_status: isGhost ? 'ghost' : 'gold',
           depth,
           children: await getChildren(k.id, depth + 1)
         });
@@ -12744,11 +12788,19 @@ app.post('/api/affiliate/stripe-connect/complete', async (req, res) => {
 
 /**
  * GET /api/affiliate/heartbeat/status
- * Returns current month's heartbeat completion status for the authenticated user.
+ * Returns current month's monthly-audit completion status for the authenticated user.
+ * Schema-tolerant: live affiliates may lack heartbeat/compliance columns; affiliate_heartbeats may be absent.
  */
-app.get('/api/affiliate/heartbeat/status', requireAuth, async (req, res) => {
+app.get('/api/affiliate/heartbeat/status', optionalAuth, async (req, res) => {
   try {
+    const userId = await resolveRequestUserId(pool, req, { allowEmail: true });
+    if (!userId) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    req.userId = userId;
+
     const { getCurrentMonthYear, getMonthLabel, getDaysLeftInWindow } = require('./jobs/heartbeat-compliance');
+    const { tableExists } = require('./lib/transaction-columns');
     const monthYear = getCurrentMonthYear();
     const monthLabel = getMonthLabel(monthYear);
     const daysLeft = getDaysLeftInWindow();
@@ -12756,17 +12808,51 @@ app.get('/api/affiliate/heartbeat/status', requireAuth, async (req, res) => {
     const dayOfMonth = today.getUTCDate();
     const withinWindow = dayOfMonth >= 1 && dayOfMonth <= 7;
 
-    // Get affiliate record (v2: includes heartbeat_status, consecutive_missed, escrow)
+    const affColRes = await pool.query(
+      `SELECT column_name
+         FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'affiliates'`
+    );
+    const affCols = new Set(affColRes.rows.map((r) => r.column_name));
+
+    const selectParts = ['a.id'];
+    const optionalAffCols = [
+      'status',
+      'affiliate_monthly_status',
+      'commissions_on_compliance_hold',
+      'orphan_placement_eligible',
+      'compliance_hold_month',
+      'last_heartbeat_date',
+      'heartbeat_status',
+      'consecutive_missed_heartbeats',
+      'last_audit_status'
+    ];
+    for (const col of optionalAffCols) {
+      if (affCols.has(col)) selectParts.push(`a.${col}`);
+    }
+
+    const hasCommissionsEscrow =
+      (await tableExists(pool, 'commissions')) &&
+      (
+        await pool.query(
+          `SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'commissions'
+              AND column_name = 'escrow_amount_cents' LIMIT 1`
+        )
+      ).rows.length > 0;
+
+    if (hasCommissionsEscrow) {
+      selectParts.push(`COALESCE((
+        SELECT SUM(c.escrow_amount_cents)
+        FROM commissions c
+        WHERE c.affiliate_id = a.id AND c.escrow_amount_cents > 0 AND c.status = 'pending'
+      ), 0) AS total_escrow_cents`);
+    } else {
+      selectParts.push('0::bigint AS total_escrow_cents');
+    }
+
     const affResult = await pool.query(
-      `SELECT a.id, a.status, a.affiliate_monthly_status, a.commissions_on_compliance_hold,
-              a.orphan_placement_eligible, a.compliance_hold_month, a.last_heartbeat_date,
-              a.heartbeat_status, a.consecutive_missed_heartbeats,
-              COALESCE((
-                SELECT SUM(c.escrow_amount_cents)
-                FROM commissions c
-                WHERE c.affiliate_id = a.id AND c.escrow_amount_cents > 0 AND c.status = 'pending'
-              ), 0) AS total_escrow_cents
-       FROM affiliates a WHERE a.user_id = $1`,
+      `SELECT ${selectParts.join(', ')} FROM affiliates a WHERE a.user_id = $1`,
       [req.userId]
     );
 
@@ -12776,17 +12862,36 @@ app.get('/api/affiliate/heartbeat/status', requireAuth, async (req, res) => {
 
     const aff = affResult.rows[0];
 
-    // Check if heartbeat already completed this month
-    const heartbeatResult = await pool.query(
-      `SELECT id, completed_at, signature_name, signature_confirmed,
-              allocation_audit_reviewed, transaction_ledger_reviewed
-       FROM affiliate_heartbeats
-       WHERE user_id = $1 AND month_year = $2 AND signature_confirmed = true`,
-      [req.userId, monthYear]
-    );
+    let completed = false;
+    let heartbeat = null;
+    if (await tableExists(pool, 'affiliate_heartbeats')) {
+      const hbColRes = await pool.query(
+        `SELECT column_name
+           FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'affiliate_heartbeats'`
+      );
+      const hbCols = new Set(hbColRes.rows.map((r) => r.column_name));
+      const hbSelect = ['id', 'completed_at']
+        .concat(
+          ['signature_name', 'signature_confirmed', 'allocation_audit_reviewed', 'transaction_ledger_reviewed']
+            .filter((c) => hbCols.has(c))
+        )
+        .join(', ');
+      const confirmedClause = hbCols.has('signature_confirmed')
+        ? 'AND signature_confirmed = true'
+        : 'AND completed_at IS NOT NULL';
+      const heartbeatResult = await pool.query(
+        `SELECT ${hbSelect}
+           FROM affiliate_heartbeats
+          WHERE user_id = $1 AND month_year = $2 ${confirmedClause}`,
+        [req.userId, monthYear]
+      );
+      completed = heartbeatResult.rows.length > 0;
+      heartbeat = completed ? heartbeatResult.rows[0] : null;
+    }
 
-    const completed = heartbeatResult.rows.length > 0;
-    const heartbeat = completed ? heartbeatResult.rows[0] : null;
+    const heartbeatStatus = aff.heartbeat_status || aff.last_audit_status || 'active';
+    const commissionsOnHold = aff.commissions_on_compliance_hold === true;
 
     res.json({
       monthYear,
@@ -12796,203 +12901,201 @@ app.get('/api/affiliate/heartbeat/status', requireAuth, async (req, res) => {
       completed,
       completedAt: heartbeat?.completed_at || null,
       signerName: heartbeat?.signature_name || null,
-      // v1 backward-compat fields
-      affiliateMonthlyStatus: aff.affiliate_monthly_status,
-      commissionsOnHold: aff.commissions_on_compliance_hold,
-      orphanEligible: aff.orphan_placement_eligible,
-      complianceHoldMonth: aff.compliance_hold_month,
-      lastHeartbeatDate: aff.last_heartbeat_date,
-      // v2 heartbeat fields
-      heartbeatStatus: aff.heartbeat_status || 'active',
-      consecutiveMissedHeartbeats: parseInt(aff.consecutive_missed_heartbeats) || 0,
-      escrowCents: parseInt(aff.total_escrow_cents) || 0,
-      escrowDollars: ((parseInt(aff.total_escrow_cents) || 0) / 100).toFixed(2),
-      canReleaseLate: (aff.heartbeat_status === 'pending') && !completed
+      affiliateMonthlyStatus: aff.affiliate_monthly_status || null,
+      commissionsOnHold,
+      orphanEligible: aff.orphan_placement_eligible !== false,
+      complianceHoldMonth: aff.compliance_hold_month || null,
+      lastHeartbeatDate: aff.last_heartbeat_date || null,
+      heartbeatStatus,
+      consecutiveMissedHeartbeats: parseInt(aff.consecutive_missed_heartbeats, 10) || 0,
+      escrowCents: parseInt(aff.total_escrow_cents, 10) || 0,
+      escrowDollars: ((parseInt(aff.total_escrow_cents, 10) || 0) / 100).toFixed(2),
+      canReleaseLate: (heartbeatStatus === 'pending' || commissionsOnHold) && !completed
     });
   } catch (err) {
     console.error('GET /api/affiliate/heartbeat/status error:', err.message);
-    res.status(500).json({ error: 'Failed to get heartbeat status' });
+    res.status(500).json({ error: 'Failed to get monthly audit status' });
   }
 });
 
 /**
  * POST /api/affiliate/heartbeat/complete
- * Submit the monthly Declaration of Accuracy.
- * Body: { signatureName, allocationAuditReviewed, transactionLedgerReviewed }
+ * Delegates to mod_affiliate monthly-audit handler (schema-aware uncategorized gate).
+ * Body: {
+ *   auditMonth?: 'YYYY-MM',
+ *   incomeConfirmed / incomeAccurate: true,
+ *   allocationVarianceRecognized / allocationAlignmentAcknowledged?: true,
+ *   forfeitWarningAcknowledged: true
+ * }
  */
-app.post('/api/affiliate/heartbeat/complete', requireAuth, async (req, res) => {
-  try {
-    const { getCurrentMonthYear, getMonthLabel } = require('./jobs/heartbeat-compliance');
-    const { signatureName, allocationAuditReviewed, transactionLedgerReviewed } = req.body;
-
-    if (!signatureName || typeof signatureName !== 'string' || signatureName.trim().length < 2) {
-      return res.status(400).json({ error: 'Full legal name signature is required' });
-    }
-    if (!allocationAuditReviewed) {
-      return res.status(400).json({ error: 'You must confirm review of your Allocation Audit' });
-    }
-    if (!transactionLedgerReviewed) {
-      return res.status(400).json({ error: 'You must confirm review of your Transaction Ledger' });
-    }
-
-    // Check they are an affiliate
-    const affResult = await pool.query(
-      `SELECT id, status, heartbeat_status FROM affiliates WHERE user_id = $1`,
-      [req.userId]
-    );
-    if (!affResult.rows.length) {
-      return res.status(403).json({ error: 'You must be an active affiliate to complete a Heartbeat' });
-    }
-    const aff = affResult.rows[0];
-    if (!['active', 'at_risk'].includes(aff.status)) {
-      return res.status(403).json({ error: 'Affiliate account is not eligible for Heartbeat submission' });
-    }
-    // v2: forfeited affiliates cannot submit heartbeats
-    if (aff.heartbeat_status === 'forfeited') {
-      return res.status(403).json({
-        error: 'Your affiliate account has been permanently forfeited due to 3 consecutive missed Heartbeats. Contact support to discuss re-enrollment.'
-      });
-    }
-
-    const monthYear = getCurrentMonthYear();
-    const monthLabel = getMonthLabel(monthYear);
-    const today = new Date();
-    const dayOfMonth = today.getUTCDate();
-
-    // Allow submission during window (1st–7th) but also accept late submissions
-    // Late submissions restore hold but are flagged in notes
-    const lateSubmission = dayOfMonth > 7;
-
-    const ipAddress = req.headers['x-forwarded-for']?.split(',')[0] || req.ip || null;
-    const userAgent = req.headers['user-agent'] || null;
-
-    // Upsert heartbeat record
-    await pool.query(`
-      INSERT INTO affiliate_heartbeats
-        (user_id, month_year, completed_at, notes, signature_name, signature_confirmed,
-         allocation_audit_reviewed, transaction_ledger_reviewed, ip_address, user_agent)
-      VALUES ($1, $2, NOW(), $3, $4, true, $5, $6, $7, $8)
-      ON CONFLICT (user_id, month_year) DO UPDATE SET
-        completed_at = NOW(),
-        signature_name = EXCLUDED.signature_name,
-        signature_confirmed = true,
-        allocation_audit_reviewed = EXCLUDED.allocation_audit_reviewed,
-        transaction_ledger_reviewed = EXCLUDED.transaction_ledger_reviewed,
-        ip_address = EXCLUDED.ip_address,
-        user_agent = EXCLUDED.user_agent,
-        notes = EXCLUDED.notes
-    `, [
-      req.userId,
-      monthYear,
-      lateSubmission ? `Submitted late (Day ${dayOfMonth})` : null,
-      signatureName.trim(),
-      allocationAuditReviewed ? true : false,
-      transactionLedgerReviewed ? true : false,
-      ipAddress,
-      userAgent
-    ]);
-
-    // Update affiliate: last_heartbeat_date + restore status
-    await pool.query(`
-      UPDATE affiliates
-      SET
-        last_heartbeat_date = CURRENT_DATE,
-        affiliate_monthly_status = CASE
-          WHEN compliance_hold_month = $1 THEN 'active'
-          ELSE affiliate_monthly_status
-        END,
-        commissions_on_compliance_hold = CASE
-          WHEN compliance_hold_month = $1 THEN false
-          ELSE commissions_on_compliance_hold
-        END,
-        orphan_placement_eligible = CASE
-          WHEN compliance_hold_month = $1 THEN true
-          ELSE orphan_placement_eligible
-        END,
-        updated_at = NOW()
-      WHERE id = $2
-    `, [monthYear, aff.id]);
-
-    // Heartbeat v2: if this is a late submission and the affiliate is in 'pending' status,
-    // release their escrowed commissions and restore active status
-    let escrowReleased = 0;
-    if (lateSubmission) {
-      try {
-        const { releaseEscrow: releaseHeartbeatEscrowFn } = require('./jobs/heartbeat-compliance');
-        const releaseResult = await releaseHeartbeatEscrowFn(aff.id, monthYear, pool);
-        escrowReleased = releaseResult.releasedCents || 0;
-        if (escrowReleased > 0) {
-          console.log(`[HeartbeatV2] Late submission for user ${req.userId}: released $${(escrowReleased/100).toFixed(2)} from escrow`);
-        }
-      } catch (escrowErr) {
-        console.error(`[HeartbeatV2] Escrow release error for user ${req.userId}:`, escrowErr.message);
-        // Non-fatal: heartbeat is recorded, escrow release failed — log and continue
-      }
-    }
-
-    console.log(`[Heartbeat] User ${req.userId} completed ${monthYear} heartbeat. Late=${lateSubmission}`);
-
-    res.json({
-      success: true,
-      message: lateSubmission
-        ? `Heartbeat recorded late for ${monthLabel}. ${escrowReleased > 0 ? `$${(escrowReleased/100).toFixed(2)} released from escrow.` : 'Compliance hold lifted.'}`
-        : `Heartbeat confirmed for ${monthLabel}. Your account remains in good standing.`,
-      monthYear,
-      monthLabel,
-      completedAt: new Date().toISOString(),
-      lateSubmission,
-      escrowReleasedCents: escrowReleased
-    });
-  } catch (err) {
-    console.error('POST /api/affiliate/heartbeat/complete error:', err.message);
-    res.status(500).json({ error: 'Failed to record heartbeat' });
-  }
-});
+{
+  const { createCompleteMonthlyAuditHandler } = require('./lib/completeMonthlyAudit');
+  const { persistAffiliateHeartbeatAfterAudit } = require('./modules/mod_affiliate/monthly-audit');
+  app.post(
+    '/api/affiliate/heartbeat/complete',
+    requireAuth,
+    createCompleteMonthlyAuditHandler(pool, () => new Date(), {
+      afterComplete: (ctx) => persistAffiliateHeartbeatAfterAudit(pool, ctx)
+    })
+  );
+}
 
 /**
  * GET /api/affiliate/heartbeat/previous-month-data
- * Returns allocation + transaction summary data for the heartbeat review screen.
+ * Monthly allocation-audit payload:
+ * income totals, bucket alignment, uncategorized expenses, completion gates.
  */
-app.get('/api/affiliate/heartbeat/previous-month-data', requireAuth, async (req, res) => {
+app.get('/api/affiliate/heartbeat/previous-month-data', optionalAuth, async (req, res) => {
   try {
+    const userId = await resolveRequestUserId(pool, req, { allowEmail: true });
+    if (!userId) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    req.userId = userId;
     const now = new Date();
-    // Previous month range
+    // Previous calendar month (collection_month = YYYY-MM)
     const firstOfLastMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
     const lastOfLastMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0, 23, 59, 59));
+    const collectionMonth = `${firstOfLastMonth.getUTCFullYear()}-${String(firstOfLastMonth.getUTCMonth() + 1).padStart(2, '0')}`;
 
-    const monthLabel = firstOfLastMonth.toLocaleString('en-US', { month: 'long', year: 'numeric' });
+    const monthLabel = firstOfLastMonth.toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    const periodStart = firstOfLastMonth.toISOString().split('T')[0];
+    const periodEnd = lastOfLastMonth.toISOString().split('T')[0];
 
-    // Fetch allocation summary
+    const {
+      loadTransactionColumns,
+      moneyExpression,
+      sanitizeNumber
+    } = require('./lib/transaction-columns');
+    const txnCols = await loadTransactionColumns(pool);
+    const moneyT = moneyExpression(txnCols, 't');
+    const collectionMonthExpr = `TO_CHAR(COALESCE(t.transaction_date, (t.occurred_at AT TIME ZONE 'UTC')::date), 'YYYY-MM')`;
+    const txnDateExpr = `COALESCE(t.transaction_date, (t.occurred_at AT TIME ZONE 'UTC')::date)`;
+
+    // Fetch allocation summary (legacy shape)
     const allocResult = await pool.query(`
       SELECT
-        type,
-        SUM(amount) AS total_amount,
+        t.type,
+        SUM(${moneyT}) AS total_amount,
         COUNT(*) AS count
-      FROM transactions
-      WHERE user_id = $1
-        AND date >= $2
-        AND date <= $3
-      GROUP BY type
-      ORDER BY type
-    `, [req.userId, firstOfLastMonth, lastOfLastMonth]).catch(() => ({ rows: [] }));
+      FROM transactions t
+      WHERE t.user_id = $1::int
+        AND ${collectionMonthExpr} = $2::text
+      GROUP BY t.type
+      ORDER BY t.type
+    `, [req.userId, collectionMonth]);
+
+    const totalsResult = await pool.query(
+      `
+      SELECT
+        COALESCE(SUM(CASE WHEN COALESCE(LOWER(TRIM(t.type)), '') = 'income' THEN ${moneyT} ELSE 0 END), 0)::float AS income_total,
+        COALESCE(SUM(CASE WHEN COALESCE(LOWER(TRIM(t.type)), 'expense') = 'expense' THEN ${moneyT} ELSE 0 END), 0)::float AS expense_total,
+        COUNT(*) FILTER (WHERE COALESCE(LOWER(TRIM(t.type)), '') = 'income')::int AS income_count,
+        COUNT(*) FILTER (WHERE COALESCE(LOWER(TRIM(t.type)), 'expense') = 'expense')::int AS expense_count
+      FROM transactions t
+      WHERE t.user_id = $1::int
+        AND ${collectionMonthExpr} = $2::text
+      `,
+      [req.userId, collectionMonth]
+    );
+
+    const incomeTotal = sanitizeNumber(totalsResult.rows[0]?.income_total);
+    const expenseTotal = sanitizeNumber(totalsResult.rows[0]?.expense_total);
+
+    // Uncategorized expenses — shared schema-aware query (mod_affiliate/monthly-audit)
+    const { listUncategorizedExpenses } = require('./modules/mod_affiliate/monthly-audit');
+    const uncategorizedMapped = await listUncategorizedExpenses(pool, req.userId, collectionMonth);
+
+    // Bucket alignment vs default/user matrix (prompt 90-point review when out of tolerance)
+    const {
+      queryBucketAllocationAlignment
+    } = require('./lib/bucketAllocationAlignment');
+    const alignment = await queryBucketAllocationAlignment(pool, {
+      userId: req.userId,
+      collectionMonth,
+      tolerancePct: 2.0
+    });
+    const bucketAlignment = (alignment.bucketsLegacy || []).map((b) => ({
+      id: b.slug,
+      name: b.name,
+      slug: b.slug,
+      bucketCode: b.bucketCode,
+      targetPercentage: b.targetPercentage,
+      actualSpendPercentage: b.actualSpendPercentage,
+      spent: b.spent,
+      spentCents: b.spentCents,
+      variancePoints: b.variancePoints,
+      misaligned: b.misaligned,
+      isCustomTarget: b.isCustomTarget
+    }));
+    const misalignedBuckets = bucketAlignment.filter((b) => b.misaligned);
+    const prompt90PointAdjustmentReview = alignment.prompt90PointAdjustmentReview === true;
 
     // Fetch transaction ledger (last 50 for display)
     const txnResult = await pool.query(`
-      SELECT id, date, description, amount, type, category
-      FROM transactions
-      WHERE user_id = $1
-        AND date >= $2
-        AND date <= $3
-      ORDER BY date DESC
+      SELECT
+        t.id,
+        ${txnDateExpr} AS date,
+        t.description,
+        ${moneyT} AS amount,
+        t.amount_cents,
+        t.type,
+        t.category_id
+      FROM transactions t
+      WHERE t.user_id = $1::int
+        AND ${collectionMonthExpr} = $2::text
+      ORDER BY ${txnDateExpr} DESC, t.id DESC
       LIMIT 50
-    `, [req.userId, firstOfLastMonth, lastOfLastMonth]).catch(() => ({ rows: [] }));
+    `, [req.userId, collectionMonth]);
+
+    const uncategorizedExpenses = uncategorizedMapped.map((row) => ({
+      id: row.id,
+      occurred_at_utc: row.occurredAtUtc,
+      date: row.date,
+      merchant_name: row.merchantName || row.description,
+      description: row.description,
+      amount_cents: row.amountCents,
+      amount: sanitizeNumber(row.amount),
+      collection_month: row.collectionMonth,
+      category_id: row.categoryId,
+      is_split: row.isSplit,
+      type: row.type
+    }));
+    const allExpensesBucketed = uncategorizedExpenses.length === 0;
 
     res.json({
       monthLabel,
-      periodStart: firstOfLastMonth.toISOString().split('T')[0],
-      periodEnd: lastOfLastMonth.toISOString().split('T')[0],
+      collectionMonth,
+      periodStart,
+      periodEnd,
       allocationSummary: allocResult.rows,
-      transactions: txnResult.rows
+      transactions: txnResult.rows,
+      incomeTotal,
+      expenseTotal,
+      incomeCount: Number(totalsResult.rows[0]?.income_count || 0),
+      expenseCount: Number(totalsResult.rows[0]?.expense_count || 0),
+      uncategorizedExpenses,
+      uncategorizedCount: uncategorizedExpenses.length,
+      allExpensesBucketed,
+      bucketAlignment,
+      misalignedBuckets,
+      allocationsAligned: alignment.hasAllocationVariance !== true,
+      requiresAlignmentAcknowledgement: prompt90PointAdjustmentReview,
+      prompt90PointAdjustmentReview,
+      has90DaysConsistentData: alignment.has90DaysConsistentData === true,
+      hasAllocationVariance: alignment.hasAllocationVariance === true,
+      completedConsistentMonths: alignment.completedConsistentMonths || 0,
+      daysConsistentOnTargets: alignment.daysConsistentOnTargets || 0,
+      outOfAlignmentBuckets: alignment.outOfAlignmentBuckets || [],
+      tolerancePct: alignment.tolerancePct,
+      varianceTolerance: alignment.tolerancePct,
+      assignBucketsUrl: `/app?tab=transactions&filter=uncategorized&from=${periodStart}&to=${periodEnd}`,
+      completionGates: {
+        incomeAccurate: false,
+        allExpensesBucketed,
+        allocationAlignmentAcknowledgedOrAligned: !prompt90PointAdjustmentReview, // 90-day + variance
+        forfeitWarningAcknowledged: false
+      }
     });
   } catch (err) {
     console.error('GET /api/affiliate/heartbeat/previous-month-data error:', err.message);
@@ -13302,57 +13405,282 @@ async function processLegacyStartupCommission(client, recruitAffiliate, subscrip
   }
 }
 
-// ─── Legacy Renewal Commission (Month 2+) ───────────────────────────────────
-// Uses TREE POSITION (parent_affiliate_id chain) with standard 16-8-4-2-1 rates.
-// Ghost slot compression still applies.
-async function processLegacyRenewalCommission(client, recruitAffiliate, subscriptionId, referralId, sourceUser, subscription) {
-  const commissionType = 'renewal';
-  const rates = FG_RECURRING_RATES; // [16, 8, 4, 2, 1]
+// ─── Company Master Node helpers (31% waterfall backstop) ───────────────────
+async function resolveCompanyRoot(client) {
+  const envId = parseInt(process.env.COMPANY_ROOT_ID, 10);
+  if (Number.isInteger(envId) && envId > 0) {
+    const byEnv = await client.query(
+      `SELECT id, user_id, is_master_node FROM affiliates WHERE id = $1 LIMIT 1`,
+      [envId]
+    );
+    if (byEnv.rows[0]) {
+      return {
+        affiliateId: byEnv.rows[0].id,
+        userId: byEnv.rows[0].user_id || null
+      };
+    }
+  }
 
-  // Walk up the placement tree (parent_affiliate_id chain)
-  let currentAffiliateId = recruitAffiliate.parent_affiliate_id;
-  let level = 1;
+  const master = await client.query(
+    `SELECT id, user_id FROM affiliates WHERE is_master_node = true ORDER BY id ASC LIMIT 1`
+  );
+  if (master.rows[0]) {
+    return {
+      affiliateId: master.rows[0].id,
+      userId: master.rows[0].user_id || null
+    };
+  }
+
+  return { affiliateId: null, userId: null };
+}
+
+function isAffiliateQualifiedForPayout(userRow, affiliateRow) {
+  if (!affiliateRow) return false;
+  if (affiliateRow.is_ghost_slot) return false;
+  if (affiliateRow.status !== 'active') return false;
+  if (affiliateRow.is_master_node) return false; // company handled as backstop, not as a user tier
+  if (affiliateRow.heartbeat_status === 'forfeited') return false;
+  if (userRow && isAdminIncomeBlockedUser(userRow)) return false;
+  return true;
+}
+
+function companyRootNode(company) {
+  const id = company.affiliateId != null
+    ? String(company.affiliateId)
+    : (company.userId != null ? String(company.userId) : 'company');
+  return {
+    userId: id,
+    isCompany: true,
+    isActiveAndQualified: true,
+    affiliateId: company.affiliateId
+  };
+}
+
+/** Build [directReferrer … companyRoot] from referred_by_user_id chain. */
+async function buildReferralUplineChain(client, startUserId, company) {
+  const chain = [];
+  const seenUsers = new Set();
+  const affiliateByUserId = new Map();
+  let currentUserId = startUserId;
   let hops = 0;
 
-  while (level <= 5 && currentAffiliateId && hops < 20) {
+  while (currentUserId && hops < 30) {
     hops++;
+    if (seenUsers.has(currentUserId)) break;
+    seenUsers.add(currentUserId);
+
+    if (company.userId != null && currentUserId === company.userId) {
+      chain.push(companyRootNode(company));
+      return { chain, affiliateByUserId };
+    }
+
+    const ancestorResult = await client.query(
+      `SELECT id, email, is_admin, is_creator, income_programs_blocked, referred_by_user_id
+       FROM users WHERE id = $1`,
+      [currentUserId]
+    );
+    if (ancestorResult.rows.length === 0) break;
+    const ancestor = ancestorResult.rows[0];
+
+    const affiliateResult = await client.query(
+      `SELECT id, is_ghost_slot, status, heartbeat_status, is_master_node
+       FROM affiliates WHERE user_id = $1
+       ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, id ASC
+       LIMIT 1`,
+      [ancestor.id]
+    );
+    const affiliateRecord = affiliateResult.rows[0] || null;
+    if (affiliateRecord) affiliateByUserId.set(String(ancestor.id), affiliateRecord.id);
+
+    chain.push({
+      userId: String(ancestor.id),
+      isCompany: false,
+      isActiveAndQualified: isAffiliateQualifiedForPayout(ancestor, affiliateRecord),
+      affiliateId: affiliateRecord ? affiliateRecord.id : null
+    });
+
+    currentUserId = ancestor.referred_by_user_id;
+  }
+
+  if (!chain.some((n) => n.isCompany)) {
+    chain.push(companyRootNode(company));
+  }
+  return { chain, affiliateByUserId };
+}
+
+/** Build upline from legacy placement parent_affiliate_id chain. */
+async function buildPlacementUplineChain(client, startAffiliateId, company) {
+  const chain = [];
+  const affiliateByUserId = new Map();
+  const seen = new Set();
+  let currentAffiliateId = startAffiliateId;
+  let hops = 0;
+
+  while (currentAffiliateId && hops < 30) {
+    hops++;
+    if (seen.has(currentAffiliateId)) break;
+    seen.add(currentAffiliateId);
+
+    if (company.affiliateId != null && currentAffiliateId === company.affiliateId) {
+      chain.push(companyRootNode(company));
+      return { chain, affiliateByUserId };
+    }
+
     const nodeResult = await client.query(
-      `SELECT id, parent_affiliate_id, is_ghost_slot, status FROM affiliates WHERE id = $1`,
+      `SELECT a.id, a.user_id, a.parent_affiliate_id, a.is_ghost_slot, a.status,
+              a.heartbeat_status, a.is_master_node,
+              u.email, u.is_admin, u.is_creator, u.income_programs_blocked
+       FROM affiliates a
+       LEFT JOIN users u ON u.id = a.user_id
+       WHERE a.id = $1`,
       [currentAffiliateId]
     );
     if (nodeResult.rows.length === 0) break;
     const node = nodeResult.rows[0];
 
-    if (node.is_ghost_slot) {
-      // Ghost Slot: compress past — don't consume a level
-      console.log(`[LegacyRenewal] Compressing past ghost slot affiliate ${node.id}`);
-      currentAffiliateId = node.parent_affiliate_id;
-      continue; // Don't increment level
+    const userRow = node.user_id
+      ? {
+          id: node.user_id,
+          email: node.email,
+          is_admin: node.is_admin,
+          is_creator: node.is_creator,
+          income_programs_blocked: node.income_programs_blocked
+        }
+      : null;
+
+    const userKey = node.user_id != null ? String(node.user_id) : `aff:${node.id}`;
+    affiliateByUserId.set(userKey, node.id);
+
+    chain.push({
+      userId: userKey,
+      isCompany: !!node.is_master_node,
+      isActiveAndQualified: isAffiliateQualifiedForPayout(userRow, node),
+      affiliateId: node.id
+    });
+
+    if (node.is_master_node) {
+      return { chain, affiliateByUserId };
     }
 
-    if (node.status === 'active') {
-      const rate = rates[level - 1];
-      const amount = Math.floor((subscription.amount_cents * rate) / 100);
-      await insertCommissionRecord(client, {
-        affiliateId: node.id,
-        referralId,
-        subscriptionId,
-        commissionType,
-        amountCents: amount,
-        percentage: rate,
-        level,
-        sourceUserId: sourceUser.id
-      });
-    }
-
-    level++;
     currentAffiliateId = node.parent_affiliate_id;
   }
+
+  if (!chain.some((n) => n.isCompany)) {
+    chain.push(companyRootNode(company));
+  }
+  return { chain, affiliateByUserId };
+}
+
+/**
+ * Persist pure-waterfall allocations to commissions ledger.
+ * Company roll-up uses level=0 (tierIndex null). User tiers use 1..5.
+ */
+async function applyCommissionAllocations(
+  client,
+  {
+    allocations,
+    company,
+    affiliateByUserId,
+    subscriptionId,
+    referralId,
+    commissionType,
+    sourceUserId
+  }
+) {
+  let fieldTierCount = 0;
+  let allocatedPct = 0;
+
+  for (const alloc of allocations) {
+    if (alloc.amount <= 0 && !(alloc.isCompany && alloc.rate > 0)) continue;
+
+    const amountCents = Math.round(alloc.amount * 100);
+    if (amountCents <= 0) continue;
+
+    const percentage = Number((alloc.rate * 100).toFixed(4)); // 0.16 → 16
+    let affiliateId = null;
+    let level = alloc.tierIndex;
+
+    if (alloc.isCompany) {
+      affiliateId = company.affiliateId;
+      level = 0; // company roll-up sentinel
+      if (!affiliateId) {
+        console.warn(
+          `[Commission] Company root unresolved — ${percentage}% ($${alloc.amount.toFixed(2)}) retained off-ledger`
+        );
+        continue;
+      }
+    } else {
+      affiliateId = affiliateByUserId.get(String(alloc.recipientId)) || null;
+      if (!affiliateId) {
+        // Fallback: resolve by user id
+        const affRes = await client.query(
+          `SELECT id FROM affiliates WHERE user_id = $1
+           ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, id ASC LIMIT 1`,
+          [alloc.recipientId]
+        );
+        affiliateId = affRes.rows[0]?.id || null;
+      }
+      if (!affiliateId) {
+        console.warn(`[Commission] No affiliate for user ${alloc.recipientId} — skipping tier ${level}`);
+        continue;
+      }
+      fieldTierCount++;
+    }
+
+    await insertCommissionRecord(client, {
+      affiliateId,
+      referralId,
+      subscriptionId,
+      commissionType,
+      amountCents,
+      percentage,
+      level,
+      sourceUserId
+    });
+
+    allocatedPct = Number((allocatedPct + percentage).toFixed(4));
+
+    if (alloc.isCompany) {
+      console.log(
+        `[Commission] Company Master Node (aff ${affiliateId}) roll-up ` +
+        `${percentage}% = $${alloc.amount.toFixed(2)}`
+      );
+    }
+  }
+
+  return { fieldTierCount, allocatedPct };
+}
+
+// ─── Legacy Renewal Commission (Month 2+) ───────────────────────────────────
+// Placement-tree walk → same pure 31% waterfall as standard referrals.
+async function processLegacyRenewalCommission(client, recruitAffiliate, subscriptionId, referralId, sourceUser, subscription) {
+  const commissionType = 'renewal';
+  const company = await resolveCompanyRoot(client);
+  const companyId = company.affiliateId != null
+    ? String(company.affiliateId)
+    : 'company';
+
+  const { chain, affiliateByUserId } = await buildPlacementUplineChain(
+    client,
+    recruitAffiliate.parent_affiliate_id,
+    company
+  );
+
+  const dollars = Number((subscription.amount_cents / 100).toFixed(2));
+  const allocations = calculateCommissionWaterfall(dollars, chain, companyId);
+
+  return applyCommissionAllocations(client, {
+    allocations,
+    company,
+    affiliateByUserId,
+    subscriptionId,
+    referralId,
+    commissionType,
+    sourceUserId: sourceUser.id
+  });
 }
 
 async function processCommission(subscriptionId, isRenewal = false) {
-  const WATERFALL_RATES = [16, 8, 4, 2, 1]; // Level 1-5 percentages (total = 31%)
-
   try {
     const client = await pool.connect();
     try {
@@ -13367,7 +13695,8 @@ async function processCommission(subscriptionId, isRenewal = false) {
 
       // ── Find the payer user ───────────────────────────────────────────────
       const userResult = await client.query(
-        'SELECT id, referred_by_user_id FROM users WHERE LOWER(email) = LOWER($1)',
+        `SELECT id, referred_by_user_id, referred_by_affiliate_id
+         FROM users WHERE LOWER(email) = LOWER($1)`,
         [subscription.email]
       );
       if (userResult.rows.length === 0) { await client.query('ROLLBACK'); return; }
@@ -13389,99 +13718,79 @@ async function processCommission(subscriptionId, isRenewal = false) {
       const recruitAffiliate = recruitAffResult.rows.length > 0 ? recruitAffResult.rows[0] : null;
 
       const isLegacy = recruitAffiliate && recruitAffiliate.enrollment_type === 'legacy';
+      const commissionType = isRenewal ? 'renewal' : 'initial';
+      let allocatedPct = 0;
+      let paidTierCount = 0;
 
       if (isLegacy && !isRenewal) {
         // ── Legacy Month 1: 20-5-3-2-1 startup bonus ─────────────────────────
         console.log(`[Commission] Legacy startup commission for user ${sourceUser.id} (sub ${subscriptionId})`);
         await processLegacyStartupCommission(client, recruitAffiliate, subscriptionId, referralId, sourceUser, subscription);
+        // Legacy startup retains unclaimed slots as company by not paying them (no Full Capture).
       } else if (isLegacy && isRenewal) {
-        // ── Legacy Month 2+: standard rates via placement tree ────────────────
         console.log(`[Commission] Legacy renewal commission for user ${sourceUser.id} (sub ${subscriptionId})`);
-        await processLegacyRenewalCommission(client, recruitAffiliate, subscriptionId, referralId, sourceUser, subscription);
+        const legacyApplied = await processLegacyRenewalCommission(
+          client, recruitAffiliate, subscriptionId, referralId, sourceUser, subscription
+        );
+        allocatedPct = legacyApplied.allocatedPct;
+        paidTierCount = legacyApplied.fieldTierCount;
       } else {
-        // ── Standard commission: walk up referred_by_user_id chain ────────────
-        const rates = isRenewal ? FG_RECURRING_RATES : FG_INITIAL_RATES;
-        const commissionType = isRenewal ? 'renewal' : 'initial';
+        // ── Standard path: build upline → pure waterfall → ledger ────────────
+        const company = await resolveCompanyRoot(client);
+        const companyId = company.affiliateId != null
+          ? String(company.affiliateId)
+          : 'company';
 
-        // Walk up the referral tree, up to 5 levels.
-        // Ghost Slot Compression: if an ancestor is a ghost slot (free user who hasn't
-        // upgraded to Pro yet), we skip them WITHOUT consuming a commission level.
-        // The commission compresses past the ghost to the next active paid upline.
-        let currentUserId = sourceUser.referred_by_user_id;
-        let level = 1;
-        let hops = 0; // safety cap to prevent infinite loops
+        const referredByUserId = sourceUser.referred_by_user_id || null;
+        const referredByAffiliateId = sourceUser.referred_by_affiliate_id || null;
 
-        while (level <= 5 && currentUserId && hops < 20) {
-          hops++;
-          // Find the ancestor user
-          const ancestorResult = await client.query(
-            'SELECT id, email, is_admin, is_creator, income_programs_blocked, referred_by_user_id FROM users WHERE id = $1',
-            [currentUserId]
+        let startUserId = referredByUserId;
+        if (!startUserId && referredByAffiliateId && company.affiliateId !== referredByAffiliateId) {
+          const startAff = await client.query(
+            `SELECT user_id FROM affiliates WHERE id = $1 LIMIT 1`,
+            [referredByAffiliateId]
           );
-          if (ancestorResult.rows.length === 0) break;
-          const ancestor = ancestorResult.rows[0];
-
-          // Block admin (CREATOR_EMAIL) and Future Generations accounts from receiving commissions.
-          // Future Generations get free sovereign access but are not eligible for affiliate payouts.
-          if (isAdminIncomeBlockedUser(ancestor)) {
-            console.log(`[Commission] Skipping ineligible email — blocked from payout (user ${ancestor.id})`);
-            level++;
-            currentUserId = ancestor.referred_by_user_id;
-            continue;
-          }
-
-          // Check if ancestor has an active affiliate account (also fetch is_ghost_slot)
-          const affiliateResult = await client.query(
-            'SELECT id, is_ghost_slot FROM affiliates WHERE user_id = $1 AND status = $2',
-            [ancestor.id, 'active']
-          );
-
-          const affiliateRecord = affiliateResult.rows.length > 0 ? affiliateResult.rows[0] : null;
-          const isGhostSlot = affiliateRecord && affiliateRecord.is_ghost_slot;
-
-          if (isGhostSlot) {
-            // Ghost Slot: compress past — don't award commission, don't consume a level
-            console.log(`[Commission] Compressing past ghost slot user ${ancestor.id} at depth ${hops}`);
-            currentUserId = ancestor.referred_by_user_id;
-            continue; // Skip level++ — ghost doesn't consume a level
-          }
-
-          if (affiliateRecord && referralId) {
-            const rate = rates[level - 1];
-            await insertCommissionRecord(client, {
-              affiliateId: affiliateRecord.id,
-              referralId,
-              subscriptionId,
-              commissionType,
-              amountCents: Math.floor((subscription.amount_cents * rate) / 100),
-              percentage: rate,
-              level,
-              sourceUserId: sourceUser.id
-            });
-          }
-
-          // Move up the tree — consume one commission level
-          level++;
-          currentUserId = ancestor.referred_by_user_id;
+          startUserId = startAff.rows[0]?.user_id || null;
         }
-      }
 
-      // Levels beyond the chain length (missing uplines) also feed the accumulator
-      for (let i = uplineChain.length; i < WATERFALL_RATES.length; i++) {
-        accumulatedPct += WATERFALL_RATES[i];
-      }
+        const isCompanyOrigin =
+          (!referredByUserId && !referredByAffiliateId) ||
+          (company.userId != null && referredByUserId === company.userId) ||
+          (company.affiliateId != null && referredByAffiliateId === company.affiliateId) ||
+          !startUserId;
 
-      // ── Step 3: Deposit vacuum remainder to Master Node ───────────────────
-      if (accumulatedPct > 0) {
-        const masterCents = Math.floor((subscription.amount_cents * accumulatedPct) / 100);
-        if (masterCents > 0) {
-          await depositVacuumToMasterNode(
-            client, masterCents, accumulatedPct, subscriptionId, commissionType, sourceUser.id
+        let chain;
+        let affiliateByUserId;
+
+        if (isCompanyOrigin) {
+          console.log(
+            `[Commission] Company-origin subscription #${subscriptionId} — Company receives full ${FG_POOL_PCT}%`
           );
+          chain = [companyRootNode(company)];
+          affiliateByUserId = new Map();
+        } else {
+          ({ chain, affiliateByUserId } = await buildReferralUplineChain(
+            client, startUserId, company
+          ));
         }
+
+        const dollars = Number((subscription.amount_cents / 100).toFixed(2));
+        const allocations = calculateCommissionWaterfall(dollars, chain, companyId);
+
+        const applied = await applyCommissionAllocations(client, {
+          allocations,
+          company,
+          affiliateByUserId,
+          subscriptionId,
+          referralId,
+          commissionType,
+          sourceUserId: sourceUser.id
+        });
+        allocatedPct = applied.allocatedPct;
+        paidTierCount = applied.fieldTierCount;
       }
 
-      // ── Step 4: Mark referral as converted (initial subscriptions only) ───
+      // ── Mark referral as converted (initial subscriptions only) ───────────
       if (!isRenewal && referralId) {
         await client.query(
           `UPDATE referrals
@@ -13493,10 +13802,10 @@ async function processCommission(subscriptionId, isRenewal = false) {
 
       await client.query('COMMIT');
 
-      const totalPct = WATERFALL_RATES.reduce((a, b) => a + b, 0); // = 31
       console.log(
         `[Commission] Subscription #${subscriptionId} (${commissionType}) processed — ` +
-        `${totalPct}% pool fully distributed across ${uplineChain.length} level(s) + Master Node`
+        `field tiers paid=${paidTierCount}, allocated≈${allocatedPct}% of ${FG_POOL_PCT}% pool ` +
+        `(unassigned → Company Master Node)`
       );
 
     } catch (err) {
@@ -13510,11 +13819,12 @@ async function processCommission(subscriptionId, isRenewal = false) {
   }
 }
 
+
 // ═══════════════════════════════════════════════════════════
 // ─── FUTURE GENERATIONS ─────────────────────────────────
 // ═══════════════════════════════════════════════════════════
 
-// Join Future Generations — any authenticated user can join
+// Join The Freedom Engine — any authenticated user can join
 app.post('/api/future-generations/join', requireAuth, async (req, res) => {
   try {
     const userId = req.userId;
@@ -13523,7 +13833,7 @@ app.post('/api/future-generations/join', requireAuth, async (req, res) => {
     const existing = await pool.query('SELECT * FROM affiliates WHERE user_id = $1', [userId]);
     if (existing.rows.length > 0) {
       return res.json({
-        message: 'Already a member of Future Generations',
+        message: 'Already a member of The Freedom Engine',
         affiliate: existing.rows[0]
       });
     }
@@ -13569,7 +13879,7 @@ app.post('/api/future-generations/join', requireAuth, async (req, res) => {
     }
 
     res.json({
-      message: 'Welcome to Future Generations!',
+      message: 'Welcome to The Freedom Engine!',
       affiliate: result.rows[0]
     });
   } catch (err) {
@@ -13581,11 +13891,11 @@ app.post('/api/future-generations/join', requireAuth, async (req, res) => {
         return res.json({ message: 'Already a member', affiliate: existing.rows[0] });
       }
     }
-    res.status(500).json({ error: 'Failed to join Future Generations' });
+    res.status(500).json({ error: 'Failed to join The Freedom Engine' });
   }
 });
 
-// Future Generations Dashboard
+// Freedom Engine Dashboard
 app.get('/api/future-generations/dashboard', requireAuth, async (req, res) => {
   try {
     const userId = req.userId;
@@ -13745,7 +14055,7 @@ app.get('/api/future-generations/dashboard', requireAuth, async (req, res) => {
     });
   } catch (err) {
     console.error('GET /api/future-generations/dashboard error:', err.message);
-    res.status(500).json({ error: 'Failed to fetch Future Generations dashboard' });
+    res.status(500).json({ error: 'Failed to fetch Freedom Engine dashboard' });
   }
 });
 
@@ -13862,22 +14172,37 @@ app.get('/api/pro-status', requireAuth, async (req, res) => {
   try {
     const hasPro = await hasProAccess(req.userId);
     const creator = await isCreator(req.userId);
+    const productTier = await getUserProductTier(req.userId);
+    const hasSovereign = await hasSovereignAccess(req.userId);
 
     const userResult = await pool.query(
-      'SELECT plan, paid_until, promo_code_used, trial_used, trial_expires_at, trial_plan_type FROM users WHERE id = $1',
+      'SELECT email, plan, paid_until, promo_code_used, trial_used, trial_expires_at, trial_plan_type, pricing_tier FROM users WHERE id = $1',
       [req.userId]
     );
 
     const user = userResult.rows[0];
     const trialStatus = calculateTrialStatus(user);
+    const isOwner = isOwnerEmail(user && user.email);
+    const fullAccess = hasPro || hasSovereign || creator || isOwner || productTier === 'sovereign';
+
+    let accessType = 'free';
+    if (creator) accessType = 'creator';
+    else if (isOwner || productTier === 'sovereign' || hasSovereign) accessType = 'sovereign';
+    else if (trialStatus.active) accessType = 'trial';
+    else if (user.promo_code_used) accessType = 'promo_code';
+    else if (hasPro) accessType = 'subscription';
 
     res.json({
-      has_pro: hasPro,
+      has_pro: fullAccess,
+      has_sovereign: hasSovereign || isOwner || productTier === 'sovereign',
       is_creator: creator,
+      is_owner: isOwner,
+      product_tier: productTier,
+      pricing_tier: user.pricing_tier || null,
       trial_active: trialStatus.active,
       trial_expired: trialStatus.expired,
       trial_days_remaining: trialStatus.daysRemaining,
-      access_type: creator ? 'creator' : (trialStatus.active ? 'trial' : (user.promo_code_used ? 'promo_code' : (hasPro ? 'subscription' : 'free'))),
+      access_type: accessType,
       promo_code_used: user.promo_code_used
     });
   } catch (err) {
@@ -13913,16 +14238,27 @@ app.get('/api/elite-status', requireAuth, async (req, res) => {
       return res.json({ has_elite: true, access_type: 'creator', pricing_tier: user.pricing_tier });
     }
 
-    // Active subscription on elite or sovereign tier
-    const isEliteTier = ['tfr_elite', 'sovereign_executive'].includes(user.pricing_tier);
-    const isActiveSub = user.plan === 'paid' && user.paid_until && new Date(user.paid_until) > new Date();
+    // Owner emails get full sovereign/elite feature access (no admin rights)
+    if (isOwnerEmail(user.email)) {
+      return res.json({
+        has_elite: true,
+        access_type: 'sovereign',
+        pricing_tier: user.pricing_tier || 'sovereign_executive',
+        product_tier: 'sovereign'
+      });
+    }
 
-    const hasElite = isEliteTier && isActiveSub;
+    // Active subscription on elite or sovereign tier
+    // Sovereign Executive is lifetime — trust pricing_tier without paid_until
+    const isSovereignTier = user.pricing_tier === 'sovereign_executive';
+    const isEliteTier = user.pricing_tier === 'tfr_elite' || isSovereignTier;
+    const isActiveSub = user.plan === 'paid' && user.paid_until && new Date(user.paid_until) > new Date();
+    const hasElite = isSovereignTier || (isEliteTier && isActiveSub);
 
     res.json({
       has_elite: hasElite,
       pricing_tier: user.pricing_tier || null,
-      access_type: hasElite ? 'elite_subscription' : 'insufficient_tier',
+      access_type: isSovereignTier ? 'sovereign' : (hasElite ? 'elite_subscription' : 'insufficient_tier'),
       upgrade_plan: 'tfr_elite',
       upgrade_price_monthly: TFR_ELITE_MONTHLY_CENTS,
     });
@@ -13945,17 +14281,19 @@ app.get('/api/heloc-velocity/debt-data', requireAuth, async (req, res) => {
   try {
     const userId = req.userId;
 
-    // Check Elite access
+    // Check Elite / Sovereign / Owner access
     const eliteCheck = await pool.query(
-      'SELECT pricing_tier, plan, paid_until, is_creator FROM users WHERE id = $1',
+      'SELECT pricing_tier, plan, paid_until, is_creator, email FROM users WHERE id = $1',
       [userId]
     );
     if (!eliteCheck.rows.length) return res.status(404).json({ error: 'User not found' });
     const u = eliteCheck.rows[0];
     const isCreator = u.is_creator || (u.email && u.email.toLowerCase() === CREATOR_EMAIL);
-    const isEliteTier = ['tfr_elite', 'sovereign_executive'].includes(u.pricing_tier);
+    const isOwner = isOwnerEmail(u.email);
+    const isSovereignTier = u.pricing_tier === 'sovereign_executive';
+    const isEliteTier = u.pricing_tier === 'tfr_elite' || isSovereignTier;
     const isActiveSub = u.plan === 'paid' && u.paid_until && new Date(u.paid_until) > new Date();
-    if (!isCreator && !(isEliteTier && isActiveSub)) {
+    if (!isCreator && !isOwner && !isSovereignTier && !(isEliteTier && isActiveSub)) {
       return res.status(403).json({ error: 'Elite Pro access required' });
     }
 
@@ -14107,6 +14445,55 @@ const upload = multer({
     }
   }
 });
+
+/**
+ * Parse an import date as a calendar day (YYYY-MM-DD) without UTC day-shift.
+ * Duplicate detection requires exact calendar-date equality.
+ */
+function parseImportCalendarDate(dateStr) {
+  const s = String(dateStr || '').trim();
+  if (!s) return null;
+
+  let m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+
+  m = /^(\d{4})\/(\d{2})\/(\d{2})/.exec(s);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+
+  // US MM/DD/YYYY or M/D/YYYY
+  m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(s);
+  if (m) {
+    return `${m[3]}-${String(m[1]).padStart(2, '0')}-${String(m[2]).padStart(2, '0')}`;
+  }
+
+  // US MM-DD-YYYY
+  m = /^(\d{1,2})-(\d{1,2})-(\d{4})/.exec(s);
+  if (m) {
+    return `${m[3]}-${String(m[1]).padStart(2, '0')}-${String(m[2]).padStart(2, '0')}`;
+  }
+
+  // YYYYMMDD (OFX-style bare)
+  m = /^(\d{4})(\d{2})(\d{2})$/.exec(s);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+
+  const parsed = new Date(s);
+  if (isNaN(parsed.getTime())) return null;
+  // Use local Y/M/D — never toISOString() (UTC) which can shift the calendar day.
+  const y = parsed.getFullYear();
+  const mo = String(parsed.getMonth() + 1).padStart(2, '0');
+  const d = String(parsed.getDate()).padStart(2, '0');
+  return `${y}-${mo}-${d}`;
+}
+
+function normalizeCalendarDateKey(value) {
+  if (value == null) return '';
+  const s = String(value).trim();
+  if (!s) return '';
+  // Already YYYY-MM-DD or timestamp/date text starting with it
+  const iso = /^(\d{4}-\d{2}-\d{2})/.exec(s);
+  if (iso) return iso[1];
+  return parseImportCalendarDate(s) || '';
+}
 
 // ── OFX / QFX parser ─────────────────────────────────────────
 // OFX is an SGML/XML hybrid. Strip SGML headers and regex-extract transactions.
@@ -14426,12 +14813,19 @@ function detectCSVFormat(headers) {
   return { format: 'generic', description: 'Generic CSV' };
 }
 
+const {
+  ensureImportSchema,
+  ensureManualImportAccount
+} = require('./lib/import-schema');
+
 // POST /api/import/csv - Upload and preview CSV (all users)
 app.post('/api/import/csv', requireAuth, upload.single('file'), async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ error: 'No file uploaded' });
     }
+
+    await ensureImportSchema(pool);
 
     // Load user's custom merchant rules for smart categorization
     const merchantRulesRes = await pool.query(
@@ -14473,23 +14867,31 @@ app.post('/api/import/csv', requireAuth, upload.single('file'), async (req, res)
         const parsed = parseOFX(req.file.buffer);
         if (parsed.length === 0) return res.status(400).json({ error: 'No transactions found in OFX/QFX file' });
 
-        // Duplicate detection
-        const uniqueDates = [...new Set(parsed.map(t => t.date))];
+        // Duplicate detection — dates must match (calendar day)
+        const uniqueDates = [...new Set(parsed.map(t => normalizeCalendarDateKey(t.date)).filter(Boolean))];
         const existingSet = new Set();
         if (uniqueDates.length > 0) {
           const eRes = await pool.query(
-            `SELECT transaction_date::text AS date,
+            `SELECT to_char(transaction_date::date, 'YYYY-MM-DD') AS date,
                     ROUND(amount::numeric,2) AS amount,
                     LOWER(TRIM(description)) AS desc_lower
-             FROM transactions WHERE user_id=$1 AND transaction_date=ANY($2::date[])`,
+             FROM transactions WHERE user_id=$1 AND transaction_date::date=ANY($2::date[])`,
             [req.userId, uniqueDates]
           );
-          eRes.rows.forEach(r => existingSet.add(`${r.date}|${parseFloat(r.amount).toFixed(2)}|${r.desc_lower}`));
+          eRes.rows.forEach((r) => {
+            const day = normalizeCalendarDateKey(r.date);
+            if (!day) return;
+            existingSet.add(`${day}|${parseFloat(r.amount).toFixed(2)}|${r.desc_lower}`);
+          });
         }
         for (const tx of parsed) {
-          const key = `${tx.date}|${tx.amount.toFixed(2)}|${tx.description.toLowerCase().trim()}`;
-          tx.is_duplicate = existingSet.has(key);
+          const day = normalizeCalendarDateKey(tx.date);
+          const key = day
+            ? `${day}|${tx.amount.toFixed(2)}|${tx.description.toLowerCase().trim()}`
+            : null;
+          tx.is_duplicate = Boolean(key && existingSet.has(key));
           tx.duplicate_reason = tx.is_duplicate ? 'exists_in_account' : null;
+          tx.duplicate_match_date = tx.is_duplicate ? day : null;
           if (tx.type === 'expense') {
             const cat = categorizeTx(tx.description);
             tx.suggested_category_id = cat.category_id;
@@ -14647,16 +15049,9 @@ app.post('/api/import/csv', requireAuth, upload.single('file'), async (req, res)
           // "payment", "transfer", etc. → keep sign-based detection
         }
 
-        // Parse date
-        let transactionDate;
-        try {
-          const parsed = new Date(dateStr);
-          if (isNaN(parsed.getTime())) {
-            errors.push(`Row ${rowNum}: Invalid date "${dateStr}"`);
-            continue;
-          }
-          transactionDate = parsed.toISOString().split('T')[0];
-        } catch {
+        // Parse date as calendar day (no UTC shift) — duplicates require same date
+        const transactionDate = parseImportCalendarDate(dateStr);
+        if (!transactionDate) {
           errors.push(`Row ${rowNum}: Invalid date "${dateStr}"`);
           continue;
         }
@@ -14685,52 +15080,61 @@ app.post('/api/import/csv', requireAuth, upload.single('file'), async (req, res)
     }
 
     // ── Duplicate detection ──────────────────────────────────
+    // Rule: dates must match (same calendar day). Different dates ⇒ not a duplicate.
+    // Match key = calendar date + amount + normalized description.
+    function importDupKey(date, amount, description) {
+      const day = normalizeCalendarDateKey(date);
+      if (!day) return null;
+      return `${day}|${Number(amount).toFixed(2)}|${String(description || '').toLowerCase().trim()}`;
+    }
+
     // 1. Flag intra-CSV duplicates (same date + amount + description)
     const seenInCsv = new Map();
     for (const tx of parsedTransactions) {
-      const key = `${tx.date}|${tx.amount.toFixed(2)}|${tx.description.toLowerCase().trim()}`;
+      const key = importDupKey(tx.date, tx.amount, tx.description);
+      if (!key) {
+        tx.is_duplicate = false;
+        tx.duplicate_reason = null;
+        continue;
+      }
       if (seenInCsv.has(key)) {
         tx.is_duplicate = true;
         tx.duplicate_reason = 'duplicate_in_csv';
+        tx.duplicate_match_date = normalizeCalendarDateKey(tx.date);
       } else {
         seenInCsv.set(key, true);
         tx.is_duplicate = false;
+        tx.duplicate_reason = null;
       }
     }
 
     // 2. Check each non-intra-duplicate against existing DB transactions
-    const uniqueDates = [...new Set(parsedTransactions.map(t => t.date))];
-    console.log('[CSV DUP DEBUG] userId:', req.userId, 'uniqueDates sample:', uniqueDates.slice(0, 3), 'parsedTx count:', parsedTransactions.length);
+    const uniqueDates = [...new Set(parsedTransactions.map(t => normalizeCalendarDateKey(t.date)).filter(Boolean))];
     if (uniqueDates.length > 0) {
       const existingResult = await pool.query(
-        `SELECT transaction_date::text AS date,
+        `SELECT to_char(transaction_date::date, 'YYYY-MM-DD') AS date,
                 ROUND(amount::numeric, 2) AS amount,
                 LOWER(TRIM(description)) AS desc_lower
          FROM transactions
          WHERE user_id = $1
-           AND transaction_date = ANY($2::date[])`,
+           AND transaction_date::date = ANY($2::date[])`,
         [req.userId, uniqueDates]
       );
-      console.log('[CSV DUP DEBUG] existingRows:', existingResult.rows.length);
-      if (existingResult.rows.length > 0) {
-        console.log('[CSV DUP DEBUG] sample DB key:', `${existingResult.rows[0].date}|${parseFloat(existingResult.rows[0].amount).toFixed(2)}|${existingResult.rows[0].desc_lower}`);
+      const existingSet = new Set();
+      for (const r of existingResult.rows) {
+        const key = importDupKey(r.date, r.amount, r.desc_lower);
+        if (key) existingSet.add(key);
       }
-      if (parsedTransactions.length > 0) {
-        const t0 = parsedTransactions[0];
-        console.log('[CSV DUP DEBUG] sample CSV key:', `${t0.date}|${t0.amount.toFixed(2)}|${t0.description.toLowerCase().trim()}`);
-      }
-      const existingSet = new Set(
-        existingResult.rows.map(r =>
-          `${r.date}|${parseFloat(r.amount).toFixed(2)}|${r.desc_lower}`
-        )
-      );
       for (const tx of parsedTransactions) {
-        if (!tx.is_duplicate) {
-          const key = `${tx.date}|${tx.amount.toFixed(2)}|${tx.description.toLowerCase().trim()}`;
-          if (existingSet.has(key)) {
-            tx.is_duplicate = true;
-            tx.duplicate_reason = 'exists_in_account';
-          }
+        if (tx.is_duplicate) continue;
+        const key = importDupKey(tx.date, tx.amount, tx.description);
+        if (key && existingSet.has(key)) {
+          // Extra guard: never flag if calendar dates somehow diverge
+          const day = normalizeCalendarDateKey(tx.date);
+          if (!day) continue;
+          tx.is_duplicate = true;
+          tx.duplicate_reason = 'exists_in_account';
+          tx.duplicate_match_date = day;
         }
       }
     }
@@ -14768,15 +15172,17 @@ app.post('/api/import/csv', requireAuth, upload.single('file'), async (req, res)
 app.post('/api/import/csv/save', requireAuth, async (req, res) => {
   const client = await pool.connect();
   try {
-    const { transactions, bank_account_id, brokerage_account_id, file_name, file_type, account_type, merchant_rule_overrides } = req.body;
+    await ensureImportSchema(client);
+    let { transactions, bank_account_id, brokerage_account_id, file_name, file_type, account_type, merchant_rule_overrides } = req.body;
 
     if (!transactions || !Array.isArray(transactions) || transactions.length === 0) {
       return res.status(400).json({ error: 'transactions array is required and must not be empty' });
     }
 
-    // Account selection is required — must provide either bank_account_id or brokerage_account_id
+    // Lean beta: if no account chosen, attach to an auto-provisioned Manual Ledger account
     if (!bank_account_id && !brokerage_account_id) {
-      return res.status(400).json({ error: 'Please select an account to import transactions into.' });
+      const manual = await ensureManualImportAccount(client, req.userId);
+      bank_account_id = manual.id;
     }
 
     // Validate bank account ownership if provided
@@ -14853,19 +15259,24 @@ app.post('/api/import/csv/save', requireAuth, async (req, res) => {
           continue;
         }
 
-        // DB-level duplicate guard: skip if same user+date+amount+description already exists
+        // DB-level duplicate guard: same calendar date + amount + description only
         const txDescription = tx.description || 'Imported from CSV';
+        const txDate = normalizeCalendarDateKey(tx.date) || tx.date;
+        if (!txDate) {
+          errors.push(`Transaction ${i + 1}: Date is required`);
+          continue;
+        }
         const dupCheck = await client.query(
           `SELECT 1 FROM transactions
            WHERE user_id = $1
-             AND transaction_date = $2::date
+             AND transaction_date::date = $2::date
              AND ROUND(amount::numeric, 2) = ROUND($3::numeric, 2)
              AND LOWER(TRIM(description)) = LOWER(TRIM($4))
            LIMIT 1`,
-          [req.userId, tx.date, parseFloat(tx.amount), txDescription]
+          [req.userId, txDate, parseFloat(tx.amount), txDescription]
         );
         if (dupCheck.rows.length > 0) {
-          console.log(`[CSV SAVE] Skipping duplicate: ${tx.date}|${tx.amount}|${txDescription}`);
+          console.log(`[CSV SAVE] Skipping duplicate: ${txDate}|${tx.amount}|${txDescription}`);
           duplicatesSkipped++;
           continue;
         }
@@ -14885,7 +15296,7 @@ app.post('/api/import/csv/save', requireAuth, async (req, res) => {
             txDescription,
             tx.category_id || null,
             tx.subcategory || null,
-            tx.date,
+            txDate,
             validatedBankAccountId,
             validatedBrokerageAccountId,
             importBatchId
@@ -14972,6 +15383,7 @@ app.post('/api/import/csv/save', requireAuth, async (req, res) => {
 // GET /api/import/history — list past import batches for the user
 app.get('/api/import/history', requireAuth, async (req, res) => {
   try {
+    await ensureImportSchema(pool);
     const result = await pool.query(
       `SELECT id, file_name, file_type, account_type, record_count, imported_at, metadata
        FROM import_batches
@@ -14990,6 +15402,7 @@ app.get('/api/import/history', requireAuth, async (req, res) => {
 // GET /api/import/merchant-rules — list user's learned merchant→category mappings
 app.get('/api/import/merchant-rules', requireAuth, async (req, res) => {
   try {
+    await ensureImportSchema(pool);
     const result = await pool.query(
       `SELECT r.id, r.merchant_key, r.category_id, c.name AS category_name,
               r.use_count, r.last_used_at
@@ -15010,6 +15423,7 @@ app.get('/api/import/merchant-rules', requireAuth, async (req, res) => {
 // POST /api/import/merchant-rules — save / update a single merchant rule
 app.post('/api/import/merchant-rules', requireAuth, async (req, res) => {
   try {
+    await ensureImportSchema(pool);
     const { merchant_key, category_id } = req.body;
     if (!merchant_key || typeof merchant_key !== 'string' || !merchant_key.trim()) {
       return res.status(400).json({ error: 'merchant_key is required' });
@@ -15133,8 +15547,16 @@ function requirePlaid(req, res, next) {
   next();
 }
 
-// POST /api/plaid/create-link-token - Create Plaid Link token for frontend
-app.post('/api/plaid/create-link-token', requireAuth, requirePlaid, async (req, res) => {
+// ─── LEGACY Plaid create/exchange DISABLED by default ─────────────────────────
+// Canonical implementation: modules/mod_plaid (AES-encrypted access_token in
+// mod_plaid.user_items). These legacy handlers stored plaintext tokens in
+// public.plaid_accounts (table not present on Neon) and shadowed mod_plaid
+// because they registered before ModuleLoader.mountModules().
+// Set PLAID_USE_LEGACY=1 only for emergency rollback.
+const PLAID_USE_LEGACY = process.env.PLAID_USE_LEGACY === '1';
+
+// POST /api/plaid/create-link-token — legacy (opt-in). Prefer modules/mod_plaid.
+if (PLAID_USE_LEGACY) app.post('/api/plaid/create-link-token', requireAuth, requirePlaid, async (req, res) => {
   try {
     // Check Pro access
     const hasPro = await hasProAccess(req.userId);
@@ -15169,8 +15591,8 @@ app.post('/api/plaid/create-link-token', requireAuth, requirePlaid, async (req, 
   }
 });
 
-// POST /api/plaid/exchange-token - Exchange public token for access token and save accounts
-app.post('/api/plaid/exchange-token', requireAuth, requirePlaid, async (req, res) => {
+// POST /api/plaid/exchange-token — legacy (opt-in). Prefer modules/mod_plaid.
+if (PLAID_USE_LEGACY) app.post('/api/plaid/exchange-token', requireAuth, requirePlaid, async (req, res) => {
   const client = await pool.connect();
   try {
     // Check Pro access
@@ -15288,8 +15710,8 @@ app.post('/api/plaid/exchange-token', requireAuth, requirePlaid, async (req, res
   }
 });
 
-// GET /api/plaid/accounts - List all connected accounts with current balances
-app.get('/api/plaid/accounts', requireAuth, requirePlaid, async (req, res) => {
+// GET /api/plaid/accounts — legacy (opt-in). Prefer modules/mod_plaid.
+if (PLAID_USE_LEGACY) app.get('/api/plaid/accounts', requireAuth, requirePlaid, async (req, res) => {
   try {
     // Check Pro access
     const hasPro = await hasProAccess(req.userId);
@@ -15318,8 +15740,8 @@ app.get('/api/plaid/accounts', requireAuth, requirePlaid, async (req, res) => {
   }
 });
 
-// POST /api/plaid/sync - Sync transactions and balances for all connected accounts
-app.post('/api/plaid/sync', requireAuth, requirePlaid, async (req, res) => {
+// POST /api/plaid/sync — legacy (opt-in). Prefer modules/mod_plaid sync-transactions.
+if (PLAID_USE_LEGACY) app.post('/api/plaid/sync', requireAuth, requirePlaid, async (req, res) => {
   const client = await pool.connect();
   try {
     // Check Pro access
@@ -15443,8 +15865,8 @@ app.post('/api/plaid/sync', requireAuth, requirePlaid, async (req, res) => {
   }
 });
 
-// GET /api/plaid/transactions - Get imported Plaid transactions (not yet imported to FACTS)
-app.get('/api/plaid/transactions', requireAuth, requirePlaid, async (req, res) => {
+// GET /api/plaid/transactions — legacy (opt-in)
+if (PLAID_USE_LEGACY) app.get('/api/plaid/transactions', requireAuth, requirePlaid, async (req, res) => {
   try {
     // Check Pro access
     const hasPro = await hasProAccess(req.userId);
@@ -15475,8 +15897,8 @@ app.get('/api/plaid/transactions', requireAuth, requirePlaid, async (req, res) =
   }
 });
 
-// POST /api/plaid/import-transaction - Import a Plaid transaction into FACTS
-app.post('/api/plaid/import-transaction', requireAuth, requirePlaid, async (req, res) => {
+// POST /api/plaid/import-transaction — legacy (opt-in)
+if (PLAID_USE_LEGACY) app.post('/api/plaid/import-transaction', requireAuth, requirePlaid, async (req, res) => {
   const client = await pool.connect();
   try {
     // Check Pro access
@@ -15561,8 +15983,8 @@ app.post('/api/plaid/import-transaction', requireAuth, requirePlaid, async (req,
   }
 });
 
-// DELETE /api/plaid/accounts/:id - Disconnect a Plaid account
-app.delete('/api/plaid/accounts/:id', requireAuth, requirePlaid, async (req, res) => {
+// DELETE /api/plaid/accounts/:id — legacy (opt-in)
+if (PLAID_USE_LEGACY) app.delete('/api/plaid/accounts/:id', requireAuth, requirePlaid, async (req, res) => {
   try {
     // Check Pro access
     const hasPro = await hasProAccess(req.userId);
@@ -18372,7 +18794,7 @@ app.delete('/api/payment-methods/custom/:id', requireAuth, async (req, res) => {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ═══════════════════════════════════════════════════════════════════════════
-//  JUNIOR REVOLUTIONARIES — Kid Command Console, Missions & Family Panel
+//  JUNIOR REVOLUTIONARIES — Child Command Console, Missions & Family Panel
 // ═══════════════════════════════════════════════════════════════════════════
 
 // Level thresholds (XP required to *reach* each level)
@@ -18461,7 +18883,7 @@ app.get('/junior-parent', (req, res) => {
 
 // ─── PARENT ROUTES (requireAuth) ──────────────────────────────────────────
 
-// GET /api/junior/profiles — list parent's kids
+// GET /api/junior/profiles — list parent's children
 app.get('/api/junior/profiles', requireAuth, async (req, res) => {
   try {
     const r = await pool.query(
@@ -18475,7 +18897,7 @@ app.get('/api/junior/profiles', requireAuth, async (req, res) => {
   }
 });
 
-// POST /api/junior/profiles — create kid profile
+// POST /api/junior/profiles — create child profile
 app.post('/api/junior/profiles', requireAuth, async (req, res) => {
   try {
     const { name, avatar_emoji = '🧒' } = req.body;
@@ -18486,14 +18908,14 @@ app.post('/api/junior/profiles', requireAuth, async (req, res) => {
       [req.userId, name.trim(), avatar_emoji, code]
     );
     const appUrl = process.env.APP_URL || 'https://app.factsmoney.com';
-    res.json({ profile: r.rows[0], share_url: `${appUrl}/junior-command?kid=${r.rows[0].id}&code=${code}` });
+    res.json({ profile: r.rows[0], share_url: `${appUrl}/junior-command?child=${r.rows[0].id}&code=${code}` });
   } catch (err) {
     console.error('[Junior] POST profiles:', err.message);
     res.status(500).json({ error: 'Failed to create profile' });
   }
 });
 
-// PUT /api/junior/profiles/:id — update kid profile
+// PUT /api/junior/profiles/:id — update child profile
 app.put('/api/junior/profiles/:id', requireAuth, async (req, res) => {
   try {
     const { name, avatar_emoji } = req.body;
@@ -18508,7 +18930,7 @@ app.put('/api/junior/profiles/:id', requireAuth, async (req, res) => {
   }
 });
 
-// DELETE /api/junior/profiles/:id — delete kid profile
+// DELETE /api/junior/profiles/:id — delete child profile
 app.delete('/api/junior/profiles/:id', requireAuth, async (req, res) => {
   try {
     const r = await pool.query(
@@ -18547,10 +18969,10 @@ app.get('/api/junior/family-progress', requireAuth, async (req, res) => {
         completion_rate: total ? Math.round((completed / total) * 100) : 0,
         badges,
         recent_missions: missions.slice(0, 5),
-        share_url: `${appUrl}/junior-command?kid=${k.id}&code=${k.access_code}`
+        share_url: `${appUrl}/junior-command?child=${k.id}&code=${k.access_code}`
       });
     }
-    res.json({ kids: result });
+    res.json({ children: result, kids: result });
   } catch (err) {
     console.error('[Junior] GET family-progress:', err.message);
     res.status(500).json({ error: 'Failed to load family progress' });
@@ -18561,7 +18983,7 @@ app.get('/api/junior/family-progress', requireAuth, async (req, res) => {
 app.get('/api/junior/missions/pending-confirmations', requireAuth, async (req, res) => {
   try {
     const r = await pool.query(
-      `SELECT am.*, jp.name AS kid_name, jp.avatar_emoji
+      `SELECT am.*, jp.name AS child_name, jp.name AS kid_name, jp.avatar_emoji
        FROM apprentice_missions am
        JOIN junior_profiles jp ON jp.id = am.kid_id
        WHERE am.parent_user_id = $1 AND am.status = 'pending_confirm'
@@ -18574,16 +18996,17 @@ app.get('/api/junior/missions/pending-confirmations', requireAuth, async (req, r
   }
 });
 
-// POST /api/junior/missions — assign mission to kid
+// POST /api/junior/missions — assign mission to child
 app.post('/api/junior/missions', requireAuth, async (req, res) => {
   try {
-    const { kid_id, title, description, xp_reward = 50, mission_type = 'real_world' } = req.body;
-    if (!kid_id || !title?.trim()) return res.status(400).json({ error: 'kid_id and title required' });
-    const kid = (await pool.query('SELECT id FROM junior_profiles WHERE id = $1 AND parent_user_id = $2', [kid_id, req.userId])).rows[0];
-    if (!kid) return res.status(404).json({ error: 'Kid profile not found' });
+    const child_id = req.body.child_id || req.body.kid_id;
+    const { title, description, xp_reward = 50, mission_type = 'real_world' } = req.body;
+    if (!child_id || !title?.trim()) return res.status(400).json({ error: 'child_id and title required' });
+    const child = (await pool.query('SELECT id FROM junior_profiles WHERE id = $1 AND parent_user_id = $2', [child_id, req.userId])).rows[0];
+    if (!child) return res.status(404).json({ error: 'Child profile not found' });
     const r = await pool.query(
       'INSERT INTO apprentice_missions (kid_id, parent_user_id, title, description, xp_reward, mission_type) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',
-      [kid_id, req.userId, title.trim(), description || null, parseInt(xp_reward) || 50, mission_type]
+      [child_id, req.userId, title.trim(), description || null, parseInt(xp_reward) || 50, mission_type]
     );
     res.json({ mission: r.rows[0] });
   } catch (err) {
@@ -18693,30 +19116,40 @@ app.delete('/api/junior/vault/:id', requireAuth, async (req, res) => {
   }
 });
 
-// ─── KID ROUTES (access_code based, no JWT required) ─────────────────────
+// ─── CHILD ROUTES (access_code based, no JWT required) ───────────────────
 
-// GET /api/junior/kid-dashboard
-app.get('/api/junior/kid-dashboard', async (req, res) => {
+// GET /api/junior/child-dashboard (alias: /kid-dashboard)
+async function juniorChildDashboard(req, res) {
   try {
-    const { kid_id, code } = req.query;
-    if (!kid_id || !code) return res.status(400).json({ error: 'kid_id and code required' });
-    const kidRow = (await pool.query('SELECT * FROM junior_profiles WHERE id = $1 AND access_code = $2', [kid_id, code])).rows[0];
+    const child_id = req.query.child_id || req.query.kid_id || req.query.child || req.query.kid;
+    const { code } = req.query;
+    if (!child_id || !code) return res.status(400).json({ error: 'child_id and code required' });
+    const kidRow = (await pool.query('SELECT * FROM junior_profiles WHERE id = $1 AND access_code = $2', [child_id, code])).rows[0];
     if (!kidRow) return res.status(403).json({ error: 'Invalid access' });
     const lv     = calcJrLevel(kidRow.xp);
     if (lv !== kidRow.level) {
-      await pool.query('UPDATE junior_profiles SET level = $1 WHERE id = $2', [lv, kid_id]);
+      await pool.query('UPDATE junior_profiles SET level = $1 WHERE id = $2', [lv, child_id]);
       kidRow.level = lv;
     }
-    const missions  = (await pool.query("SELECT * FROM apprentice_missions WHERE kid_id = $1 ORDER BY created_at DESC", [kid_id])).rows;
-    const badges    = (await pool.query('SELECT * FROM junior_badges WHERE kid_id = $1 ORDER BY earned_at ASC', [kid_id])).rows;
+    const missions  = (await pool.query("SELECT * FROM apprentice_missions WHERE kid_id = $1 ORDER BY created_at DESC", [child_id])).rows;
+    const badges    = (await pool.query('SELECT * FROM junior_badges WHERE kid_id = $1 ORDER BY earned_at ASC', [child_id])).rows;
     const earnedKeys = new Set(badges.map(b => b.badge_key));
     const allBadges  = BADGE_DEFS.map(b => ({ ...b, earned: earnedKeys.has(b.key), earned_at: badges.find(x => x.badge_key === b.key)?.earned_at || null }));
     const vaultRows  = (await pool.query(
       'SELECT id, title, emoji, level_required, created_at FROM knowledge_vault_entries WHERE parent_user_id = $1 ORDER BY level_required ASC, created_at DESC',
       [kidRow.parent_user_id]
     )).rows;
+    const profile = {
+      ...kidRow,
+      level: lv,
+      level_name: JR_LEVEL_NAMES[lv],
+      level_emoji: JR_LEVEL_EMOJIS[lv],
+      fortress_name: JR_FORTRESS_NAMES[lv],
+      next_xp: xpToNextLevel(kidRow.xp, lv)
+    };
     res.json({
-      kid: { ...kidRow, level: lv, level_name: JR_LEVEL_NAMES[lv], level_emoji: JR_LEVEL_EMOJIS[lv], fortress_name: JR_FORTRESS_NAMES[lv], next_xp: xpToNextLevel(kidRow.xp, lv) },
+      child: profile,
+      kid: profile, // legacy alias
       missions: {
         active:    missions.filter(m => m.status === 'active'),
         pending:   missions.filter(m => m.status === 'pending_confirm'),
@@ -18726,16 +19159,19 @@ app.get('/api/junior/kid-dashboard', async (req, res) => {
       vault: vaultRows.map(e => ({ ...e, locked: e.level_required > lv }))
     });
   } catch (err) {
-    console.error('[Junior] GET kid-dashboard:', err.message);
+    console.error('[Junior] GET child-dashboard:', err.message);
     res.status(500).json({ error: 'Failed to load dashboard' });
   }
-});
+}
+app.get('/api/junior/child-dashboard', juniorChildDashboard);
+app.get('/api/junior/kid-dashboard', juniorChildDashboard);
 
-// GET /api/junior/vault-entry/:id — kid reads unlocked vault entry
+// GET /api/junior/vault-entry/:id — child reads unlocked vault entry
 app.get('/api/junior/vault-entry/:id', async (req, res) => {
   try {
-    const { kid_id, code } = req.query;
-    const kidRow = (await pool.query('SELECT * FROM junior_profiles WHERE id = $1 AND access_code = $2', [kid_id, code])).rows[0];
+    const child_id = req.query.child_id || req.query.kid_id || req.query.child || req.query.kid;
+    const { code } = req.query;
+    const kidRow = (await pool.query('SELECT * FROM junior_profiles WHERE id = $1 AND access_code = $2', [child_id, code])).rows[0];
     if (!kidRow) return res.status(403).json({ error: 'Invalid access' });
     const lv = calcJrLevel(kidRow.xp);
     const entry = (await pool.query(
@@ -18750,16 +19186,17 @@ app.get('/api/junior/vault-entry/:id', async (req, res) => {
   }
 });
 
-// POST /api/junior/missions/:id/request-confirm — kid requests parent confirmation
+// POST /api/junior/missions/:id/request-confirm — child requests parent confirmation
 app.post('/api/junior/missions/:id/request-confirm', async (req, res) => {
   try {
-    const { kid_id, code } = req.body;
-    if (!kid_id || !code) return res.status(400).json({ error: 'kid_id and code required' });
-    const kidRow = (await pool.query('SELECT * FROM junior_profiles WHERE id = $1 AND access_code = $2', [kid_id, code])).rows[0];
+    const child_id = req.body.child_id || req.body.kid_id;
+    const { code } = req.body;
+    if (!child_id || !code) return res.status(400).json({ error: 'child_id and code required' });
+    const kidRow = (await pool.query('SELECT * FROM junior_profiles WHERE id = $1 AND access_code = $2', [child_id, code])).rows[0];
     if (!kidRow) return res.status(403).json({ error: 'Invalid access' });
     const mission = (await pool.query(
       "SELECT * FROM apprentice_missions WHERE id = $1 AND kid_id = $2 AND status = 'active'",
-      [req.params.id, kid_id]
+      [req.params.id, child_id]
     )).rows[0];
     if (!mission) return res.status(404).json({ error: 'Active mission not found' });
     await pool.query("UPDATE apprentice_missions SET status = 'pending_confirm' WHERE id = $1", [req.params.id]);
@@ -19427,7 +19864,7 @@ app.get('/api/knowledge-vault/content', requireAuth, async (req, res) => {
       { id: 'b3', tier: 'business', title: 'Business Tax Strategy 101', type: 'strategy', icon: '📑', desc: 'Legitimate tax reduction strategies for small business owners — depreciation, home office, vehicle.', tags: ['tax','business'], read_time: '30 min' },
       { id: 'b4', tier: 'business', title: 'S-Corp vs. LLC: The Tax Decision', type: 'guide', icon: '🏢', desc: 'When to elect S-Corp status to reduce self-employment taxes and how to implement payroll.', tags: ['tax','structure'], read_time: '20 min' },
       { id: 'b5', tier: 'business', title: 'The Business Allocation Percentages', type: 'masterclass', icon: '📐', desc: 'How to allocate business revenue across Operating Expenses, Owner\'s Pay, Taxes, and Profit accounts.', tags: ['business','allocation'], read_time: '18 min' },
-      { id: 'b6', tier: 'business', title: 'AI Receipt Scanner: Getting the Most Out of It', type: 'guide', icon: '🤖', desc: 'Best practices for using TFR\'s AI receipt scanner for expense categorization and tax prep.', tags: ['tools','automation'], read_time: '8 min' },
+      { id: 'b6', tier: 'business', title: 'Receipt Scanner: Getting the Most Out of It', type: 'guide', icon: '🧾', desc: 'Best practices for using TFR\'s receipt scanner for expense categorization and tax prep.', tags: ['tools','automation'], read_time: '8 min' },
 
       // ── ELITE (L10-12) ───────────────────────────────────────────────────
       { id: 'e1', tier: 'elite', title: 'HELOC Velocity: The Mortgage Acceleration Strategy', type: 'masterclass', icon: '🏠', desc: 'How to use a Home Equity Line of Credit as a checking account to slash mortgage interest.', tags: ['heloc','wealth'], read_time: '35 min' },
@@ -20237,8 +20674,10 @@ app.get('/api/nda/status', requireAuth, async (req, res) => {
 });
 
 // POST /api/nda/accept — record user's NDA acceptance
+// Note: routes/betaNda.js mounts first and is the primary handler for React onboarding.
 app.post('/api/nda/accept', requireAuth, async (req, res) => {
   try {
+    const { setGateCookies } = require('./lib/gateCookies');
     const ipAddress = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').toString().split(',')[0].trim();
 
     await pool.query(
@@ -20248,7 +20687,30 @@ app.post('/api/nda/accept', requireAuth, async (req, res) => {
       [req.userId, NDA_VERSION, ipAddress]
     );
 
-    res.json({ success: true, message: 'Beta NDA accepted. Welcome to FACTS!' });
+    let onboardingCompleted = false;
+    try {
+      const userRes = await pool.query(
+        `UPDATE users
+         SET nda_accepted_at = COALESCE(nda_accepted_at, NOW()),
+             onboarding_completed = COALESCE(onboarding_completed, FALSE)
+         WHERE id = $1
+         RETURNING onboarding_completed`,
+        [req.userId]
+      );
+      onboardingCompleted = Boolean(userRes.rows[0]?.onboarding_completed);
+    } catch (colErr) {
+      console.warn('NDA accept (legacy): onboarding columns unavailable:', colErr.message);
+    }
+
+    setGateCookies(res, { ndaAccepted: true, onboardingCompleted });
+    const redirectUrl = onboardingCompleted ? '/dashboard' : '/welcome';
+
+    res.json({
+      success: true,
+      message: 'Beta NDA accepted. Welcome to FACTS!',
+      redirectUrl,
+      onboarding_completed: onboardingCompleted
+    });
   } catch (err) {
     console.error('POST /api/nda/accept error:', err.message);
     res.status(500).json({ error: 'Failed to record NDA acceptance' });
@@ -20427,8 +20889,9 @@ app.post('/api/push/send', async (req, res) => {
  * scheduled_deletion_at, has_snapshot, grace_period_ends.
  */
 app.get('/api/year-archive/years', requireAuth, async (req, res) => {
-  try {
-    const userId = req.userId;
+  const { ensureYearArchiveSchema } = require('./lib/ensureYearArchiveSchema');
+
+  async function buildYearsPayload(userId) {
     const currentYear = new Date().getFullYear();
 
     // Get all snapshots for user
@@ -20494,10 +20957,25 @@ app.get('/api/year-archive/years', requireAuth, async (req, res) => {
       };
     });
 
-    res.json({ success: true, years, current_year: currentYear });
+    return { success: true, years, current_year: currentYear };
+  }
+
+  try {
+    const payload = await buildYearsPayload(req.userId);
+    return res.json(payload);
   } catch (err) {
+    if (err && /year_end_snapshots|archive_warnings|does not exist/i.test(String(err.message || ''))) {
+      try {
+        await ensureYearArchiveSchema(pool);
+        const payload = await buildYearsPayload(req.userId);
+        return res.json(payload);
+      } catch (retryErr) {
+        console.error('GET /api/year-archive/years retry error:', retryErr.message);
+        return res.status(500).json({ error: 'Failed to fetch archive years' });
+      }
+    }
     console.error('GET /api/year-archive/years error:', err.message);
-    res.status(500).json({ error: 'Failed to fetch archive years' });
+    return res.status(500).json({ error: 'Failed to fetch archive years' });
   }
 });
 
@@ -21201,10 +21679,13 @@ app.get('/api/pwa/diagnostic', (req, res) => {
 // ─── ACCOUNT SETTINGS ROUTES ──────────────────────────────
 // ═══════════════════════════════════════════════════════════
 
-// Route: serve settings page at /settings
-app.get('/settings', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'settings.html'));
-});
+// Route: serve settings page at /settings (legacy HTML in production;
+// non-production is handled by the Next.js page proxy above).
+if (isProduction) {
+  app.get('/settings', (req, res) => {
+    res.sendFile(path.join(__dirname, 'public', 'settings.html'));
+  });
+}
 
 // Route: serve family settings page at /family-settings
 app.get('/family-settings', (req, res) => {
@@ -21945,7 +22426,7 @@ app.post('/api/discovery-scan/complete', requireAuth, async (req, res) => {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ══════════════════════════════════════════════════════════════════════════════
-//  SOVEREIGN DASHBOARD — Future Generations Command Center
+//  SOVEREIGN DASHBOARD — Freedom Engine Command Center
 // ══════════════════════════════════════════════════════════════════════════════
 
 const SOVEREIGN_PHASES = [
@@ -21959,42 +22440,78 @@ const SOVEREIGN_DEPTH_TARGET = 5;
 
 // Compute depth of a sub-tree from a given root user_id (max 5 levels deep)
 async function computeLegDepth(rootUserId, maxDepth = 5) {
-  const result = await pool.query(`
-    WITH RECURSIVE subtree AS (
-      SELECT id, 1 AS depth
-      FROM users
-      WHERE referred_by_user_id = $1
-      UNION ALL
-      SELECT u.id, st.depth + 1
-      FROM users u
-      JOIN subtree st ON u.referred_by_user_id = st.id
-      WHERE st.depth < $2
-    )
-    SELECT COALESCE(MAX(depth), 0) AS max_depth,
-           COUNT(*) AS member_count
-    FROM subtree
-  `, [rootUserId, maxDepth]);
-  return {
-    depth: parseInt(result.rows[0]?.max_depth || 0),
-    member_count: parseInt(result.rows[0]?.member_count || 0)
-  };
+  try {
+    const { getTableColumns } = require('./lib/affiliateWorkspace');
+    const cols = await getTableColumns(pool, 'users');
+    const linkCol = cols.has('referred_by_user_id')
+      ? 'referred_by_user_id'
+      : cols.has('referrer_id')
+        ? 'referrer_id'
+        : null;
+    if (!linkCol) return { depth: 0, member_count: 0 };
+    const result = await pool.query(
+      `
+      WITH RECURSIVE subtree AS (
+        SELECT id, 1 AS depth
+        FROM users
+        WHERE ${linkCol} = $1
+        UNION ALL
+        SELECT u.id, st.depth + 1
+        FROM users u
+        JOIN subtree st ON u.${linkCol} = st.id
+        WHERE st.depth < $2
+      )
+      SELECT COALESCE(MAX(depth), 0) AS max_depth,
+             COUNT(*) AS member_count
+      FROM subtree
+      `,
+      [rootUserId, maxDepth]
+    );
+    return {
+      depth: parseInt(result.rows[0]?.max_depth || 0, 10),
+      member_count: parseInt(result.rows[0]?.member_count || 0, 10)
+    };
+  } catch (_) {
+    return { depth: 0, member_count: 0 };
+  }
 }
 
 // GET /api/affiliate/sovereign-dashboard
 // Returns the complete aggregated data set for the Sovereign Command Center UI.
 // Uses session auth — no email param needed.
-app.get('/api/affiliate/sovereign-dashboard', requireAuth, async (req, res) => {
+app.get('/api/affiliate/sovereign-dashboard', optionalAuth, async (req, res) => {
   try {
-    const userId = req.userId;
+    const userId = await resolveRequestUserId(pool, req, { allowEmail: true });
+    if (!userId) {
+      return res.status(401).json({ error: 'Authentication required', authenticated: false });
+    }
+    req.userId = userId;
+    const { getTableColumns, ensureLeanAffiliate } = require('./lib/affiliateWorkspace');
+    const userCols = await getTableColumns(pool, 'users');
+    const affCols = await getTableColumns(pool, 'affiliates');
 
     // ── 1. User + Discovery Scan data ───────────────────────────────────────
-    const userRes = await pool.query(`
-      SELECT id, email, name, plan, paid_until,
-             survival_runway_months, monthly_burn_cents,
-             is_facts_certified, sovereign_oath_signed, sovereign_oath_signed_at,
-             last_login
-      FROM users WHERE id = $1
-    `, [userId]);
+    const userSelect = ['id', 'email', 'name']
+      .concat(
+        [
+          'plan',
+          'paid_until',
+          'survival_runway_months',
+          'monthly_burn_cents',
+          'is_facts_certified',
+          'sovereign_oath_signed',
+          'sovereign_oath_signed_at',
+          'last_login',
+          'referral_code',
+          'affiliate_code',
+          'display_name'
+        ].filter((c) => userCols.has(c))
+      )
+      .join(', ');
+    const userRes = await pool.query(
+      `SELECT ${userSelect} FROM users WHERE id = $1`,
+      [userId]
+    );
 
     if (!userRes.rows.length) {
       return res.status(404).json({ error: 'User not found', authenticated: false });
@@ -22002,9 +22519,17 @@ app.get('/api/affiliate/sovereign-dashboard', requireAuth, async (req, res) => {
     const user = userRes.rows[0];
 
     // ── 2. Affiliate record ─────────────────────────────────────────────────
-    const affRes = await pool.query(`
-      SELECT * FROM affiliates WHERE user_id = $1
-    `, [userId]);
+    let affRes = await pool.query(
+      `SELECT * FROM affiliates WHERE user_id = $1 ORDER BY id ASC LIMIT 1`,
+      [userId]
+    );
+    if (!affRes.rows.length && (user.referral_code || user.affiliate_code)) {
+      await ensureLeanAffiliate(pool, user);
+      affRes = await pool.query(
+        `SELECT * FROM affiliates WHERE user_id = $1 ORDER BY id ASC LIMIT 1`,
+        [userId]
+      );
+    }
 
     if (!affRes.rows.length) {
       return res.json({
@@ -22078,19 +22603,39 @@ app.get('/api/affiliate/sovereign-dashboard', requireAuth, async (req, res) => {
     nextPayoutDate.setDate(nextPayoutDate.getDate() + 30);
 
     // ── 6. Direct referrals for 4x5 leg map (up to 20) ─────────────────────
-    const directRes = await pool.query(`
-      SELECT u.id, u.name, u.email, u.plan, u.paid_until, u.last_login,
-             a.status AS affiliate_status, a.placement_method,
-             a.referral_code AS aff_code, u.created_at,
-             u.referred_by_user_id
-      FROM users u
-      LEFT JOIN affiliates a ON a.user_id = u.id
-      WHERE u.referred_by_user_id = $1
-      ORDER BY u.created_at ASC
-      LIMIT 20
-    `, [userId]);
-
-    const directReferrals = directRes.rows;
+    const childLinkCol = userCols.has('referrer_id')
+      ? 'referrer_id'
+      : userCols.has('referred_by_user_id')
+        ? 'referred_by_user_id'
+        : null;
+    let directReferrals = [];
+    if (childLinkCol) {
+      const affBits = [];
+      if (affCols.has('status')) affBits.push('a.status AS affiliate_status');
+      else affBits.push(`'active'::text AS affiliate_status`);
+      if (affCols.has('placement_method')) affBits.push('a.placement_method');
+      else affBits.push('NULL::text AS placement_method');
+      if (affCols.has('referral_code')) affBits.push('a.referral_code AS aff_code');
+      else affBits.push('NULL::text AS aff_code');
+      try {
+        const directRes = await pool.query(
+          `
+          SELECT u.id, u.name, u.email, u.plan, u.paid_until, u.last_login, u.created_at,
+                 ${affBits.join(', ')}
+          FROM users u
+          LEFT JOIN affiliates a ON a.user_id = u.id
+          WHERE u.${childLinkCol} = $1
+          ORDER BY u.created_at ASC
+          LIMIT 20
+          `,
+          [userId]
+        );
+        directReferrals = directRes.rows;
+      } catch (directErr) {
+        console.warn('[Sovereign] direct referrals soft-fail:', directErr.message);
+        directReferrals = [];
+      }
+    }
 
     // Compute depth for each leg in parallel
     const legDepths = await Promise.all(
@@ -22161,31 +22706,50 @@ app.get('/api/affiliate/sovereign-dashboard', requireAuth, async (req, res) => {
 
     // ── 8. Family Legacy members ────────────────────────────────────────────
     // Direct referrals with family_intent = true from the users table
-    const familyRes = await pool.query(`
-      SELECT u.id, u.name, u.email, u.plan, u.paid_until, u.last_login,
-             u.legacy_anchor
-      FROM users u
-      WHERE u.referred_by_user_id = $1
-        AND u.family_intent = TRUE
-      ORDER BY u.created_at ASC
-    `, [userId]);
-
-    const familyMembers = familyRes.rows.map(r => {
-      const isPro = r.plan === 'paid' && r.paid_until && new Date(r.paid_until) > now;
-      const lastLoginDate = r.last_login ? new Date(r.last_login) : null;
-      const loginedThisMonth = lastLoginDate &&
-        lastLoginDate.getMonth() === now.getMonth() &&
-        lastLoginDate.getFullYear() === now.getFullYear();
-      return {
-        id: r.id,
-        name: r.name || r.email.split('@')[0],
-        email: r.email,
-        is_pro: isPro,
-        legacy_anchor: r.legacy_anchor,
-        heartbeat_ok: loginedThisMonth && isPro,
-        at_risk: !isPro
-      };
-    });
+    let familyMembers = [];
+    try {
+      const familyLink = userCols.has('referred_by_user_id')
+        ? 'referred_by_user_id'
+        : userCols.has('referrer_id')
+          ? 'referrer_id'
+          : null;
+      if (familyLink && userCols.has('family_intent')) {
+        const legacySelect = userCols.has('legacy_anchor')
+          ? 'u.legacy_anchor'
+          : 'NULL::text AS legacy_anchor';
+        const familyRes = await pool.query(
+          `
+          SELECT u.id, u.name, u.email, u.plan, u.paid_until, u.last_login,
+                 ${legacySelect}
+          FROM users u
+          WHERE u.${familyLink} = $1
+            AND u.family_intent = TRUE
+          ORDER BY u.created_at ASC
+          `,
+          [userId]
+        );
+        familyMembers = familyRes.rows.map((r) => {
+          const isPro = r.plan === 'paid' && r.paid_until && new Date(r.paid_until) > now;
+          const lastLoginDate = r.last_login ? new Date(r.last_login) : null;
+          const loginedThisMonth =
+            lastLoginDate &&
+            lastLoginDate.getMonth() === now.getMonth() &&
+            lastLoginDate.getFullYear() === now.getFullYear();
+          return {
+            id: r.id,
+            name: r.name || (r.email ? r.email.split('@')[0] : 'Member'),
+            email: r.email,
+            is_pro: isPro,
+            legacy_anchor: r.legacy_anchor,
+            heartbeat_ok: loginedThisMonth && isPro,
+            at_risk: !isPro
+          };
+        });
+      }
+    } catch (familyErr) {
+      console.warn('[Sovereign] family legacy soft-fail:', familyErr.message);
+      familyMembers = [];
+    }
 
     // ── 9. Orphan pool (company-level free-user holding tank) ───────────────
     let holdingTankCount = 0;
@@ -22245,23 +22809,23 @@ app.get('/api/affiliate/sovereign-dashboard', requireAuth, async (req, res) => {
       is_affiliate: true,
       affiliate: {
         id: aff.id,
-        referral_code: aff.referral_code,
-        referral_link: `${process.env.APP_URL || 'https://app.factsmoney.com'}/pricing.html?ref=${aff.referral_code}`,
-        family_referral_link: `${process.env.APP_URL || 'https://app.factsmoney.com'}/pricing.html?ref=${aff.referral_code}&legacy=1`,
+        referral_code: aff.referral_code || user.referral_code || user.affiliate_code || null,
+        referral_link: `${process.env.APP_URL || 'https://app.factsmoney.com'}/pricing.html?ref=${encodeURIComponent(aff.referral_code || user.referral_code || user.affiliate_code || '')}`,
+        family_referral_link: `${process.env.APP_URL || 'https://app.factsmoney.com'}/pricing.html?ref=${encodeURIComponent(aff.referral_code || user.referral_code || user.affiliate_code || '')}&legacy=1`,
         referral_link_mode: aff.referral_link_mode || 'general',
-        status: aff.status,
+        status: aff.status || 'active',
         pending_balance_cents: aff.pending_balance_cents || 0,
         approved_balance_cents: aff.approved_balance_cents || 0,
         lifetime_earnings_cents: aff.lifetime_earnings_cents || 0,
-        grace_period_ends_at: aff.grace_period_ends_at,
+        grace_period_ends_at: aff.grace_period_ends_at || null,
         affiliate_level: aff.affiliate_level || 1,
         can_cash_out: (aff.approved_balance_cents || 0) >= PAYOUT_MIN
       },
       user: {
         email: user.email,
         name: user.name,
-        survival_runway_months: user.survival_runway_months,
-        monthly_burn_cents: user.monthly_burn_cents,
+        survival_runway_months: user.survival_runway_months != null ? user.survival_runway_months : null,
+        monthly_burn_cents: user.monthly_burn_cents != null ? user.monthly_burn_cents : null,
         is_facts_certified: user.is_facts_certified || false,
         sovereign_oath_signed: user.sovereign_oath_signed || false
       },
@@ -22695,7 +23259,7 @@ app.post('/api/succession/sign/:token', async (req, res) => {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ─── RETAIL-TO-AFFILIATE CONVERSION FLOW ─────────────────────────────────────
-// Phase 2 / Task 4 of Future Generations rebuild.
+// Phase 2 / Task 4 of Freedom Engine rebuild.
 // These routes power the Graduation Screen that appears when a Pro user
 // completes their FACTS Certification and has not yet joined as an affiliate.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -22895,13 +23459,13 @@ app.post('/api/affiliate/graduate', requireAuth, async (req, res) => {
     const user = userRes.rows[0];
 
     if (user.is_creator) {
-      return res.status(403).json({ error: 'This account is not eligible to join Future Generations.' });
+      return res.status(403).json({ error: 'This account is not eligible to join The Freedom Engine.' });
     }
 
     // Must be Pro
     const isPro = await hasProAccess(userId);
     if (!isPro) {
-      return res.status(403).json({ error: 'Only active paid subscribers can unlock Future Generations affiliate status.' });
+      return res.status(403).json({ error: 'Only active paid subscribers can unlock Freedom Engine affiliate status.' });
     }
 
     // Must be FACTS certified
@@ -22983,7 +23547,7 @@ app.post('/api/affiliate/graduate', requireAuth, async (req, res) => {
 
     res.json({
       success: true,
-      message: 'Welcome to Future Generations! Your affiliate link is active.',
+      message: 'Welcome to The Freedom Engine! Your affiliate link is active.',
       referral_code: referralCode,
       referral_link: referralLink,
       affiliate_status: 'active',
@@ -22999,7 +23563,7 @@ app.post('/api/affiliate/graduate', requireAuth, async (req, res) => {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ─── CERTIFICATION GATE ──────────────────────────────────────────────────────
-// Controls access to the Future Generations referral link.
+// Controls access to the Freedom Engine referral link.
 // All 5 conditions must be met before the referral link is revealed.
 //
 //   1. Active Pro subscription         (hasProAccess)
@@ -23304,7 +23868,7 @@ app.post('/api/certification/acknowledge-sweep', requireAuth, async (req, res) =
 // ─── SOVEREIGN OATH — DIGITAL SIGNING FLOW ───────────────
 // ═══════════════════════════════════════════════════════════
 // The mandatory digital contract every user must sign before
-// their Future Generations referral link is revealed.
+// their Freedom Engine referral link is revealed.
 // This is the final step of the Certification Gate.
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -23506,13 +24070,19 @@ const resourceUpload = multer({
   }
 });
 
-// GET /api/resources — list active resources (filtered by pro access)
+// GET /api/resources — list active resources (filtered by pro/sovereign access)
 app.get('/api/resources', requireAuth, async (req, res) => {
   try {
     const user = await pool.query('SELECT * FROM users WHERE id = $1', [req.userId]);
     if (!user.rows.length) return res.status(401).json({ error: 'User not found' });
-    const hasPro = await hasProAccess(user.rows[0]);
+    const u = user.rows[0];
+    const hasPro = await hasProAccess(u);
+    const hasSovereign = await hasSovereignAccess(req.userId);
+    const productTier = await getUserProductTier(req.userId);
     const creator = await isCreator(req.userId);
+    const isOwner = isOwnerEmail(u.email);
+    // Sovereign / Owner / Creator bypass all resource paywall locks
+    const fullAccess = hasPro || hasSovereign || creator || isOwner || productTier === 'sovereign';
 
     const { category, search } = req.query;
 
@@ -23542,7 +24112,7 @@ app.get('/api/resources', requireAuth, async (req, res) => {
     // Mark items as locked for free users (but still return them so UI can show lock)
     const items = result.rows.map(item => ({
       ...item,
-      locked: item.is_pro_only && !hasPro && !creator
+      locked: item.is_pro_only && !fullAccess
     }));
 
     // Get distinct categories for filter UI
@@ -23554,7 +24124,10 @@ app.get('/api/resources', requireAuth, async (req, res) => {
       success: true,
       resources: items,
       categories: catResult.rows.map(r => r.category),
-      has_pro: hasPro
+      has_pro: fullAccess,
+      has_sovereign: hasSovereign || isOwner || productTier === 'sovereign',
+      product_tier: productTier,
+      is_owner: isOwner
     });
   } catch (err) {
     console.error('GET /api/resources error:', err.message);
@@ -23567,8 +24140,12 @@ app.get('/api/resources/:id/download', requireAuth, async (req, res) => {
   try {
     const user = await pool.query('SELECT * FROM users WHERE id = $1', [req.userId]);
     if (!user.rows.length) return res.status(401).json({ error: 'User not found' });
-    const hasPro = await hasProAccess(user.rows[0]);
+    const u = user.rows[0];
+    const hasPro = await hasProAccess(u);
+    const hasSovereign = await hasSovereignAccess(req.userId);
+    const productTier = await getUserProductTier(req.userId);
     const creator = await isCreator(req.userId);
+    const fullAccess = hasPro || hasSovereign || creator || isOwnerEmail(u.email) || productTier === 'sovereign';
 
     const result = await pool.query(
       'SELECT * FROM resource_center_items WHERE id = $1 AND is_active = true',
@@ -23578,8 +24155,8 @@ app.get('/api/resources/:id/download', requireAuth, async (req, res) => {
 
     const item = result.rows[0];
 
-    // Pro gate
-    if (item.is_pro_only && !hasPro && !creator) {
+    // Pro / Sovereign / Owner gate
+    if (item.is_pro_only && !fullAccess) {
       return res.status(403).json({ error: 'Paid plan required', upgrade_required: true });
     }
 
@@ -26063,10 +26640,28 @@ const receiptScanUpload = multer({
     if (allowed.includes(mime)) {
       cb(null, true);
     } else {
-      cb(new Error('Only JPG, PNG, or HEIC images are supported for receipt scanning'));
+      const err = new Error(
+        'Only JPG, PNG, WEBP, or HEIC images are supported for receipt scanning (PDF is not supported here).'
+      );
+      err.status = 400;
+      cb(err);
     }
   }
 });
+
+/** Catch multer/fileFilter errors as clear 400 JSON instead of generic "Server error". */
+function receiptScanUploadMiddleware(req, res, next) {
+  receiptScanUpload.single('file')(req, res, (err) => {
+    if (!err) return next();
+    const status = err.status || (err.code === 'LIMIT_FILE_SIZE' ? 400 : 400);
+    const message =
+      err.code === 'LIMIT_FILE_SIZE'
+        ? 'Receipt image must be 20 MB or smaller.'
+        : (err.message || 'Invalid receipt upload');
+    if (res.headersSent) return next(err);
+    return res.status(status).json({ error: message });
+  });
+}
 
 // FACTS category slug → 5-Bucket pillar mapping
 // Updated to use current FACTS slugs (post-Give→Legacy merge + bucket renames)
@@ -26088,10 +26683,15 @@ const PILLAR_LABELS = {
 const VALID_PILLARS = Object.keys(PILLAR_LABELS);
 
 // POST /api/receipts/scan — upload receipt image, OCR via AI vision, return extracted fields
-app.post('/api/receipts/scan', requireAuth, receiptScanUpload.single('file'), async (req, res) => {
+app.post('/api/receipts/scan', requireAuth, receiptScanUploadMiddleware, async (req, res) => {
   try {
     const hasPro = await hasProAccess(req.userId);
-    if (!hasPro) return res.status(403).json({ error: 'Paid plan required', upgrade_required: true });
+    if (!hasPro) {
+      return res.status(403).json({
+        error: 'Receipt scanning requires a paid plan or active trial.',
+        upgrade_required: true
+      });
+    }
 
     if (!req.file) return res.status(400).json({ error: 'No image uploaded' });
 
@@ -26151,8 +26751,8 @@ Return ONLY the JSON object, no other text.`
         }]
       });
     } catch (aiErr) {
-      console.error('[ReceiptScanner] AI error:', aiErr.message);
-      return res.status(503).json({ error: 'AI service unavailable. Please try again shortly.' });
+      console.error('[ReceiptScanner] scan error:', aiErr.message);
+      return res.status(503).json({ error: 'Receipt scan service unavailable. Please try again shortly.' });
     }
 
     let extracted;
@@ -29766,6 +30366,18 @@ bindAdminRuntime({
 // Initialize module architecture, then start server
 (async () => {
   const modulesReady = await initializeModuleArchitecture();
+
+  // Production: serve the compiled Next.js static export when present.
+  // /api/* routes are already mounted above and are never overridden here.
+  if (isProduction) {
+    const nextOutDir = path.join(__dirname, 'web', 'out');
+    if (fs.existsSync(nextOutDir)) {
+      app.use(express.static(nextOutDir, { fallthrough: true, index: false }));
+      console.log('[Next] Serving static export from web/out');
+    } else {
+      console.warn('[Next] web/out not found — skipping Next static mount');
+    }
+  }
 
   app.listen(port, () => {
     console.log(`Financial Revolution (FACTS) running on port ${port}`);

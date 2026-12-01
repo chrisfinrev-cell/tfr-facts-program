@@ -8,6 +8,7 @@
 const express = require('express');
 const { pool } = require('../../db/pool');
 const { asyncRoute } = require('../../module-error-boundary');
+const { requireAuth } = require('../../routes/auth');
 const { withManualExecutionNotice } = require('../shared/edu-compliance');
 const { seedDefaultAllocations } = require('./seed-allocations');
 const { recordAffiliateMilestone } = require('./milestones');
@@ -19,6 +20,23 @@ const {
   resolveCompanyRootId,
   ORPHAN_TIERS
 } = require('./orphan-router');
+const {
+  createCompleteMonthlyAuditHandler
+} = require('../../lib/completeMonthlyAudit');
+const {
+  createBatchAssignExpenseBucketsHandler
+} = require('../../lib/batchAssignExpenseBuckets');
+const {
+  createGetBucketAllocationAlignmentHandler
+} = require('../../lib/bucketAllocationAlignment');
+const {
+  createUncategorizedExpensesHandler,
+  listUncategorizedExpenses,
+  deriveCollectionMonthFromAuditMonth,
+  isWithinFirstToSeventhUtc,
+  currentAuditMonthUtc,
+  persistAffiliateHeartbeatAfterAudit
+} = require('./monthly-audit');
 
 const MIGRATION_NAME = 'orphan_split_engine_and_bucket_state';
 const COMPANY_KEEP_SAMPLES = [1, 50, 51, 52, 201, 203, 19551, 19601];
@@ -449,6 +467,142 @@ router.get('/activation-status', asyncRoute(async function (req, res) {
   });
 }));
 
+/**
+ * @route GET /api/mod_affiliate/auto-mode/status
+ * @desc  Auto Mode billing preference + capture status for the signed-in user
+ */
+router.get('/auto-mode/status', asyncRoute(async function (req, res) {
+  const userId = req.session && req.session.userId;
+  if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+  const result = await pool.query(
+    `SELECT auto_mode_active, auto_mode_payment_choice, auto_mode_statement_id, auto_mode_updated_at
+     FROM users WHERE id = $1`,
+    [userId]
+  );
+  if (!result.rows[0]) return res.status(404).json({ error: 'User not found' });
+
+  const row = result.rows[0];
+  let lastCapturedAmountDollars = 0;
+  try {
+    const audit = await pool.query(
+      `SELECT auto_mode_utility_dollars
+       FROM statement_commission_audits
+       WHERE user_id = $1
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [String(userId)]
+    );
+    if (audit.rows[0]) {
+      lastCapturedAmountDollars = Number(audit.rows[0].auto_mode_utility_dollars) || 0;
+    }
+  } catch (_) {
+    /* table may not exist until migration runs */
+  }
+
+  const paymentChoice =
+    row.auto_mode_payment_choice === 'alternative_payment'
+      ? 'alternative_payment'
+      : 'system_auto';
+
+  return res.json({
+    isAutoModeActive: !!row.auto_mode_active,
+    paymentChoice,
+    lastCapturedAmountDollars,
+    statementId: row.auto_mode_statement_id || null,
+    updatedAt: row.auto_mode_updated_at || null
+  });
+}));
+
+/**
+ * @route POST /api/mod_affiliate/auto-mode/method
+ * @desc  Save Auto Mode billing method (system_auto | alternative_payment)
+ */
+router.post('/auto-mode/method', asyncRoute(async function (req, res) {
+  const userId = req.session && req.session.userId;
+  if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+  const method = String((req.body && req.body.paymentChoice) || '').trim();
+  if (method !== 'system_auto' && method !== 'alternative_payment') {
+    return res.status(400).json({
+      error: 'paymentChoice must be system_auto or alternative_payment'
+    });
+  }
+
+  // Switching method alone does not activate Auto Mode — capture of $10 does.
+  // system_auto: stays inactive until statement utility is captured.
+  // alternative_payment: stays inactive until alt payment is confirmed.
+  await pool.query(
+    `UPDATE users
+     SET auto_mode_payment_choice = $2,
+         auto_mode_updated_at = NOW(),
+         updated_at = NOW()
+     WHERE id = $1`,
+    [userId, method]
+  );
+
+  return res.json({
+    status: 'success',
+    paymentChoice: method,
+    message:
+      method === 'system_auto'
+        ? 'Auto Mode utility will be included on your next statement cycle.'
+        : 'Automatic statement deduction is off. Settle $10 via alternative payment to activate Auto Mode.'
+  });
+}));
+
+/**
+ * @route POST /api/mod_affiliate/auto-mode/alternative-payment
+ * @desc  Start alternative $10 Auto Mode utility checkout (excluded from 31% pool)
+ */
+router.post('/auto-mode/alternative-payment', asyncRoute(async function (req, res) {
+  const userId = req.session && req.session.userId;
+  if (!userId) return res.status(401).json({ error: 'Authentication required' });
+
+  await pool.query(
+    `UPDATE users
+     SET auto_mode_payment_choice = 'alternative_payment',
+         auto_mode_updated_at = NOW(),
+         updated_at = NOW()
+     WHERE id = $1`,
+    [userId]
+  );
+
+  const checkoutUrl = process.env.STRIPE_AUTO_MODE_UTILITY_LINK || null;
+  if (checkoutUrl) {
+    return res.json({
+      checkoutUrl,
+      paidAndCaptured: false,
+      note: 'Utility fee is excluded from affiliate commissions.'
+    });
+  }
+
+  // No Stripe link configured — return initiated state (capture comes via webhook/settlement)
+  return res.json({
+    paidAndCaptured: false,
+    checkoutUrl: null,
+    message:
+      'Alternative payment flow initiated. Configure STRIPE_AUTO_MODE_UTILITY_LINK for live checkout.'
+  });
+}));
+
+/**
+ * Monthly allocation audit — complete + uncategorized expense list
+ * Mounted at /api/mod_affiliate/* (and /api/affiliates/* via alias)
+ */
+router.get(
+  '/monthly-audit/uncategorized',
+  asyncRoute(createUncategorizedExpensesHandler(pool))
+);
+router.post(
+  '/monthly-audit/complete',
+  asyncRoute(
+    createCompleteMonthlyAuditHandler(pool, () => new Date(), {
+      afterComplete: (ctx) => persistAffiliateHeartbeatAfterAudit(pool, ctx)
+    })
+  )
+);
+
 module.exports = {
   metadata: {
     name: 'Affiliate Program',
@@ -461,6 +615,24 @@ module.exports = {
   aliasRouter: router,
   mountRoot: function (app) {
     app.use(wrapSignupResponse);
+    // Canonical monthly audit routes
+    app.post(
+      '/api/audit/complete',
+      requireAuth,
+      createCompleteMonthlyAuditHandler(pool, () => new Date(), {
+        afterComplete: (ctx) => persistAffiliateHeartbeatAfterAudit(pool, ctx)
+      })
+    );
+    {
+      const batchAssignHandler = createBatchAssignExpenseBucketsHandler(pool);
+      app.post('/api/audit/assign-bucket', requireAuth, batchAssignHandler);
+      app.post('/api/audit/expenses/batch-bucket', requireAuth, batchAssignHandler);
+    }
+    {
+      const alignmentHandler = createGetBucketAllocationAlignmentHandler(pool);
+      app.get('/api/audit/allocation-alignment', requireAuth, alignmentHandler);
+      app.post('/api/audit/allocation-alignment', requireAuth, alignmentHandler);
+    }
   },
   healthCheck: async function (dbPool) {
     const p = dbPool || pool;
@@ -495,5 +667,20 @@ module.exports = {
   getRecommendedTools,
   routeOrphanUser,
   handleNewRegistration,
-  recordAffiliateMilestone
+  recordAffiliateMilestone,
+  createCompleteMonthlyAuditHandler,
+  createUncategorizedExpensesHandler,
+  listUncategorizedExpenses,
+  deriveCollectionMonthFromAuditMonth,
+  isWithinFirstToSeventhUtc,
+  currentAuditMonthUtc,
+  persistAffiliateHeartbeatAfterAudit,
+  // Statement settlement → 31% waterfall (core only; Auto Mode utility excluded)
+  processStatementPayouts: require('../../lib/processStatementPayouts').processStatementPayouts,
+  createStatementPayoutDbHooks: require('../../lib/processStatementPayouts').createStatementPayoutDbHooks,
+  settleStatementWithPaymentChoice: require('../../lib/settleStatementWithPaymentChoice').settleStatementWithPaymentChoice,
+  createBillingChoiceDbHooks: require('../../lib/settleStatementWithPaymentChoice').createBillingChoiceDbHooks,
+  handleStatementCaptured: require('../../lib/handleStatementCaptured').handleStatementCaptured,
+  createStatementCapturedDbHooks: require('../../lib/handleStatementCaptured').createStatementCapturedDbHooks,
+  processCommissionWaterfall: require('../../lib/commissionWaterfall').processCommission
 };

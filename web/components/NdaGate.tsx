@@ -1,11 +1,17 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '@/hooks/useAuth';
 
 const PUBLIC_PATHS = new Set(['/login', '/register']);
 const WIZARD_PATHS = new Set(['/register']);
+const ONBOARDING_ALLOW = new Set([
+  '/initialization',
+  '/welcome',
+  '/allocations/customize'
+]);
+const AUTH_WAIT_MS = 12000;
 
 function isAdminPath(pathname: string) {
   return pathname === '/admin' || pathname.startsWith('/admin/');
@@ -14,10 +20,22 @@ function isAdminPath(pathname: string) {
 export function NdaGate({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { isLoading, isAuthenticated, ndaAccepted } = useAuth();
+  const { isLoading, isAuthenticated, ndaAccepted, onboardingCompleted } = useAuth();
+  const [waitExpired, setWaitExpired] = useState(false);
 
   useEffect(() => {
-    if (isLoading) return;
+    if (!isLoading) {
+      setWaitExpired(false);
+      return;
+    }
+    const timer = setTimeout(() => setWaitExpired(true), AUTH_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [isLoading]);
+
+  const authReady = !isLoading || waitExpired;
+
+  useEffect(() => {
+    if (!authReady) return;
 
     if (!isAuthenticated && !PUBLIC_PATHS.has(pathname)) {
       router.replace('/login');
@@ -34,12 +52,31 @@ export function NdaGate({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    if (isAuthenticated && ndaAccepted && (pathname === '/nda' || pathname === '/login')) {
+    if (
+      isAuthenticated &&
+      ndaAccepted &&
+      !onboardingCompleted &&
+      !ONBOARDING_ALLOW.has(pathname) &&
+      !WIZARD_PATHS.has(pathname)
+    ) {
+      router.replace('/initialization');
+      return;
+    }
+
+    if (
+      isAuthenticated &&
+      ndaAccepted &&
+      onboardingCompleted &&
+      (pathname === '/nda' ||
+        pathname === '/welcome' ||
+        pathname === '/initialization' ||
+        pathname === '/login')
+    ) {
       router.replace('/dashboard');
     }
-  }, [isAuthenticated, isLoading, ndaAccepted, pathname, router]);
+  }, [authReady, isAuthenticated, ndaAccepted, onboardingCompleted, pathname, router]);
 
-  if (isLoading) {
+  if (!authReady) {
     return (
       <div className="flex min-h-screen items-center justify-center text-slate-400">
         Loading FACTS…

@@ -29,6 +29,8 @@ const {
   sendVerification: twilioSendVerification,
   checkVerification: twilioCheckVerification
 } = require('../services/twilio');
+const { setGateCookies, clearGateCookies } = require('../lib/gateCookies');
+const { useSecureCookies } = require('../lib/cookieSecure');
 // Note: ensureDefaultFactsSetup is lazy-required inside signup to avoid a
 // circular dependency (allocations.js requires requireAuth from this file).
 
@@ -43,19 +45,17 @@ function bindAuthRuntime(helpers) {
   Object.assign(runtime, helpers || {});
 }
 
+const {
+  requireAuthSessionOrJwt,
+  optionalAuthSessionOrJwt
+} = require('../lib/resolveRequestUser');
+
 function requireAuth(req, res, next) {
-  if (!req.session || !req.session.userId) {
-    return res.status(401).json({ error: 'Authentication required' });
-  }
-  req.userId = req.session.userId;
-  next();
+  return requireAuthSessionOrJwt(req, res, next);
 }
 
 function optionalAuth(req, res, next) {
-  if (req.session && req.session.userId) {
-    req.userId = req.session.userId;
-  }
-  next();
+  return optionalAuthSessionOrJwt(req, res, next);
 }
 
 function normalizePhone(value) {
@@ -419,20 +419,50 @@ async function completeLogin(req, res, user) {
   if (landing === '/admin') {
     req.session.adminToolsUntil = Date.now() + (12 * 60 * 60 * 1000);
   } else {
-    // Incomplete Phase Zero → resume onboarding (do not dump unfinished beta users on /app).
+    // Web onboarding gate: completed users → dashboard; everyone else → initialization.
     try {
-      const pz = await pool.query(
-        'SELECT phase_zero_completed_at FROM users WHERE id = $1',
+      const gate = await pool.query(
+        `SELECT onboarding_completed, phase_zero_completed_at, nda_accepted_at
+         FROM users WHERE id = $1`,
         [user.id]
       );
-      if (pz.rows[0] && !pz.rows[0].phase_zero_completed_at) {
-        landing = '/phase-zero';
-        delete req.session.pzComplete;
-      } else {
+      const row = gate.rows[0] || {};
+      if (row.onboarding_completed) {
+        landing = '/dashboard';
         req.session.pzComplete = true;
+      } else {
+        landing = '/initialization';
+        if (!row.phase_zero_completed_at) {
+          delete req.session.pzComplete;
+        }
       }
-    } catch (pzErr) {
-      console.error('[auth] phase-zero redirect check skipped:', pzErr.message);
+
+      try {
+        const { setGateCookies } = require('../lib/gateCookies');
+        setGateCookies(res, {
+          ndaAccepted: Boolean(row.nda_accepted_at || row.onboarding_completed),
+          onboardingCompleted: Boolean(row.onboarding_completed)
+        });
+      } catch (cookieErr) {
+        console.warn('[auth] gate cookies skipped:', cookieErr && cookieErr.message);
+      }
+    } catch (gateErr) {
+      console.error('[auth] onboarding redirect check skipped:', gateErr.message);
+      // Fall back to legacy Phase Zero resume when the new column is unavailable.
+      try {
+        const pz = await pool.query(
+          'SELECT phase_zero_completed_at FROM users WHERE id = $1',
+          [user.id]
+        );
+        if (pz.rows[0] && !pz.rows[0].phase_zero_completed_at) {
+          landing = '/phase-zero';
+          delete req.session.pzComplete;
+        } else {
+          req.session.pzComplete = true;
+        }
+      } catch (pzErr) {
+        console.error('[auth] phase-zero redirect check skipped:', pzErr.message);
+      }
     }
   }
 
@@ -441,10 +471,14 @@ async function completeLogin(req, res, user) {
   });
 
   // Return JSON so the client does a full-page navigation.
-  // Admins land on /admin. Incomplete Phase Zero → /phase-zero. Else /app.
+  // Admins → /admin. Onboarded → /dashboard. Incomplete → /initialization.
   // A 303 redirect broke on DuckDuckGo Android because fetch's automatic
   // redirect following doesn't reliably include the Set-Cookie.
-  return res.json({ success: true, redirect: landing });
+  return res.json({
+    success: true,
+    redirect: landing,
+    redirectUrl: landing
+  });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1130,11 +1164,12 @@ router.post('/login', async (req, res) => {
 });
 
 router.post('/logout', (req, res) => {
+  clearGateCookies(res);
   applyPrivateCache(res);
   const cookieOpts = {
     path: '/',
     httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
+    secure: useSecureCookies(),
     sameSite: 'lax'
   };
   function finish(err) {
@@ -1283,8 +1318,25 @@ router.post('/forgot-password', async (req, res) => {
     const tokenId = inserted.rows[0].id;
 
     const resetUrl = `${passwordResetBaseUrl(req)}/reset-password.html?token=${token}`;
+    const localHost = String(req.get('host') || '').startsWith('localhost')
+      || String(req.get('host') || '').startsWith('127.0.0.1');
+
+    // Localhost: return the reset link in the response when email can't send,
+    // so destin/local testing does not depend on Resend delivery.
+    const respondLocalReset = (extra = {}) => {
+      console.log('[auth] local password reset link:', resetUrl);
+      return res.json({
+        success: true,
+        message: RESET_EMAIL_SENT,
+        resetUrl,
+        ...extra
+      });
+    };
 
     if (!emailConfigured()) {
+      if (localHost) {
+        return respondLocalReset({ emailSkipped: true });
+      }
       await pool.query('DELETE FROM password_reset_tokens WHERE id = $1', [tokenId]);
       console.error('POST /api/auth/forgot-password: RESEND_API_KEY is not set');
       return res.status(503).json({ error: 'We could not send the reset email. Please try again.' });
@@ -1321,20 +1373,27 @@ router.post('/forgot-password', async (req, res) => {
           `
       });
     } catch (emailErr) {
-      await pool.query('DELETE FROM password_reset_tokens WHERE id = $1', [tokenId]);
       console.error('Error sending reset email:', emailErr.message);
+      if (localHost) {
+        return respondLocalReset({ emailFailed: true });
+      }
+      await pool.query('DELETE FROM password_reset_tokens WHERE id = $1', [tokenId]);
       return res.status(503).json({ error: 'We could not send the reset email. Please try again.' });
     }
 
     if (!emailResult.sent) {
-      await pool.query('DELETE FROM password_reset_tokens WHERE id = $1', [tokenId]);
       console.error('Email send failed:', emailResult.error);
+      if (localHost) {
+        return respondLocalReset({ emailFailed: true });
+      }
+      await pool.query('DELETE FROM password_reset_tokens WHERE id = $1', [tokenId]);
       return res.status(503).json({ error: 'We could not send the reset email. Please try again.' });
     }
 
     res.json({
       success: true,
-      message: RESET_EMAIL_SENT
+      message: RESET_EMAIL_SENT,
+      ...(localHost ? { resetUrl } : {})
     });
   } catch (err) {
     console.error('POST /api/auth/forgot-password error:', err.message);
@@ -1425,7 +1484,13 @@ router.get('/me', async (req, res) => {
 
   try {
     const result = await pool.query(
-      'SELECT id, email, name, display_name, avatar_url, avatar_color, plan, paid_until, is_creator, is_admin, income_programs_blocked, promo_code_used, referral_code, affiliate_code, affiliate_tier, is_affiliate_disabled, created_at, promo_grace_started_at, promo_grace_expired, trial_used, trial_started_at, trial_expires_at, trial_plan_type, pricing_tier, business_path_type, survival_burn_cents, bucket_cert_completed FROM users WHERE id = $1',
+      `SELECT id, email, name, display_name, avatar_url, avatar_color, plan, paid_until,
+              is_creator, is_admin, income_programs_blocked, promo_code_used, referral_code,
+              affiliate_code, affiliate_tier, is_affiliate_disabled, created_at,
+              promo_grace_started_at, promo_grace_expired, trial_used, trial_started_at,
+              trial_expires_at, trial_plan_type, pricing_tier, business_path_type,
+              survival_burn_cents, bucket_cert_completed, nda_accepted_at, onboarding_completed
+       FROM users WHERE id = $1`,
       [req.session.userId]
     );
 
@@ -1455,12 +1520,21 @@ router.get('/me', async (req, res) => {
     const ndaRequired = now < NDA_LAUNCH_DATE && !creatorStatus;
     let ndaAccepted = !ndaRequired;
     if (ndaRequired) {
-      const ndaResult = await pool.query(
-        'SELECT id FROM nda_acceptances WHERE user_id = $1 AND nda_version = $2',
-        [user.id, NDA_VERSION]
-      );
-      ndaAccepted = ndaResult.rows.length > 0;
+      if (user.nda_accepted_at) {
+        ndaAccepted = true;
+      } else {
+        const ndaResult = await pool.query(
+          'SELECT id FROM nda_acceptances WHERE user_id = $1 AND nda_version = $2',
+          [user.id, NDA_VERSION]
+        );
+        ndaAccepted = ndaResult.rows.length > 0;
+      }
     }
+
+    // Creators / post-launch users skip first-login allocation setup.
+    const onboardingCompleted = !ndaRequired
+      ? true
+      : Boolean(user.onboarding_completed);
 
     // Check Family Incubator sub-account status (educational access only — Levels 1-3)
     const isIncubatorSub = !hasPro ? await hasIncubatorSubAccess(user.id) : false;
@@ -1487,6 +1561,8 @@ router.get('/me', async (req, res) => {
       }
     }
 
+    setGateCookies(res, { ndaAccepted, onboardingCompleted });
+
     return res.json({
       authenticated: true,
       user: {
@@ -1499,6 +1575,8 @@ router.get('/me', async (req, res) => {
         referral_code: user.referral_code || null,
         nda_required: ndaRequired,
         nda_accepted: ndaAccepted,
+        nda_accepted_at: user.nda_accepted_at || null,
+        onboarding_completed: onboardingCompleted,
         ...proFields,
         // Promo grace period info (used by frontend banner)
         promo_grace_active: graceStatus.active,
@@ -1733,7 +1811,7 @@ router.post('/2fa/verify', async (req, res) => {
           [userId, trustToken, trustExpiry]
         );
         res.cookie('facts_trust', trustToken, {
-          httpOnly: true, secure: process.env.NODE_ENV === 'production',
+          httpOnly: true, secure: useSecureCookies(),
           sameSite: 'lax', maxAge: 30 * 24 * 60 * 60 * 1000, path: '/'
         });
       }
@@ -1782,7 +1860,7 @@ router.post('/2fa/verify', async (req, res) => {
       );
       res.cookie('facts_trust', trustToken, {
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
+        secure: useSecureCookies(),
         sameSite: 'lax',
         maxAge: 30 * 24 * 60 * 60 * 1000,
         path: '/'

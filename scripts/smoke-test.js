@@ -244,6 +244,20 @@ async function testTransactions(testJar) {
 
   const firstCat = categories[0];
 
+  // Save permanent allocations (basic money loop: customize targets)
+  const allocPayload = {
+    allocations: categories.map((c) => ({
+      category_id: c.id,
+      percentage: parseFloat(c.percentage || 0)
+    }))
+  };
+  const saveAlloc = await api('PUT', '/api/allocations/permanent', allocPayload, testJar);
+  assert(
+    saveAlloc.status === 200,
+    'PUT /api/allocations/permanent → 200',
+    `status: ${saveAlloc.status} ${JSON.stringify(saveAlloc.data)}`
+  );
+
   // POST income
   const income = await api('POST', '/api/transactions',
     { type: 'income', amount: 1000, description: 'Smoke test income',
@@ -280,6 +294,29 @@ async function testTransactions(testJar) {
   const ids = txns.map(t => t.id);
   assert(ids.includes(incomeId),  'Income transaction in list');
   assert(ids.includes(expenseId), 'Expense transaction in list');
+
+  // Feedback: bucket-dashboard must reflect deposited/spent vs targets
+  const dash = await api('GET', '/api/mod_sweep/bucket-dashboard', null, testJar);
+  if (!assert(
+    dash.status === 200,
+    'GET /api/mod_sweep/bucket-dashboard → 200',
+    `status: ${dash.status} ${JSON.stringify(dash.data)}`
+  )) return;
+
+  const buckets = dash.data.buckets || {};
+  const bucketKeys = Object.keys(buckets);
+  assert(bucketKeys.length >= 6, 'Bucket dashboard has 6 FACTS buckets', `keys: ${bucketKeys.join(',')}`);
+
+  const depositedTotal = bucketKeys.reduce(
+    (sum, k) => sum + (parseInt(buckets[k].deposited_cents, 10) || 0),
+    0
+  );
+  const spentTotal = bucketKeys.reduce(
+    (sum, k) => sum + (parseInt(buckets[k].spent_cents, 10) || 0),
+    0
+  );
+  assert(depositedTotal > 0, 'Bucket dashboard shows deposited after income', `deposited_cents total: ${depositedTotal}`);
+  assert(spentTotal > 0, 'Bucket dashboard shows spent after expense', `spent_cents total: ${spentTotal}`);
 }
 
 async function testBills(testJar) {

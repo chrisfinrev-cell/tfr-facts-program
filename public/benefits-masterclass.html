@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Benefits Masterclass — Interactive Calculators | FACTS</title>
-  <meta name="description" content="Maximize your total rewards package with 6 interactive calculators. 401k, HSA, dental, education rebate, total comp, and 30-day action plan.">
+  <meta name="description" content="Maximize your total rewards package with 7 interactive calculators. Pretax paycheck impact, 401k match, HSA, dental, education rebate, total comp, and 30-day action plan.">
 
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231a1f2e'/%3E%3Ctext x='50%25' y='62%25' dominant-baseline='middle' text-anchor='middle' font-size='18' font-weight='bold' fill='%23c9a227'%3E%E2%82%A3%3C/text%3E%3C/svg%3E">
 
@@ -242,7 +242,7 @@
           Benefits Masterclass
         </h1>
         <p style="font-size: clamp(14px, 2vw, 17px); color: #9ca3af; max-width: 580px; line-height: 1.6; margin-bottom: 20px;">
-          Interactive calculators to accompany <strong style="color: #d1d5db;">Maximizing Your Total Rewards Package</strong>. Enter your real numbers — see your real money.
+          Interactive calculators to accompany <strong style="color: #d1d5db;">Maximizing Your Total Rewards Package</strong>. Enter your real numbers — see your real money, including pretax paycheck impact.
         </p>
 
         <!-- Progress indicator -->
@@ -250,7 +250,7 @@
           <div style="display: flex; gap: 8px; align-items: center;" id="proStatusBadge">
             <div class="skeleton" style="width: 80px; height: 24px;"></div>
           </div>
-          <div style="font-size: 13px; color: #4b5563;">6 calculators · Real-time results</div>
+          <div style="font-size: 13px; color: #4b5563;">7 calculators · Real-time results</div>
         </div>
       </div>
     </div>
@@ -265,7 +265,7 @@
             <span style="font-size:20px;">🎁</span>
             <div>
               <div style="font-size:13px; font-weight:700; color:#e8c96a;" id="benefitsBannerTitle">Benefits package connected</div>
-              <div style="font-size:12px; color:#6b7280; margin-top:2px;" id="benefitsBannerSub">All 6 calculators pre-filled with your real employer data</div>
+              <div style="font-size:12px; color:#6b7280; margin-top:2px;" id="benefitsBannerSub">All 7 calculators pre-filled with your real employer data</div>
             </div>
           </div>
           <a href="/document-vault" style="text-decoration:none; font-size:12px; color:#c9a227; font-weight:600; white-space:nowrap;">Update package →</a>
@@ -311,7 +311,7 @@
                 <span class="slide-badge">Slide 2</span>
               </div>
               <div style="font-weight: 700; font-size: 16px; color: #f1f5f9;">401(k) Match Calculator</div>
-              <div style="font-size: 12px; color: #6b7280; margin-top: 2px;">How much "free money" are you capturing vs. leaving behind?</div>
+              <div style="font-size: 12px; color: #6b7280; margin-top: 2px;">Pretax contributions + how much "free money" you're capturing vs. leaving behind</div>
             </div>
             <svg class="calc-toggle" id="toggle1" width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
           </div>
@@ -334,7 +334,7 @@
                 </div>
               </div>
               <div>
-                <label style="font-size: 12px; color: #9ca3af; display: block; margin-bottom: 6px;">Your Contribution %</label>
+                <label style="font-size: 12px; color: #9ca3af; display: block; margin-bottom: 6px;">Your Pretax Contribution %</label>
                 <div class="input-wrap input-with-suffix">
                   <input type="number" class="calc-input" id="k401_contrib_pct" value="3" min="0" max="100" step="0.5" oninput="calc401k()">
                   <span class="input-suffix">%</span>
@@ -376,17 +376,90 @@
           </div>
         </div>
 
-        <!-- CALCULATOR 2: HSA Wealth Projector -->
+        <!-- CALCULATOR 2: Pretax Paycheck Impact -->
+        <div class="card" id="card7">
+          <div class="calc-header" onclick="toggleCard(7)">
+            <div class="calc-icon" style="background: rgba(251,191,36,0.15); border: 1px solid rgba(251,191,36,0.25);">📉</div>
+            <div style="flex: 1; min-width: 0;">
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px;">
+                <div class="calc-num">2</div>
+                <span class="slide-badge">Pretax</span>
+              </div>
+              <div style="font-weight: 700; font-size: 16px; color: #f1f5f9;">Pretax Paycheck Impact</div>
+              <div style="font-size: 12px; color: #6b7280; margin-top: 2px;">401(k), HSA, FSA — what pretax really costs your take-home</div>
+            </div>
+            <svg class="calc-toggle" id="toggle7" width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+          </div>
+          <div class="calc-body" id="body7" style="display: none;">
+            <div class="divider" style="margin-top: 0;"></div>
+            <div class="section-label">Annual Pretax Contributions</div>
+            <div class="input-grid" style="margin-bottom: 20px;">
+              <div>
+                <label style="font-size: 12px; color: #9ca3af; display: block; margin-bottom: 6px;">Pretax 401(k)</label>
+                <div class="input-wrap input-with-prefix">
+                  <span class="input-prefix">$</span>
+                  <input type="number" class="calc-input" id="ptx_401k" value="6000" min="0" oninput="calcPretax()">
+                </div>
+              </div>
+              <div>
+                <label style="font-size: 12px; color: #9ca3af; display: block; margin-bottom: 6px;">Pretax HSA</label>
+                <div class="input-wrap input-with-prefix">
+                  <span class="input-prefix">$</span>
+                  <input type="number" class="calc-input" id="ptx_hsa" value="3850" min="0" oninput="calcPretax()">
+                </div>
+              </div>
+              <div>
+                <label style="font-size: 12px; color: #9ca3af; display: block; margin-bottom: 6px;">Pretax FSA</label>
+                <div class="input-wrap input-with-prefix">
+                  <span class="input-prefix">$</span>
+                  <input type="number" class="calc-input" id="ptx_fsa" value="1500" min="0" oninput="calcPretax()">
+                </div>
+              </div>
+              <div>
+                <label style="font-size: 12px; color: #9ca3af; display: block; margin-bottom: 6px;">Your Tax Bracket</label>
+                <div class="input-wrap input-with-suffix">
+                  <input type="number" class="calc-input" id="ptx_tax" value="22" min="10" max="37" step="1" oninput="calcPretax()">
+                  <span class="input-suffix">%</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="section-label">What Pretax Actually Costs</div>
+            <div class="output-grid" style="margin-bottom: 20px;">
+              <div class="stat-card">
+                <div class="stat-value" id="ptx_total">$0</div>
+                <div class="stat-label">Total Pretax Sheltered / yr</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-value stat-green" id="ptx_tax_saved">$0</div>
+                <div class="stat-label">Income Tax Saved / yr</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-value stat-red" id="ptx_apparent">$0</div>
+                <div class="stat-label">Looks Like a Pay Cut Of</div>
+              </div>
+              <div class="stat-card">
+                <div class="stat-value stat-blue" id="ptx_real">$0</div>
+                <div class="stat-label">Actual Take-Home Hit</div>
+              </div>
+            </div>
+
+            <div id="ptx_insight" style="padding: 14px 16px; border-radius: 0.75rem; background: rgba(251,191,36,0.08); border: 1px solid rgba(251,191,36,0.25); font-size: 13px; color: #fde68a; line-height: 1.5; margin-bottom: 8px;"></div>
+            <div style="font-size: 12px; color: #6b7280; line-height: 1.5;">Educational estimate using your federal bracket only — does not include FICA, state tax, or employer match. Not tax advice.</div>
+          </div>
+        </div>
+
+        <!-- CALCULATOR 3: HSA Wealth Projector -->
         <div class="card" id="card2">
           <div class="calc-header" onclick="toggleCard(2)">
             <div class="calc-icon" style="background: rgba(96,165,250,0.15); border: 1px solid rgba(96,165,250,0.2);">🏥</div>
             <div style="flex: 1; min-width: 0;">
               <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px;">
-                <div class="calc-num">2</div>
+                <div class="calc-num">3</div>
                 <span class="slide-badge">Slide 3</span>
               </div>
               <div style="font-weight: 700; font-size: 16px; color: #f1f5f9;">HSA Wealth Projector</div>
-              <div style="font-size: 12px; color: #6b7280; margin-top: 2px;">The triple tax advantage — see how it compounds</div>
+              <div style="font-size: 12px; color: #6b7280; margin-top: 2px;">Pretax contributions + the triple tax advantage — see how it compounds</div>
             </div>
             <svg class="calc-toggle" id="toggle2" width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
           </div>
@@ -480,7 +553,7 @@
             <div class="calc-icon" style="background: rgba(167,139,250,0.15); border: 1px solid rgba(167,139,250,0.2);">🦷</div>
             <div style="flex: 1; min-width: 0;">
               <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px;">
-                <div class="calc-num">3</div>
+                <div class="calc-num">4</div>
                 <span class="slide-badge">Slide 4</span>
               </div>
               <div style="font-weight: 700; font-size: 16px; color: #f1f5f9;">Dental/Vision Year-End Strategy</div>
@@ -552,7 +625,7 @@
             <div class="calc-icon" style="background: rgba(251,146,60,0.15); border: 1px solid rgba(251,146,60,0.2);">🎓</div>
             <div style="flex: 1; min-width: 0;">
               <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px;">
-                <div class="calc-num">4</div>
+                <div class="calc-num">5</div>
                 <span class="slide-badge">Slide 5</span>
               </div>
               <div style="font-weight: 700; font-size: 16px; color: #f1f5f9;">Education Rebate ROI Calculator</div>
@@ -642,7 +715,7 @@
             <div class="calc-icon" style="background: rgba(201,162,39,0.15); border: 1px solid rgba(201,162,39,0.3);">💼</div>
             <div style="flex: 1; min-width: 0;">
               <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px;">
-                <div class="calc-num">5</div>
+                <div class="calc-num">6</div>
                 <span class="slide-badge">Slide 6</span>
               </div>
               <div style="font-weight: 700; font-size: 16px; color: #f1f5f9;">Total Compensation Visualizer</div>
@@ -713,11 +786,11 @@
 
             <!-- Net Pay Illusion -->
             <div style="padding: 16px; border-radius: 0.75rem; background: rgba(201,162,39,0.08); border: 1px solid rgba(201,162,39,0.2); margin-bottom: 20px;">
-              <div style="font-weight: 600; font-size: 14px; color: #e8c96a; margin-bottom: 12px;">💡 Net Pay Illusion Calculator</div>
-              <div style="font-size: 13px; color: #9ca3af; margin-bottom: 12px;">Your 401k contribution doesn't cost as much as it looks — taxes reduce the hit.</div>
+              <div style="font-weight: 600; font-size: 14px; color: #e8c96a; margin-bottom: 12px;">💡 Pretax Net Pay Illusion</div>
+              <div style="font-size: 13px; color: #9ca3af; margin-bottom: 12px;">Pretax 401(k) contributions don't cost as much as they look — lower taxable income softens the paycheck hit.</div>
               <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
                 <div style="flex: 1; min-width: 160px;">
-                  <label style="font-size: 12px; color: #9ca3af; display: block; margin-bottom: 6px;">401k Contribution Amount</label>
+                  <label style="font-size: 12px; color: #9ca3af; display: block; margin-bottom: 6px;">Pretax 401(k) Contribution</label>
                   <div class="input-wrap input-with-prefix">
                     <span class="input-prefix">$</span>
                     <input type="number" class="calc-input" id="tc_401k_contrib" value="4000" min="0" oninput="calcTC()">
@@ -773,7 +846,7 @@
             <div class="calc-icon" style="background: rgba(52,211,153,0.15); border: 1px solid rgba(52,211,153,0.2);">🚀</div>
             <div style="flex: 1; min-width: 0;">
               <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px;">
-                <div class="calc-num">6</div>
+                <div class="calc-num">7</div>
                 <span class="slide-badge">Slide 7</span>
               </div>
               <div style="font-weight: 700; font-size: 16px; color: #f1f5f9;">30-Day Action Plan Savings Estimator</div>
@@ -967,7 +1040,7 @@
           // Open card 1 by default
           openCard(1);
           // Run all calculations
-          calc401k(); calcHSA(); calcDental(); calcEdu(); calcTC();
+          calc401k(); calcPretax(); calcHSA(); calcDental(); calcEdu(); calcTC();
         }
 
       } catch (err) {
@@ -1042,6 +1115,19 @@
         const matchValue = Math.round(salary * parseFloat(b.match_rate_percent) / 100 * parseFloat(b.match_max_percent) / 100);
         setInput('tc_401k', matchValue);
         setInput('tc_401k_contrib', salary * (parseFloat(b.employee_contribution_percent || 0) / 100));
+      }
+
+      // Pretax Paycheck Impact
+      if (salary && b.employee_contribution_percent != null) {
+        setInput('ptx_401k', Math.round(salary * parseFloat(b.employee_contribution_percent) / 100));
+      }
+      if (b.hsa_employee_contribution_cents != null) {
+        setInput('ptx_hsa', Math.round(b.hsa_employee_contribution_cents / 100));
+      }
+      if (b.fsa_contribution_cents != null) {
+        setInput('ptx_fsa', Math.round(b.fsa_contribution_cents / 100));
+      } else if (b.fsa_balance_cents != null) {
+        setInput('ptx_fsa', Math.round(b.fsa_balance_cents / 100));
       }
     }
 
@@ -1323,7 +1409,34 @@
     }
 
     // ═══════════════════════════════════════════════════════════════
-    // CALCULATOR 2: HSA Wealth Projector
+    // CALCULATOR 2: Pretax Paycheck Impact
+    // ═══════════════════════════════════════════════════════════════
+    function calcPretax() {
+      const k401 = num('ptx_401k');
+      const hsa = num('ptx_hsa');
+      const fsa = num('ptx_fsa');
+      const taxRate = num('ptx_tax') / 100;
+      const total = k401 + hsa + fsa;
+      const taxSaved = total * taxRate;
+      const realHit = total * (1 - taxRate);
+
+      set('ptx_total', fmt(total));
+      set('ptx_tax_saved', fmt(taxSaved));
+      set('ptx_apparent', fmt(total));
+      set('ptx_real', fmt(realHit));
+
+      let insight;
+      if (total <= 0) {
+        insight = 'Enter your pretax 401(k), HSA, and FSA amounts to see how much tax you shelter and what it really costs take-home pay.';
+      } else {
+        insight = `You shelter ${fmt(total)}/year pretax. At a ${Math.round(taxRate * 100)}% bracket, about ${fmt(taxSaved)} never hits taxable income — so the paycheck feels like ${fmt(realHit)}, not ${fmt(total)}.`;
+      }
+      set('ptx_insight', insight);
+      updatePlan();
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // CALCULATOR 3: HSA Wealth Projector
     // ═══════════════════════════════════════════════════════════════
     function calcHSA() {
       const contrib = num('hsa_contrib');

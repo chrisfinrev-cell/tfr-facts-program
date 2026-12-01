@@ -1,9 +1,23 @@
 /**
  * Persistent strike-through checklist items for forensic credit analyses.
+ * Empty-DB safe: ensure credit_analyses exists before the FK.
  */
 module.exports = {
   name: 'credit_audit_items',
   up: async (client) => {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS credit_analyses (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        ip_address VARCHAR(64),
+        status VARCHAR(32) NOT NULL DEFAULT 'processing',
+        analysis JSONB,
+        raw_text TEXT,
+        access_token TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
     await client.query(`
       CREATE TABLE IF NOT EXISTS credit_audit_items (
         id SERIAL PRIMARY KEY,

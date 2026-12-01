@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>FACTS — The Allocation Engine | factsmoney.com</title>
   <meta name="description" content="FACTS is the allocation engine: six buckets, paycheck in, surplus sweep, Sovereign Score. Education lives at thefinancialrevolution.net.">
   <script src="/tfr-host-gate.js"></script>
@@ -328,9 +328,9 @@
 
     <!-- Desktop CTAs -->
     <div class="hidden md:flex items-center gap-3">
-      <button id="pwa-header-install-btn" onclick="window.FACTS_PWA && window.FACTS_PWA.triggerInstall()" style="display:none; align-items:center; gap:6px; padding:0.5rem 1rem; border-radius:8px; font-size:0.82rem; font-weight:600; background:rgba(201,162,39,0.1); color:#c9a227; border:1px solid rgba(201,162,39,0.3); cursor:pointer; transition:all 0.2s; white-space:nowrap;">⬇ Install App</button>
-      <a href="https://app.factsmoney.com/login.html" class="nav-link px-4 py-2 rounded-lg" style="border:1px solid rgba(255,255,255,0.1);">Log In</a>
-      <a href="https://app.factsmoney.com/signup.html" class="btn-primary" style="padding:0.6rem 1.4rem; font-size:0.85rem;">Start Free →</a>
+      <button id="installAppBtn" class="install-btn" type="button" style="display: none;" title="Install FACTS as an app" aria-label="Install FACTS App">📱 Install FACTS App</button>
+      <a href="/login.html" class="nav-link px-4 py-2 rounded-lg" style="border:1px solid rgba(255,255,255,0.1);">Log In</a>
+      <a href="/signup.html" class="btn-primary" style="padding:0.6rem 1.4rem; font-size:0.85rem;">Start Free →</a>
     </div>
 
     <!-- Mobile hamburger -->
@@ -350,8 +350,8 @@
       <a href="/partners" class="nav-link py-3 border-b" style="border-color:rgba(255,255,255,0.06);">Partners</a>
       <a href="/about" class="nav-link py-3 border-b" style="border-color:rgba(255,255,255,0.06);">About</a>
       <div class="flex gap-3 pt-3">
-        <a href="https://app.factsmoney.com/login.html" class="flex-1 text-center py-2.5 rounded-lg text-sm font-medium" style="background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.1); color:#d1d5db;">Log In</a>
-        <a href="https://app.factsmoney.com/signup.html" class="flex-1 btn-primary justify-center" style="padding:0.6rem 1rem; font-size:0.85rem;">Start Free →</a>
+        <a href="/login.html" class="flex-1 text-center py-2.5 rounded-lg text-sm font-medium" style="background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.1); color:#d1d5db;">Log In</a>
+        <a href="/signup.html" class="flex-1 btn-primary justify-center" style="padding:0.6rem 1rem; font-size:0.85rem;">Start Free →</a>
       </div>
     </div>
   </div>
@@ -374,12 +374,12 @@
 
     <!-- Subheadline -->
     <p class="animate-up d3 text-base sm:text-lg text-gray-400 max-w-xl mx-auto mb-10 leading-relaxed">
-      Six allocation categories. Zero guilt. One path to financial freedom. FACTS replaces passive budgeting with active income allocation — so your money works <strong style="color:#e8c96a;">before</strong> you spend it.
+      Six allocation categories — Necessities 50%, then Reserve, Velocity, Growth, Lifestyle, and Legacy at 10% each. Transitioned surplus routes to Velocity. Track <strong style="color:#e8c96a;">Your Real Rate of Pay</strong> as you allocate. FACTS replaces passive budgeting with active income allocation — so your money works <strong style="color:#e8c96a;">before</strong> you spend it.
     </p>
 
     <!-- CTAs -->
     <div class="animate-up d4 flex flex-col sm:flex-row gap-4 justify-center items-center">
-      <a href="https://app.factsmoney.com/signup.html" class="btn-primary text-base" style="padding:0.9rem 2.25rem;">
+      <a href="/signup.html" class="btn-primary text-base" style="padding:0.9rem 2.25rem;">
         Start Free →
       </a>
       <a href="/facts-funnel" class="btn-secondary text-base" style="padding:0.9rem 2.25rem;">
@@ -403,7 +403,7 @@
       <div class="text-xs font-semibold tracking-[0.18em] uppercase mb-3" style="color:#c9a227;">This site · the engine</div>
       <h2 class="text-2xl text-white mb-3" style="font-family:'Instrument Serif',serif;">Allocate. Track. Sweep.</h2>
       <p class="text-gray-400 text-sm leading-relaxed mb-5">factsmoney.com is the FACTS operating system — six buckets, paycheck entry, Friday Sweep, Sovereign Score, and the live 12-level protocol.</p>
-      <a href="https://app.factsmoney.com/signup.html" class="btn-primary" style="padding:0.65rem 1.25rem; font-size:0.85rem;">Start Free →</a>
+      <a href="/signup.html" class="btn-primary" style="padding:0.65rem 1.25rem; font-size:0.85rem;">Start Free →</a>
     </div>
     <div class="feature-card">
       <div class="text-xs font-semibold tracking-[0.18em] uppercase mb-3" style="color:#c9a227;">Sister site · the school</div>
@@ -505,8 +505,8 @@
 
       <div class="feature-card">
         <div class="text-2xl mb-3">🧠</div>
-        <h3 class="font-bold text-white mb-2">AI Coach</h3>
-        <p class="text-gray-400 text-sm leading-relaxed">Your personal financial strategist, available 24/7. Gets smarter as it learns your allocation patterns.</p>
+        <h3 class="font-bold text-white mb-2">Allocation Coach</h3>
+        <p class="text-gray-400 text-sm leading-relaxed">Your personal financial strategist, grounded in FACTS allocation rules and your cash-flow patterns.</p>
       </div>
 
       <div class="feature-card">
@@ -559,7 +559,7 @@
     <a href="/bleed-calculator" class="btn-primary text-base" style="padding:0.9rem 2.25rem;">
       Calculate My Bleed →
     </a>
-    <a href="https://app.factsmoney.com/signup.html" class="btn-secondary text-base" style="padding:0.9rem 2.25rem;">
+    <a href="/signup.html" class="btn-secondary text-base" style="padding:0.9rem 2.25rem;">
       Create Free Account
     </a>
   </div>
@@ -576,7 +576,10 @@
       <a href="/tfr/">Education</a>
       <a href="/facts-funnel">Get Started</a>
     </div>
-    <p class="text-xs" style="color:rgba(255,255,255,0.2);">© 2026 Financial Revolution. All rights reserved.</p>
+    <p class="text-xs max-w-md text-center sm:text-right leading-relaxed" style="color:rgba(255,255,255,0.35);">
+      No Refunds. Cancel at end of month (EOM) UTC. Monthly audits run 1st–7th UTC. Notices are courtesy-only — reply STOP to opt out of SMS.
+      © 2026 Financial Revolution. All rights reserved.
+    </p>
   </div>
 </footer>
 

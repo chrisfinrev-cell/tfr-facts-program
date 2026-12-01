@@ -28,6 +28,7 @@
 
   var pages = [
     { href: tfrHref('library.html'), label: 'Library' },
+    { href: tfrHref('curriculum.html'), label: 'Curriculum' },
     { href: tfrHref('programs.html'), label: 'Programs' },
     { href: tfrHref('modules.html'), label: 'Modules' },
     { href: tfrHref('tools.html'), label: 'Tools' },
@@ -95,6 +96,7 @@
     '<p style="color:#6b7280;font-size:.85rem;line-height:1.6;margin:0;">Education, programs, modules, and public tools. The allocation engine lives on factsmoney.com.</p></div>',
     '<div><h4>Learn</h4><ul>',
     '<li><a href="' + tfrHref('library.html') + '">Education Library</a></li>',
+    '<li><a href="' + tfrHref('curriculum.html') + '">Curriculum</a></li>',
     '<li><a href="' + tfrHref('programs.html') + '">Programs</a></li>',
     '<li><a href="' + tfrHref('modules.html') + '">Modules</a></li>',
     '<li><a href="' + tfrHref('tools.html') + '">Tools</a></li>',

@@ -12,7 +12,9 @@ const fs = require('fs');
 const path = require('path');
 
 const prodEnv = path.join(__dirname, '..', '.env.production');
-require('dotenv').config({ path: fs.existsSync(prodEnv) ? prodEnv : undefined });
+require('../config/loadEnv')({
+  dotenvPath: fs.existsSync(prodEnv) ? prodEnv : undefined
+});
 
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) {

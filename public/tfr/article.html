@@ -27,6 +27,11 @@
     return;
   }
   document.title = item.title + ' — The Financial Revolution';
+  // Send signed-in users into their workspace (not signup). Day Zero → debts entry.
+  var applyPath = id === 'day-zero' ? '/app.html?tab=debts' : '/dashboard';
+  var applyHref = (window.TFR_NAV && TFR_NAV.appHref)
+    ? TFR_NAV.appHref(applyPath)
+    : applyPath;
   el.innerHTML =
     '<a href="library.html" class="muted" style="text-decoration:none;font-size:.85rem;">← Library</a>' +
     '<div class="eyebrow" style="margin-top:1rem;">' + item.type + ' · ' + item.read_time + '</div>' +
@@ -34,7 +39,7 @@
     '<h1>' + item.title + '</h1>' +
     '<div class="body">' + item.body + '</div>' +
     '<p style="margin-top:2.5rem;display:flex;flex-wrap:wrap;gap:.75rem;">' +
-      '<a class="btn btn-gold" href="https://app.factsmoney.com/signup.html">Apply this in FACTS</a>' +
+      '<a class="btn btn-gold" href="' + applyHref + '">Apply this in FACTS</a>' +
       '<a class="btn btn-ghost" href="library.html">More lessons</a>' +
     '</p>';
 })();

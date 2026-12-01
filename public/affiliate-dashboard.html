@@ -10,106 +10,278 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="FACTS">
   <link rel="apple-touch-icon" href="/icons/icon-192.png">
-  <title>Future Generations (Affiliate) — Financial Revolution</title>
+  <title>The Freedom Engine (Affiliate) — Financial Revolution</title>
   <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
   <style>
+    * { font-family: 'Inter', system-ui, sans-serif; box-sizing: border-box; }
+    body {
+      background: #0d1117 !important;
+      color: #e2e8f0;
+      min-height: 100vh;
+      margin: 0;
+    }
+
     @keyframes pulse-border {
       0%, 100% { border-color: #ef4444; }
       50% { border-color: #dc2626; }
     }
     .at-risk-card { animation: pulse-border 2s ease-in-out infinite; }
 
+    /* Remap light Tailwind surfaces → FACTS dark theme */
+    .bg-white, .bg-gray-50, .bg-blue-50, .bg-yellow-50, .bg-orange-50, .bg-red-50,
+    .bg-amber-50, .bg-violet-50, .bg-emerald-50, .bg-pink-50 {
+      background: linear-gradient(145deg, #13192a, #1a2235) !important;
+    }
+    .bg-gray-100 { background: rgba(255,255,255,0.06) !important; }
+    .bg-gray-300 { background: rgba(255,255,255,0.12) !important; }
+    .text-gray-900, .text-gray-800, .text-gray-700,
+    .text-blue-900, .text-blue-800, .text-yellow-900, .text-yellow-800,
+    .text-orange-900, .text-orange-800, .text-red-900, .text-red-800,
+    .text-amber-800, .text-amber-700, .text-amber-600,
+    .text-violet-800, .text-violet-700, .text-violet-600,
+    .text-emerald-800, .text-emerald-700, .text-emerald-600,
+    .text-pink-800, .text-pink-700, .text-pink-600 {
+      color: #e2e8f0 !important;
+    }
+    .text-gray-600, .text-gray-500, .text-gray-400 { color: #94a3b8 !important; }
+    .text-blue-600, .text-blue-700 { color: #60a5fa !important; }
+    .text-green-600 { color: #34d399 !important; }
+    .border-gray-200, .border-gray-100, .border-gray-300,
+    .border-blue-200, .border-yellow-400, .border-orange-400, .border-red-500,
+    .border-amber-200, .border-violet-200, .border-emerald-200, .border-pink-200 {
+      border-color: rgba(255,255,255,0.1) !important;
+    }
+    .shadow-sm { box-shadow: none !important; border: 1px solid rgba(255,255,255,0.07); }
+    .rounded-xl, .rounded-lg { border-color: rgba(255,255,255,0.07); }
+
+    header.aff-header {
+      background: rgba(13,17,23,0.96) !important;
+      border-bottom: 1px solid rgba(201,162,39,0.18);
+      backdrop-filter: blur(12px);
+    }
+    .gold-text {
+      background: linear-gradient(135deg, #c9a227 0%, #e8c96a 50%, #c9a227 100%);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;
+    }
+    .aff-card {
+      background: linear-gradient(145deg, #13192a, #1a2235) !important;
+      border: 1px solid rgba(255,255,255,0.08) !important;
+      border-radius: 1rem;
+    }
+    .btn-gold-join {
+      background: linear-gradient(135deg, #c9a227, #e8c96a) !important;
+      color: #0d1117 !important;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-gold-join:hover { opacity: 0.92; }
+    .btn-join-disabled {
+      background: rgba(255,255,255,0.08) !important;
+      color: #64748b !important;
+      cursor: not-allowed;
+    }
+
     /* Tier tree styles */
-    .tier-tree { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+    .tier-tree { font-family: 'Inter', system-ui, sans-serif; }
     .tier-node { transition: all 0.2s; }
-    .tier-connector { border-left: 2px solid #e5e7eb; margin-left: 20px; padding-left: 20px; }
+    .tier-connector { border-left: 2px solid rgba(255,255,255,0.12); margin-left: 20px; padding-left: 20px; }
     .tier-badge {
       display: inline-flex; align-items: center; gap: 4px;
       font-size: 11px; font-weight: 600; padding: 2px 8px;
       border-radius: 9999px; white-space: nowrap;
     }
-    .tier-1-badge { background: #fef3c7; color: #92400e; }
-    .tier-2-badge { background: #ede9fe; color: #5b21b6; }
-    .tier-3-badge { background: #dcfce7; color: #166534; }
-    .tier-4-badge { background: #dbeafe; color: #1e40af; }
-    .tier-5-badge { background: #fce7f3; color: #9d174d; }
+    .tier-1-badge { background: rgba(245,158,11,0.15); color: #fbbf24; border: 1px solid rgba(245,158,11,0.3); }
+    .tier-2-badge { background: rgba(139,92,246,0.15); color: #c4b5fd; border: 1px solid rgba(139,92,246,0.3); }
+    .tier-3-badge { background: rgba(16,185,129,0.15); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.3); }
+    .tier-4-badge { background: rgba(59,130,246,0.15); color: #93c5fd; border: 1px solid rgba(59,130,246,0.3); }
+    .tier-5-badge { background: rgba(236,72,153,0.15); color: #f9a8d4; border: 1px solid rgba(236,72,153,0.3); }
 
     .tier-colors { --t1: #f59e0b; --t2: #8b5cf6; --t3: #10b981; --t4: #3b82f6; --t5: #ec4899; }
+
+    /* Join-panel callouts */
+    .aff-callout-blue { background: rgba(59,130,246,0.08) !important; border: 1px solid rgba(59,130,246,0.25) !important; }
+    .aff-callout-yellow { background: rgba(201,162,39,0.08) !important; border: 1px solid rgba(201,162,39,0.35) !important; }
+    .aff-callout-muted { background: rgba(255,255,255,0.03) !important; border: 1px solid rgba(255,255,255,0.08) !important; }
+    .aff-tier-cell { background: rgba(255,255,255,0.03) !important; border: 1px solid rgba(255,255,255,0.1) !important; }
+
+    /* Ops-first layout */
+    .aff-ops-bar {
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+      padding: 10px 0 2px;
+    }
+    .aff-ops-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      padding: 12px 0 4px;
+    }
+    @media (max-width: 640px) {
+      .aff-ops-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .aff-ops-btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 12px 12px; border-radius: 8px; font-size: 13px; font-weight: 600;
+      text-decoration: none; border: 1px solid rgba(255,255,255,0.12);
+      background: rgba(255,255,255,0.04); color: #e2e8f0; cursor: pointer;
+      text-align: center; min-height: 44px;
+    }
+    .aff-ops-btn:hover { background: rgba(255,255,255,0.08); color: #fff; }
+    .aff-ops-btn.primary {
+      background: linear-gradient(135deg, #c9a227, #e8c96a); color: #0d1117;
+      border-color: transparent;
+    }
+    .aff-ops-btn.primary:hover { opacity: 0.92; }
+    .aff-account-chip {
+      margin-left: auto; font-size: 12px; color: #94a3b8;
+      padding: 6px 10px; border-radius: 999px;
+      border: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.03);
+      max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .aff-tier-strip {
+      display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px;
+      -webkit-overflow-scrolling: touch; scrollbar-width: thin;
+    }
+    .aff-tier-strip > .aff-tier-cell {
+      flex: 1 0 88px; min-width: 88px; text-align: center; padding: 10px 8px;
+      border-radius: 10px;
+    }
+    details.aff-fold {
+      border: 1px solid rgba(255,255,255,0.1); border-radius: 10px;
+      background: rgba(255,255,255,0.02); margin-bottom: 10px;
+    }
+    details.aff-fold > summary {
+      cursor: pointer; list-style: none; padding: 12px 14px;
+      font-size: 13px; font-weight: 700; color: #e8c96a;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    details.aff-fold > summary::-webkit-details-marker { display: none; }
+    details.aff-fold > summary::after { content: '▸'; color: #64748b; font-size: 12px; }
+    details.aff-fold[open] > summary::after { content: '▾'; }
+    details.aff-fold .aff-fold-body { padding: 0 14px 14px; }
+    .aff-auth-card input[type="email"] {
+      width: 100%; padding: 10px 12px; border-radius: 8px;
+      border: 1px solid rgba(255,255,255,0.15); background: #0d1117;
+      color: #e2e8f0; font-size: 14px;
+    }
+    .aff-auth-card input[type="email"]:focus {
+      outline: none; border-color: rgba(201,162,39,0.55);
+    }
   </style>
   <script defer src="/nav-bar.js"></script>
 </head>
-<body class="bg-gray-50 tier-colors">
+<body class="tier-colors">
   <div class="min-h-screen">
     <!-- Header -->
-    <header class="bg-white shadow-sm">
+    <header class="aff-header">
       <div class="max-w-6xl mx-auto px-4 py-4 sm:px-6 lg:px-8">
-        <div class="flex justify-between items-center">
+        <div class="flex justify-between items-start gap-4 flex-wrap">
           <div>
-            <h1 class="text-2xl font-bold text-gray-900" id="page-heading">🌿 Future Generations (Affiliate)</h1>
-            <p class="text-sm text-gray-500">Financial Revolution</p>
-          </div>
-          <div class="flex items-center gap-3">
-            <a href="/sovereign-dashboard" class="inline-flex items-center gap-1.5 text-sm font-semibold px-3 py-1.5 rounded-lg" style="background:rgba(201,162,39,0.1);color:#92400e;border:1px solid rgba(201,162,39,0.25);">⚔️ Sovereign Dashboard</a>
-            <a href="/" class="text-sm text-blue-600 hover:text-blue-800">← Back to App</a>
+            <p class="text-xs font-semibold uppercase tracking-wider text-emerald-400 mb-1">Growth &amp; distribution</p>
+            <h1 class="text-2xl font-bold gold-text" id="page-heading">The Freedom Engine (Affiliate)</h1>
+            <p class="text-sm text-slate-400 mt-1">Operate referrals, audit compliance, and payouts</p>
           </div>
         </div>
+        <div class="aff-ops-grid" id="aff-ops-bar" role="navigation" aria-label="Freedom Engine actions">
+          <a href="/freedom-engine/monthly-audit" class="aff-ops-btn primary" id="ops-audit-btn" title="Confirm income, bucket expenses, review 90-day alignment (1st–7th UTC)">Monthly Audit</a>
+          <a href="/sovereign-dashboard.html" class="aff-ops-btn" id="ops-command-btn" data-aff-nav="command" title="4×5 map, wallets, compliance shields">Command Center</a>
+          <a href="/affiliate-tree.html" class="aff-ops-btn" id="ops-tree-btn" data-aff-nav="tree" title="5-level downline tree">Team Tree</a>
+          <button type="button" class="aff-ops-btn" id="ops-refresh-btn" title="Reload balances and audit status on this dashboard">Refresh Data</button>
+          <a href="/affiliate-payout.html" class="aff-ops-btn" id="ops-payout-btn" data-aff-nav="payout" title="Open the payout workspace">Request Payout</a>
+          <a href="/affiliate-referral.html" class="aff-ops-btn" id="ops-link-btn" data-aff-nav="referral" title="Open your referral link workspace">Referral Link</a>
+        </div>
+        <div class="aff-ops-bar" style="padding-top:0;">
+          <span class="aff-account-chip hidden" id="aff-account-chip" title=""></span>
+        </div>
+        <p id="ops-feedback" class="hidden text-xs mt-2" style="color:#e8c96a;"></p>
       </div>
     </header>
 
-    <main class="max-w-6xl mx-auto px-4 py-8 sm:px-6 lg:px-8">
+    <main class="max-w-6xl mx-auto px-4 py-6 sm:px-6 lg:px-8">
+      <!-- Auth needed (session missing) -->
+      <div id="auth-needed" class="hidden">
+        <div class="aff-card aff-auth-card p-6 max-w-md mx-auto">
+          <h2 class="text-xl font-bold text-white mb-2">Sign in to operate</h2>
+          <p class="text-sm text-slate-400 mb-4">Use your FACTS account email, or log in so we can load your affiliate workspace automatically.</p>
+          <label class="block text-xs font-semibold text-slate-400 mb-1" for="auth-email-input">Email</label>
+          <input type="email" id="auth-email-input" placeholder="you@example.com" autocomplete="email">
+          <p id="auth-email-error" class="hidden text-sm text-rose-400 mt-2"></p>
+          <div class="flex gap-2 mt-4 flex-wrap">
+            <button type="button" id="auth-continue-btn" class="aff-ops-btn primary">Continue</button>
+            <a href="/login.html?next=/affiliate-dashboard.html" class="aff-ops-btn">Log in</a>
+          </div>
+        </div>
+      </div>
+
       <!-- Loading -->
       <div id="loading" class="text-center py-12">
-        <div class="inline-block animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
-        <p class="mt-4 text-gray-600">Loading your Future Generations data...</p>
+        <div class="inline-block animate-spin rounded-full h-12 w-12 border-b-2 border-amber-400"></div>
+        <p class="mt-4 text-slate-400">Loading your Freedom Engine data...</p>
       </div>
 
       <!-- Not Affiliate: FTC Disclosure + Join -->
       <div id="not-affiliate" class="hidden">
-        <div class="bg-white rounded-xl shadow-sm p-8 max-w-2xl mx-auto">
-          <div class="text-center mb-8">
-            <div class="text-5xl mb-4">🤝</div>
-            <h2 class="text-2xl font-bold text-gray-900 mb-2">Join Future Generations (Affiliate)</h2>
-            <p class="text-gray-600">Earn commissions on every subscription you refer — for as long as they stay subscribed.</p>
+        <div class="aff-card p-6 sm:p-8 max-w-2xl mx-auto">
+          <div class="mb-6">
+            <h2 class="text-2xl font-bold text-white mb-2">Join The Freedom Engine</h2>
+            <p class="text-slate-400 text-sm">Earn on every referred subscription — signup and renewals — while you stay active and audit-compliant.</p>
           </div>
 
-          <!-- Commission Rate Grid -->
-          <div class="grid grid-cols-5 gap-2 mb-6">
-            <div class="text-center p-3 bg-amber-50 rounded-lg border border-amber-200">
-              <div class="text-xs font-bold text-amber-800 mb-1">Tier 1</div>
-              <div class="text-xl font-bold text-amber-700">16%</div>
-              <div class="text-xs text-amber-600">Direct</div>
+          <!-- Commission Rate Strip (scrolls on narrow screens) -->
+          <div class="aff-tier-strip mb-3">
+            <div class="aff-tier-cell">
+              <div class="text-xs font-bold text-amber-300 mb-1">Tier 1</div>
+              <div class="text-xl font-bold text-amber-300">16%</div>
+              <div class="text-xs text-slate-400">Direct</div>
             </div>
-            <div class="text-center p-3 bg-violet-50 rounded-lg border border-violet-200">
-              <div class="text-xs font-bold text-violet-800 mb-1">Tier 2</div>
-              <div class="text-xl font-bold text-violet-700">8%</div>
-              <div class="text-xs text-violet-600">Level 2</div>
+            <div class="aff-tier-cell">
+              <div class="text-xs font-bold text-violet-300 mb-1">Tier 2</div>
+              <div class="text-xl font-bold text-violet-300">8%</div>
+              <div class="text-xs text-slate-400">Indirect</div>
             </div>
-            <div class="text-center p-3 bg-emerald-50 rounded-lg border border-emerald-200">
-              <div class="text-xs font-bold text-emerald-800 mb-1">Tier 3</div>
-              <div class="text-xl font-bold text-emerald-700">4%</div>
-              <div class="text-xs text-emerald-600">Level 3</div>
+            <div class="aff-tier-cell">
+              <div class="text-xs font-bold text-emerald-300 mb-1">Tier 3</div>
+              <div class="text-xl font-bold text-emerald-300">4%</div>
+              <div class="text-xs text-slate-400">Indirect</div>
             </div>
-            <div class="text-center p-3 bg-blue-50 rounded-lg border border-blue-200">
-              <div class="text-xs font-bold text-blue-800 mb-1">Tier 4</div>
-              <div class="text-xl font-bold text-blue-700">2%</div>
-              <div class="text-xs text-blue-600">Level 4</div>
+            <div class="aff-tier-cell">
+              <div class="text-xs font-bold text-blue-300 mb-1">Tier 4</div>
+              <div class="text-xl font-bold text-blue-300">2%</div>
+              <div class="text-xs text-slate-400">Indirect</div>
             </div>
-            <div class="text-center p-3 bg-pink-50 rounded-lg border border-pink-200">
-              <div class="text-xs font-bold text-pink-800 mb-1">Tier 5</div>
-              <div class="text-xl font-bold text-pink-700">1%</div>
-              <div class="text-xs text-pink-600">Level 5</div>
+            <div class="aff-tier-cell">
+              <div class="text-xs font-bold text-pink-300 mb-1">Tier 5</div>
+              <div class="text-xl font-bold text-pink-300">1%</div>
+              <div class="text-xs text-slate-400">Indirect</div>
             </div>
           </div>
-          <p class="text-center text-xs text-gray-500 mb-2">Same rate applies to initial signup <strong>and all renewals</strong>. Up to 5 levels deep, unlimited width.</p>
-          <p class="text-center text-xs mb-6" style="color:#d4af37;font-weight:600;">⭐ Full Capture Rule: If no one in your upline has filled Tiers 2–5, you capture all 5 levels = <strong>31% total</strong> on every referral.</p>
+          <p class="text-xs text-slate-400 mb-1">Same rate on signup <strong class="text-slate-200">and renewals</strong>. 5 tiers deep, unlimited width.</p>
+          <p class="text-xs mb-5" style="color:#e8c96a;font-weight:600;">Unassigned / inactive tiers roll up to the Company.</p>
 
-          <!-- ── Payout Timeline Visual ─────────────────────────────────── -->
-          <div style="background:#0d1117;border:1px solid rgba(212,175,55,0.3);border-radius:12px;padding:20px 18px;margin-bottom:24px;">
-            <h4 style="color:#d4af37;font-size:0.82rem;font-weight:800;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:16px;text-align:center;">📅 Payout Timeline &amp; Compliance Flow</h4>
+          <!-- Agree + Join (moved up for operable flow) -->
+          <div class="mb-4">
+            <label class="flex items-start gap-3 cursor-pointer">
+              <input type="checkbox" id="accept-terms" class="mt-1 h-4 w-4 rounded border-slate-600 bg-slate-900 flex-shrink-0 accent-amber-400">
+              <span class="text-sm text-slate-300">
+                I agree to the FTC disclosure, inactivity, and payment-failure terms below, and will disclose my affiliate relationship when promoting FACTS.
+              </span>
+            </label>
+          </div>
 
-            <!-- Row 1: Monthly Heartbeat Cycle -->
+          <button id="join-btn" disabled class="w-full btn-join-disabled px-6 py-3 rounded-lg font-semibold transition-all mb-5">
+            Join The Freedom Engine (Affiliate)
+          </button>
+
+          <details class="aff-fold">
+            <summary>Payout timeline &amp; compliance</summary>
+            <div class="aff-fold-body">
+          <div style="background:#0d1117;border:1px solid rgba(212,175,55,0.3);border-radius:12px;padding:16px 14px;">
+            <h4 style="color:#d4af37;font-size:0.82rem;font-weight:800;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:16px;text-align:center;">Payout Timeline &amp; Compliance Flow</h4>
+
+            <!-- Row 1: Monthly Audit Cycle -->
             <div style="margin-bottom:16px;">
-              <p style="font-size:0.72rem;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;">Monthly Heartbeat — Due by 7th of Every Month</p>
+              <p style="font-size:0.72rem;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;">Monthly Audit — Due by 7th of Every Month</p>
               <div style="display:flex;align-items:stretch;gap:0;overflow-x:auto;">
                 <div style="flex:1;min-width:70px;background:#1a2332;border:1px solid #1e293b;border-radius:8px 0 0 8px;padding:8px 10px;text-align:center;">
                   <div style="font-size:0.68rem;color:#64748b;">1st</div>
@@ -153,7 +325,7 @@
                 <div style="flex:1.5;background:rgba(212,175,55,0.12);border:2px solid rgba(212,175,55,0.4);padding:8px 10px;text-align:center;">
                   <div style="font-size:0.68rem;color:#d4af37;font-weight:700;">Day 31</div>
                   <div style="font-size:0.75rem;font-weight:700;color:#d4af37;margin-top:2px;">🔍 Integrity Check</div>
-                  <div style="font-size:0.62rem;color:#78716c;margin-top:1px;">Active sub + 3 heartbeats</div>
+                  <div style="font-size:0.62rem;color:#78716c;margin-top:1px;">Active sub + 3 monthly audits</div>
                 </div>
                 <div style="width:20px;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:0.7rem;">→</div>
                 <div style="flex:1;background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.35);border-radius:0 8px 8px 0;padding:8px 10px;text-align:center;">
@@ -196,60 +368,53 @@
               <p style="font-size:0.68rem;color:#64748b;text-align:center;margin-top:8px;">No auto-fill. Company placements (Slot 1) are merit-based, awarded via the Master Valve queue. Max 3 lifetime.</p>
             </div>
           </div>
+            </div>
+          </details>
           <!-- ── End Payout Timeline Visual ────────────────────────────── -->
 
-          <!-- Requirements -->
-          <div class="bg-blue-50 border border-blue-200 rounded-lg p-4 mb-6">
-            <h4 class="text-sm font-semibold text-blue-900 mb-2">Eligibility Requirements</h4>
-            <ul class="text-sm text-blue-800 space-y-1">
-              <li>✅ <strong>Must be 18 years or older</strong> (contractual requirement)</li>
+          <details class="aff-fold">
+            <summary>Eligibility &amp; age policy</summary>
+            <div class="aff-fold-body">
+          <div class="aff-callout-blue rounded-lg p-4 mb-3">
+            <h4 class="text-sm font-semibold text-blue-300 mb-2">Eligibility Requirements</h4>
+            <ul class="text-sm text-slate-300 space-y-1">
+              <li>✅ <strong class="text-white">Must be 18 years or older</strong> (contractual requirement)</li>
               <li>✅ Active paid subscription (Individual plan or higher)</li>
               <li>✅ Log in at least once every 60 days to keep status Active</li>
-              <li>✅ Complete monthly Heartbeat Audit (3 consecutive required for first release)</li>
+              <li>✅ Complete Monthly Audit (3 consecutive required for first release)</li>
               <li>✅ Minimum $50 approved balance to request payout</li>
-              <li>✅ <strong>30-Day Pending Wallet</strong> — commissions vest for 30 days after referral signup before release</li>
+              <li>✅ <strong class="text-white">30-Day Pending Wallet</strong> — commissions vest for 30 days after referral signup before release</li>
             </ul>
           </div>
-
-          <!-- Age Policy -->
-          <div class="bg-gray-50 border border-gray-200 rounded-lg p-4 mb-6">
-            <h4 class="text-sm font-semibold text-gray-900 mb-2">📋 Age Policy</h4>
-            <ul class="text-sm text-gray-700 space-y-1">
-              <li>• <strong>Free FACTS accounts:</strong> any age</li>
-              <li>• <strong>Paid subscriptions:</strong> payor must be 18+</li>
-              <li>• <strong>Minors:</strong> can use paid plans under an 18+ account holder</li>
-              <li>• <strong>Future Generations affiliate signup:</strong> 18+ (contractual requirement)</li>
+          <div class="aff-callout-muted rounded-lg p-4">
+            <h4 class="text-sm font-semibold text-white mb-2">Age Policy</h4>
+            <ul class="text-sm text-slate-300 space-y-1">
+              <li>• <strong class="text-white">Free FACTS accounts:</strong> any age</li>
+              <li>• <strong class="text-white">Paid subscriptions:</strong> payor must be 18+</li>
+              <li>• <strong class="text-white">Minors:</strong> can use paid plans under an 18+ account holder</li>
+              <li>• <strong class="text-white">The Freedom Engine affiliate signup:</strong> 18+ (contractual requirement)</li>
             </ul>
           </div>
+            </div>
+          </details>
 
-          <!-- FTC Disclosure (required) -->
-          <div class="bg-yellow-50 border-2 border-yellow-400 rounded-lg p-4 mb-6">
-            <h4 class="text-sm font-bold text-yellow-900 mb-2">⚖️ FTC Disclosure — Read Before Joining</h4>
-            <div class="text-xs text-yellow-800 space-y-2">
-              <p><strong>Educational Platform Disclaimer:</strong> FACTS is an educational intelligence platform. We do not provide licensed financial, legal, or tax advice. We do not guarantee specific outcomes. All strategies, including the FACTS methodology, are implemented at the user's sole risk as a private Peer-to-Peer resource.</p>
-              <p><strong>Material Connection:</strong> As a Financial Revolution affiliate, you earn commissions when people sign up for a paid plan using your referral link. You must clearly disclose this relationship whenever you promote Financial Revolution (e.g., "I earn a commission if you subscribe through my link").</p>
-              <p><strong>30-Day Pending Wallet:</strong> All commissions (startup and recurring) are tracked in real-time in your Pending Wallet. Funds vest for 30 days after referral signup before being eligible for release. On Day 31, the system runs a Full Integrity Check: active paid subscription, 3 consecutive monthly Heartbeat Audits completed, and good standing maintained. If all checks pass, funds move to your Approved balance.</p>
-              <p><strong>3:1 Merit Gate — Company Placements:</strong> You may receive a maximum of 3 company-gifted orphan placements over your lifetime (at Slots 1, 5, and 9), awarded only through merit-based queue progression. <strong>There is no auto-fill.</strong> Company placements are not automatic — they are merit-based rewards distributed through the Master Valve queue.</p>
-              <p><strong>Heartbeat Compliance &amp; 90-Day Cliff:</strong> Your monthly Heartbeat Audit is due by the 7th of each month. Miss the 7th and your commissions are locked in <strong>escrow</strong> starting the 8th — you can still complete late to release escrow instantly. Miss 3 consecutive heartbeats and your pending and escrowed commissions are <strong>permanently forfeited</strong> and rolled up to the Company Master Node. This 90-day cliff is irreversible.</p>
-              <p><strong>Inactivity Policy:</strong> If you do not log into Financial Revolution for 60 consecutive days, your affiliate status is automatically paused. No new commissions will accrue while paused. You can reactivate by logging back in.</p>
-              <p><strong>Payment Failure Grace Period:</strong> If your paid subscription payment fails, you have 21 days to resolve it. After 21 days, your pending commissions are permanently forfeited and affiliate status is revoked.</p>
-              <p><strong>Payout Options:</strong> Store credit: no fee. Bank withdrawal: standard Stripe processing fee applies (disclosed at time of payout).</p>
+          <details class="aff-fold" open>
+            <summary>FTC disclosure — required reading</summary>
+            <div class="aff-fold-body">
+          <div class="aff-callout-yellow rounded-lg p-4">
+            <div class="text-xs text-slate-300 space-y-2">
+              <p><strong class="text-amber-200">Educational Platform Disclaimer:</strong> FACTS is an educational intelligence platform. We do not provide licensed financial, legal, or tax advice. We do not guarantee specific outcomes. All strategies, including the FACTS methodology, are implemented at the user's sole risk as a private Peer-to-Peer resource.</p>
+              <p><strong class="text-amber-200">Material Connection:</strong> As a Financial Revolution affiliate, you earn commissions when people sign up for a paid plan using your referral link. You must clearly disclose this relationship whenever you promote Financial Revolution (e.g., "I earn a commission if you subscribe through my link").</p>
+              <p><strong class="text-amber-200">30-Day Pending Wallet:</strong> All commissions (startup and recurring) are tracked in real-time in your Pending Wallet. Funds vest for 30 days after referral signup before being eligible for release. On Day 31, the system runs a Full Integrity Check: active paid subscription, 3 consecutive Monthly Audits completed, and good standing maintained. If all checks pass, funds move to your Approved balance.</p>
+              <p><strong class="text-amber-200">3:1 Merit Gate — Company Placements:</strong> You may receive a maximum of 3 company-gifted orphan placements over your lifetime (at Slots 1, 5, and 9), awarded only through merit-based queue progression. <strong>There is no auto-fill.</strong> Company placements are not automatic — they are merit-based rewards distributed through the Master Valve queue.</p>
+              <p><strong class="text-amber-200">Monthly Audit Compliance &amp; 90-Day Cliff:</strong> Your Monthly Audit is due by the 7th of each month. Miss the 7th and your commissions are locked in <strong>escrow</strong> starting the 8th — you can still complete late to release escrow instantly. Miss 3 consecutive Monthly Audits and your pending and escrowed commissions are <strong>permanently forfeited</strong> and rolled up to the Company Master Node. This 90-day cliff is irreversible.</p>
+              <p><strong class="text-amber-200">Inactivity Policy:</strong> If you do not log into Financial Revolution for 60 consecutive days, your affiliate status is automatically paused. No new commissions will accrue while paused. You can reactivate by logging back in.</p>
+              <p><strong class="text-amber-200">Payment Failure Grace Period:</strong> If your paid subscription payment fails, you have 21 days to resolve it. After 21 days, your pending commissions are permanently forfeited and affiliate status is revoked.</p>
+              <p><strong class="text-amber-200">Payout Options:</strong> Store credit: no fee. Bank withdrawal: standard Stripe processing fee applies (disclosed at time of payout).</p>
             </div>
           </div>
-
-          <!-- Agree + Join -->
-          <div class="mb-6">
-            <label class="flex items-start gap-3 cursor-pointer">
-              <input type="checkbox" id="accept-terms" class="mt-1 h-4 w-4 text-blue-600 rounded border-gray-300 flex-shrink-0">
-              <span class="text-sm text-gray-700">
-                I have read and agree to the <strong>FTC disclosure requirements</strong>, the inactivity policy, and the payment failure terms above. I understand I must disclose my affiliate relationship when promoting Financial Revolution.
-              </span>
-            </label>
-          </div>
-
-          <button id="join-btn" disabled class="w-full bg-gray-300 text-gray-500 cursor-not-allowed px-6 py-3 rounded-lg font-semibold transition-all">
-            Join Future Generations (Affiliate)
-          </button>
+            </div>
+          </details>
 
           <!-- Enable button on checkbox -->
           <script>
@@ -257,10 +422,10 @@
               const btn = document.getElementById('join-btn');
               if (this.checked) {
                 btn.disabled = false;
-                btn.className = 'w-full bg-blue-600 text-white hover:bg-blue-700 cursor-pointer px-6 py-3 rounded-lg font-semibold transition-all';
+                btn.className = 'w-full btn-gold-join px-6 py-3 rounded-lg font-semibold transition-all mb-5';
               } else {
                 btn.disabled = true;
-                btn.className = 'w-full bg-gray-300 text-gray-500 cursor-not-allowed px-6 py-3 rounded-lg font-semibold transition-all';
+                btn.className = 'w-full btn-join-disabled px-6 py-3 rounded-lg font-semibold transition-all mb-5';
               }
             });
           </script>
@@ -321,14 +486,14 @@
         </div>
 
         <!-- Activity Status Banner -->
-        <div id="paused-warning" class="hidden bg-orange-50 border-2 border-orange-400 rounded-lg p-6">
+        <div id="paused-warning" class="hidden rounded-lg p-6" style="background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.35);">
           <div class="flex items-start gap-3">
             <span class="text-2xl flex-shrink-0">⏸️</span>
             <div>
-              <h3 class="text-lg font-semibold text-orange-900">Future Generations Status: Paused</h3>
-              <p class="mt-1 text-sm text-orange-800">Your Future Generations account is paused due to inactivity (no login in 60+ days). <strong>No new commissions are accruing.</strong> Already-approved balances are still available for payout.</p>
-              <p class="mt-2 text-sm text-orange-800">To reactivate: simply log into Financial Revolution. Your status will automatically return to Active within 24 hours.</p>
-              <a href="/login.html" class="mt-3 inline-block bg-orange-600 text-white px-4 py-2 rounded-md text-sm font-medium hover:bg-orange-700">
+              <h3 class="text-lg font-semibold text-amber-300">The Freedom Engine Status: Paused</h3>
+              <p class="mt-1 text-sm text-slate-300">Your Freedom Engine account is paused due to inactivity (no login in 60+ days). <strong class="text-white">No new commissions are accruing.</strong> Already-approved balances are still available for payout.</p>
+              <p class="mt-2 text-sm text-slate-400">To reactivate: simply log into Financial Revolution. Your status will automatically return to Active within 24 hours.</p>
+              <a href="/login.html" class="mt-3 inline-block px-4 py-2 rounded-md text-sm font-medium" style="background:rgba(245,158,11,0.2);color:#fbbf24;border:1px solid rgba(245,158,11,0.4);">
                 Log In to Reactivate
               </a>
             </div>
@@ -341,30 +506,30 @@
             <div class="flex items-start gap-3">
               <span class="text-2xl flex-shrink-0" id="heartbeat-icon">🏛️</span>
               <div>
-                <h3 class="font-bold" style="color:#d4af37;" id="heartbeat-banner-title">Monthly Heartbeat Required</h3>
+                <h3 class="font-bold" style="color:#d4af37;" id="heartbeat-banner-title">Monthly Audit Required</h3>
                 <p class="text-sm text-gray-300 mt-0.5" id="heartbeat-banner-desc">Complete your FACTS Allocation Audit to stay in good standing.</p>
               </div>
             </div>
             <a href="/affiliate-heartbeat.html"
                class="flex-shrink-0 px-4 py-2 rounded-lg text-sm font-bold text-center"
                style="background:#d4af37;color:#0a0f1a;white-space:nowrap;">
-              Complete Heartbeat →
+              Complete Monthly Audit →
             </a>
           </div>
         </div>
 
         <!-- Grace Period Warning -->
-        <div id="grace-warning" class="hidden bg-red-50 border-2 border-red-500 rounded-lg p-6 at-risk-card">
+        <div id="grace-warning" class="hidden rounded-lg p-6 at-risk-card" style="background:rgba(239,68,68,0.08);border:1px solid rgba(239,68,68,0.4);">
           <div class="flex items-start">
             <div class="flex-shrink-0">
-              <svg class="h-6 w-6 text-red-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <svg class="h-6 w-6 text-rose-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
               </svg>
             </div>
             <div class="ml-3 flex-1">
-              <h3 class="text-lg font-semibold text-red-900">⚠️ Payment Issue — Future Generations Status at Risk</h3>
-              <p class="mt-2 text-sm text-red-800" id="grace-message"></p>
-              <a href="/pricing.html" class="mt-3 inline-block bg-red-600 text-white px-4 py-2 rounded-md text-sm font-medium hover:bg-red-700">
+              <h3 class="text-lg font-semibold text-rose-300">⚠️ Payment Issue — The Freedom Engine Status at Risk</h3>
+              <p class="mt-2 text-sm text-slate-300" id="grace-message"></p>
+              <a href="/pricing.html" class="mt-3 inline-block px-4 py-2 rounded-md text-sm font-medium" style="background:rgba(239,68,68,0.2);color:#fca5a5;border:1px solid rgba(239,68,68,0.4);">
                 Update Payment Now
               </a>
             </div>
@@ -385,57 +550,57 @@
         <!-- Status + Balance Cards -->
         <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
           <!-- Status -->
-          <div class="bg-white rounded-lg shadow-sm p-5">
+          <div class="aff-card p-5">
             <div class="flex items-center justify-between mb-2">
-              <h3 class="text-sm font-medium text-gray-500">Status</h3>
+              <h3 class="text-sm font-medium text-slate-400">Status</h3>
               <span class="text-xl" id="status-icon">✅</span>
             </div>
-            <p class="text-xl font-bold capitalize" id="affiliate-status">Active</p>
-            <p class="text-xs text-gray-500 mt-1" id="status-sub">Earning commissions</p>
+            <p class="text-xl font-bold capitalize text-white" id="affiliate-status">Active</p>
+            <p class="text-xs text-slate-400 mt-1" id="status-sub">Earning commissions</p>
           </div>
 
           <!-- Pending Balance (30-Day Vesting) -->
-          <div class="bg-white rounded-lg shadow-sm p-5" id="pending-balance-card">
+          <div class="aff-card p-5" id="pending-balance-card">
             <div class="flex items-center justify-between mb-2">
-              <h3 class="text-sm font-medium text-gray-500">Pending Balance</h3>
+              <h3 class="text-sm font-medium text-slate-400">Pending Balance</h3>
               <span class="text-xl">⏳</span>
             </div>
-            <p class="text-2xl font-bold text-gray-900" id="pending-balance">$0.00</p>
-            <p class="text-xs text-gray-500 mt-1">30-Day Vesting Period</p>
+            <p class="text-2xl font-bold text-white" id="pending-balance">$0.00</p>
+            <p class="text-xs text-slate-400 mt-1">30-Day Vesting Period</p>
             <!-- Countdown timer — populated by JS -->
-            <p class="text-xs font-semibold mt-2 hidden" id="vesting-countdown" style="color:#d4af37;"></p>
+            <p class="text-xs font-semibold mt-2 hidden" id="vesting-countdown" style="color:#e8c96a;"></p>
             <!-- Vesting progress bar -->
             <div class="mt-2 hidden" id="vesting-progress-wrap">
-              <div class="flex justify-between text-xs text-gray-400 mb-1">
+              <div class="flex justify-between text-xs text-slate-500 mb-1">
                 <span>Day <span id="vesting-day-current">0</span></span>
                 <span>Day 30</span>
               </div>
-              <div class="w-full bg-gray-100 rounded-full h-1.5">
-                <div id="vesting-progress-bar" class="h-1.5 rounded-full transition-all" style="background:#d4af37;width:0%"></div>
+              <div class="w-full rounded-full h-1.5" style="background:rgba(255,255,255,0.08);">
+                <div id="vesting-progress-bar" class="h-1.5 rounded-full transition-all" style="background:#c9a227;width:0%"></div>
               </div>
-              <p class="text-xs text-gray-400 mt-1" id="vesting-release-date"></p>
+              <p class="text-xs text-slate-500 mt-1" id="vesting-release-date"></p>
             </div>
           </div>
 
           <!-- Approved Balance -->
-          <div class="bg-white rounded-lg shadow-sm p-5">
+          <div class="aff-card p-5">
             <div class="flex items-center justify-between mb-2">
-              <h3 class="text-sm font-medium text-gray-500">Approved Balance</h3>
+              <h3 class="text-sm font-medium text-slate-400">Approved Balance</h3>
               <span class="text-xl">✅</span>
             </div>
-            <p class="text-2xl font-bold text-green-600" id="approved-balance">$0.00</p>
-            <p class="text-xs text-gray-500 mt-1">Ready for payout</p>
-            <p class="text-xs text-gray-400 mt-1" id="next-payout-date"></p>
+            <p class="text-2xl font-bold text-emerald-400" id="approved-balance">$0.00</p>
+            <p class="text-xs text-slate-400 mt-1">Ready for payout</p>
+            <p class="text-xs text-slate-500 mt-1" id="next-payout-date"></p>
           </div>
 
           <!-- Lifetime Earnings -->
-          <div class="bg-white rounded-lg shadow-sm p-5">
+          <div class="aff-card p-5">
             <div class="flex items-center justify-between mb-2">
-              <h3 class="text-sm font-medium text-gray-500">Lifetime Earnings</h3>
+              <h3 class="text-sm font-medium text-slate-400">Lifetime Earnings</h3>
               <span class="text-xl">💎</span>
             </div>
-            <p class="text-2xl font-bold text-blue-600" id="lifetime-earnings">$0.00</p>
-            <p class="text-xs text-gray-500 mt-1">All-time commissions</p>
+            <p class="text-2xl font-bold text-sky-400" id="lifetime-earnings">$0.00</p>
+            <p class="text-xs text-slate-400 mt-1">All-time commissions</p>
           </div>
         </div>
 
@@ -444,8 +609,8 @@
           <div class="flex items-center gap-3 flex-wrap">
             <span class="text-xl">🏛️</span>
             <div class="flex-1">
-              <p class="text-sm font-bold" style="color:#d4af37;">Vesting Gate: Heartbeat Audits Required</p>
-              <p class="text-xs text-gray-400 mt-0.5">Complete <strong id="heartbeats-remaining">3</strong> consecutive monthly Heartbeat Audits to unlock your first release on Day 31.</p>
+              <p class="text-sm font-bold" style="color:#d4af37;">Vesting Gate: Monthly Audits Required</p>
+              <p class="text-xs text-gray-400 mt-0.5">Complete <strong id="heartbeats-remaining">3</strong> consecutive Monthly Audits to unlock your first release on Day 31.</p>
             </div>
             <div class="flex items-center gap-1" id="heartbeat-dots">
               <!-- Filled by JS: ●●● or ○●● etc -->
@@ -471,11 +636,11 @@
               <div style="text-align:center;background:rgba(59,130,246,0.08);border:1px solid rgba(59,130,246,0.2);border-radius:6px;padding:8px 4px;"><div style="font-size:0.62rem;color:#1e40af;font-weight:700;">T4</div><div style="font-size:1.1rem;font-weight:800;color:#3b82f6;">2%</div></div>
               <div style="text-align:center;background:rgba(236,72,153,0.08);border:1px solid rgba(236,72,153,0.2);border-radius:6px;padding:8px 4px;"><div style="font-size:0.62rem;color:#9d174d;font-weight:700;">T5</div><div style="font-size:1.1rem;font-weight:800;color:#ec4899;">1%</div></div>
             </div>
-            <div style="font-size:0.75rem;color:#d4af37;font-weight:600;text-align:center;margin-bottom:10px;">Full Capture Rule: 31% total if no overrides in upline</div>
+            <div style="font-size:0.75rem;color:#d4af37;font-weight:600;text-align:center;margin-bottom:10px;">Earn up to 16% direct + 8% / 4% / 2% / 1% to qualified upline. Unassigned tiers → Company.</div>
 
             <!-- Key rules list -->
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:0.76rem;">
-              <div style="background:#111827;border-radius:6px;padding:8px 10px;"><span style="color:#d4af37;font-weight:700;">📅 Heartbeat:</span><span style="color:#94a3b8;"> Due by 7th of month</span></div>
+              <div style="background:#111827;border-radius:6px;padding:8px 10px;"><span style="color:#d4af37;font-weight:700;">📅 Monthly Audit:</span><span style="color:#94a3b8;"> Due by 7th of month</span></div>
               <div style="background:#111827;border-radius:6px;padding:8px 10px;"><span style="color:#f59e0b;font-weight:700;">🔒 Miss 7th:</span><span style="color:#94a3b8;"> Commissions → Escrow (still yours — complete late to unlock)</span></div>
               <div style="background:#111827;border-radius:6px;padding:8px 10px;"><span style="color:#ef4444;font-weight:700;">💥 3 Misses:</span><span style="color:#94a3b8;"> 90-Day Cliff — Forfeited → Company Master Node</span></div>
               <div style="background:#111827;border-radius:6px;padding:8px 10px;"><span style="color:#10b981;font-weight:700;">⏳ Day 31:</span><span style="color:#94a3b8;"> Integrity Check → Released to Approved Balance</span></div>
@@ -506,8 +671,8 @@
         <div id="phase-panels-section" class="hidden">
           <div class="flex items-center justify-between mb-4">
             <div>
-              <h3 class="text-lg font-semibold text-gray-900">🗺️ 4×5 Phase Progression</h3>
-              <p class="text-sm text-gray-500">Build 4 legs per phase, 5 levels deep. Each phase unlocks when all 4 legs reach Level 5.</p>
+              <h3 class="text-lg font-semibold text-white">🗺️ 4×5 Phase Progression</h3>
+              <p class="text-sm text-slate-400">Build 4 legs per phase, 5 levels deep. Each phase unlocks when all 4 legs reach Level 5.</p>
             </div>
             <div id="phase-orphan-queue" class="hidden text-xs font-medium px-3 py-1.5 rounded-lg" style="background:rgba(16,185,129,0.1);color:#10b981;border:1px solid rgba(16,185,129,0.3);">
               ⏳ In orphan queue — slot <span id="phase-next-slot">—</span>
@@ -527,12 +692,12 @@
         <!-- Certification Gate Section -->
         <div id="cert-gate-section">
 
-          <!-- AI Sweep Alerts — shown when Plaid finds undeclared institutions -->
+          <!-- Account Sweep Alerts — shown when Plaid finds undeclared institutions -->
           <div id="sweep-alerts-container" class="hidden rounded-xl p-5" style="background:rgba(245,158,11,0.08);border:2px solid rgba(245,158,11,0.5);">
             <div class="flex items-start gap-3">
               <span class="text-2xl flex-shrink-0">🔍</span>
               <div class="flex-1">
-                <h3 class="font-bold text-base" style="color:#92400e;">AI Sweep — Undeclared Accounts Detected</h3>
+                <h3 class="font-bold text-base" style="color:#92400e;">Account Sweep — Undeclared Accounts Detected</h3>
                 <p class="text-sm text-amber-800 mt-1">We noticed transactions to financial institutions not yet linked to your profile. To maintain your Sovereign Certification, acknowledge each one below — mark as Closed/Inactive or link it via Plaid.</p>
                 <div id="sweep-alerts-list" class="mt-3 space-y-2"></div>
               </div>
@@ -548,7 +713,7 @@
                   <div class="w-11 h-11 rounded-full bg-red-100 flex items-center justify-center text-2xl flex-shrink-0">🔒</div>
                   <div>
                     <h3 class="text-lg font-bold text-gray-900">Referral Link: <span class="text-red-600">LOCKED</span></h3>
-                    <p class="text-xs text-gray-500 mt-0.5">Complete your Sovereign Certification to unlock your Future Generations recruiting link</p>
+                    <p class="text-xs text-gray-500 mt-0.5">Complete your Sovereign Certification to unlock your The Freedom Engine recruiting link</p>
                   </div>
                 </div>
                 <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-red-100 text-red-700 border border-red-200 flex-shrink-0">
@@ -594,7 +759,7 @@
                       ✅ All 5 Gates Complete
                     </span>
                   </div>
-                  <p class="text-sm mt-1" style="color:#92400e;">Your referral link is active. You're authorized to build Future Generations.</p>
+                  <p class="text-sm mt-1" style="color:#92400e;">Your referral link is active. You're authorized to build The Freedom Engine.</p>
                 </div>
               </div>
               <div id="cert-date-display" class="text-xs font-medium text-right flex-shrink-0" style="color:#b45309;"></div>
@@ -634,14 +799,14 @@
               <div class="font-bold">1%</div>
             </div>
           </div>
-          <p class="text-xs text-blue-200 mt-2">Same rate on initial signup <em>and</em> all recurring renewals. Up to 5 levels deep.</p>
+          <p class="text-xs text-blue-200 mt-2">Earn up to 16% on direct referrals, plus 8% / 4% / 2% / 1% across qualified active upline tiers. Unassigned or inactive tiers roll up to the Company.</p>
         </div>
 
         <!-- Payout Section -->
-        <div class="bg-white rounded-lg shadow-sm p-6">
+        <div id="payout-section" class="bg-white rounded-lg shadow-sm p-6">
           <div class="flex items-start justify-between flex-wrap gap-4">
             <div>
-              <h3 class="text-lg font-semibold text-gray-900">💸 Request Payout</h3>
+              <h3 class="text-lg font-semibold text-gray-900">Request Payout</h3>
               <p class="text-sm text-gray-500 mt-1">Minimum $50.00 · Net-30 on approved balance</p>
               <p class="text-xs text-gray-400 mt-1">Approved on 1st → Available 1st of following month. Bank withdrawal: Stripe fee applies.</p>
             </div>
@@ -779,50 +944,289 @@
   </div>
 
   <script>
-    // ── Brand name auto-transitions to "Future Generations" on Jan 1, 2027 ──
+    // ── Brand name auto-transitions to "The Freedom Engine" on Jan 1, 2027 ──
     const FUTURE_GENERATIONS_TRANSITION_DATE = new Date('2027-01-01');
     const BRAND_NAME = new Date() >= FUTURE_GENERATIONS_TRANSITION_DATE
-      ? 'Future Generations'
-      : 'Future Generations (Affiliate)';
+      ? 'The Freedom Engine'
+      : 'The Freedom Engine (Affiliate)';
+
+    function setOpsFeedback(msg) {
+      const el = document.getElementById('ops-feedback');
+      if (!el) return;
+      if (!msg) {
+        el.classList.add('hidden');
+        el.textContent = '';
+        return;
+      }
+      el.textContent = msg;
+      el.classList.remove('hidden');
+    }
+
+    function dashboardIsVisible() {
+      const dash = document.getElementById('dashboard');
+      return Boolean(dash && !dash.classList.contains('hidden') && dash.style.display !== 'none');
+    }
+
+    async function ensureDashboardLoaded() {
+      if (dashboardIsVisible()) return true;
+      setOpsFeedback('Loading affiliate workspace…');
+      if (!userEmail) {
+        await bootstrapAffiliateWorkspace();
+      } else {
+        await loadDashboard();
+      }
+      if (!dashboardIsVisible()) {
+        setOpsFeedback(
+          'Workspace is not loaded yet. Fix the load error above (or Switch account), then try again.'
+        );
+        return false;
+      }
+      setOpsFeedback('');
+      return true;
+    }
+
+    function scrollToSection(id, reveal) {
+      const el = document.getElementById(id);
+      if (!el) {
+        setOpsFeedback('That section is not on this page yet.');
+        return;
+      }
+      if (reveal) {
+        el.style.display = '';
+        el.classList.remove('hidden');
+      }
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
 
     // Apply brand name to page title and main heading on load
     document.addEventListener('DOMContentLoaded', function () {
       document.title = BRAND_NAME + ' — Financial Revolution';
       const heading = document.getElementById('page-heading');
-      if (heading) heading.textContent = '🌿 ' + BRAND_NAME;
+      if (heading) heading.textContent = BRAND_NAME;
+
+      // Carry known email into Command Center / Team Tree so those pages never re-prompt Sign In.
+      function withIdentityQuery(href) {
+        const email = (userEmail || localStorage.getItem('user_email') || '').trim().toLowerCase();
+        if (!email.includes('@')) return href;
+        const join = href.indexOf('?') >= 0 ? '&' : '?';
+        return href + join + 'email=' + encodeURIComponent(email);
+      }
+      ['ops-command-btn', 'ops-tree-btn', 'ops-audit-btn', 'ops-payout-btn', 'ops-link-btn'].forEach(function (id) {
+        const el = document.getElementById(id);
+        if (!el || el.tagName !== 'A') return;
+        el.addEventListener('click', function (e) {
+          const next = withIdentityQuery(el.getAttribute('href') || el.href);
+          if (next === el.getAttribute('href')) return;
+          e.preventDefault();
+          window.location.href = next;
+        });
+      });
+
+      const refreshBtn = document.getElementById('ops-refresh-btn');
+      if (refreshBtn) {
+        refreshBtn.addEventListener('click', async function () {
+          setOpsFeedback('Refreshing affiliate data on this dashboard…');
+          await bootstrapAffiliateWorkspace();
+          if (dashboardIsVisible()) {
+            setOpsFeedback('Data refreshed — balances, referrals, and audit status updated.');
+            setTimeout(function () { setOpsFeedback(''); }, 2500);
+          } else {
+            setOpsFeedback('Refresh finished, but the workspace still could not load. Check the message below.');
+          }
+        });
+      }
+
+      const continueBtn = document.getElementById('auth-continue-btn');
+      const emailInput = document.getElementById('auth-email-input');
+      if (continueBtn) continueBtn.addEventListener('click', continueWithEmail);
+      if (emailInput) {
+        emailInput.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter') continueWithEmail();
+        });
+      }
+      void bootstrapAffiliateWorkspace().then(function () {
+        applyFocusFromUrl();
+      });
     });
+
+    function applyFocusFromUrl() {
+      const params = new URLSearchParams(window.location.search);
+      const focus = (params.get('focus') || '').toLowerCase();
+      const hash = (window.location.hash || '').replace(/^#/, '');
+
+      if (focus === 'holding-tank' || hash === 'holding-tank-banner') {
+        if (!dashboardIsVisible()) {
+          setOpsFeedback(
+            'Holding tank appears after the affiliate workspace loads. Fix any load error, then reopen this link.'
+          );
+          return;
+        }
+        const tank = document.getElementById('holding-tank-banner');
+        if (tank) {
+          tank.classList.remove('hidden');
+          tank.style.display = '';
+          tank.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          setOpsFeedback('Orphan holding tank / Master Valve section.');
+        }
+        return;
+      }
+
+      if (focus === 'payout' || hash === 'payout-section') {
+        const email = (userEmail || localStorage.getItem('user_email') || '').trim().toLowerCase();
+        const q = email.includes('@') ? ('?email=' + encodeURIComponent(email)) : '';
+        window.location.href = '/affiliate-payout.html' + q;
+        return;
+      }
+
+      if (focus === 'referral' || hash === 'referral-link-section') {
+        const email = (userEmail || localStorage.getItem('user_email') || '').trim().toLowerCase();
+        const q = email.includes('@') ? ('?email=' + encodeURIComponent(email)) : '';
+        window.location.href = '/affiliate-referral.html' + q;
+      }
+    }
 
     const TIER_COLORS = ['amber', 'violet', 'emerald', 'blue', 'pink'];
     const TIER_RATES = [16, 8, 4, 2, 1];
 
-    let userEmail = localStorage.getItem('user_email');
-    if (!userEmail) {
-      userEmail = prompt('Enter your email to access affiliate dashboard:');
-      if (userEmail) localStorage.setItem('user_email', userEmail);
+    let userEmail = null;
+
+    const WORKSPACE_PANELS = ['loading', 'auth-needed', 'not-affiliate', 'dashboard'];
+
+    function showEl(id) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.classList.remove('hidden');
+      el.style.display = '';
+    }
+    function hideEl(id) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.classList.add('hidden');
+      el.style.display = 'none';
+    }
+    function showOnlyPanel(id) {
+      WORKSPACE_PANELS.forEach(function (panelId) {
+        if (panelId === id) showEl(panelId);
+        else hideEl(panelId);
+      });
     }
 
-    if (!userEmail) {
-      document.getElementById('loading').innerHTML = '<p class="text-red-600">Email required to access dashboard</p>';
-    } else {
+    function setAccountChip(email) {
+      const chip = document.getElementById('aff-account-chip');
+      if (!chip) return;
+      if (!email) {
+        chip.classList.add('hidden');
+        chip.textContent = '';
+        return;
+      }
+      chip.classList.remove('hidden');
+      chip.textContent = email;
+      chip.title = email;
+    }
+
+    function showAuthNeeded(prefill) {
+      showOnlyPanel('auth-needed');
+      const input = document.getElementById('auth-email-input');
+      if (input && prefill) input.value = prefill;
+      setAccountChip('');
+    }
+
+    function continueWithEmail() {
+      const input = document.getElementById('auth-email-input');
+      const err = document.getElementById('auth-email-error');
+      const raw = (input && input.value ? input.value : '').trim().toLowerCase();
+      if (!raw || !raw.includes('@')) {
+        if (err) {
+          err.textContent = 'Enter a valid email to continue.';
+          err.classList.remove('hidden');
+        }
+        return;
+      }
+      if (err) err.classList.add('hidden');
+      localStorage.setItem('user_email', raw);
+      userEmail = raw;
+      setAccountChip(userEmail);
+      showOnlyPanel('loading');
+      const loading = document.getElementById('loading');
+      if (loading) {
+        loading.innerHTML =
+          '<div class="inline-block animate-spin rounded-full h-12 w-12 border-b-2 border-amber-400"></div><p class="mt-4 text-slate-400">Loading your Freedom Engine data...</p>';
+      }
       loadDashboard();
+    }
+
+    async function resolveUserEmail() {
+      const params = new URLSearchParams(window.location.search);
+      const fromQuery = (params.get('email') || '').trim().toLowerCase();
+      if (fromQuery.includes('@')) {
+        localStorage.setItem('user_email', fromQuery);
+        return fromQuery;
+      }
+
+      try {
+        const meRes = await fetch('/api/auth/me', { credentials: 'include' });
+        if (meRes.ok) {
+          const me = await meRes.json();
+          const sessionEmail =
+            (me && me.user && me.user.email) ||
+            me.email ||
+            null;
+          if (me && me.authenticated && sessionEmail) {
+            localStorage.setItem('user_email', String(sessionEmail).toLowerCase());
+            return String(sessionEmail).toLowerCase();
+          }
+        }
+      } catch (_) {
+        /* fall through */
+      }
+
+      const stored = (localStorage.getItem('user_email') || '').trim().toLowerCase();
+      if (stored.includes('@')) return stored;
+      return null;
+    }
+
+    async function bootstrapAffiliateWorkspace() {
+      const loading = document.getElementById('loading');
+      if (loading) {
+        loading.innerHTML =
+          '<div class="inline-block animate-spin rounded-full h-12 w-12 border-b-2 border-amber-400"></div><p class="mt-4 text-slate-400">Loading your Freedom Engine data...</p>';
+      }
+      showOnlyPanel('loading');
+      userEmail = await resolveUserEmail();
+      if (!userEmail) {
+        showAuthNeeded('');
+        return;
+      }
+      setAccountChip(userEmail);
+      await loadDashboard();
     }
 
     async function loadDashboard() {
       try {
-        const response = await fetch(`/api/affiliate/dashboard?email=${encodeURIComponent(userEmail)}`);
+        if (!userEmail) {
+          showAuthNeeded('');
+          return;
+        }
+        showOnlyPanel('loading');
+        setAccountChip(userEmail);
+
+        const response = await fetch(
+          `/api/affiliate/dashboard?email=${encodeURIComponent(userEmail)}`,
+          { credentials: 'include' }
+        );
 
         if (response.status === 404) {
-          document.getElementById('loading').classList.add('hidden');
-          document.getElementById('not-affiliate').classList.remove('hidden');
+          showOnlyPanel('not-affiliate');
           setupJoinButton();
           return;
         }
 
-        if (!response.ok) throw new Error('Failed to load dashboard');
+        if (!response.ok) {
+          throw new Error('Failed to load dashboard (' + response.status + ')');
+        }
 
         const data = await response.json();
-        document.getElementById('loading').classList.add('hidden');
-        document.getElementById('dashboard').classList.remove('hidden');
+        showOnlyPanel('dashboard');
 
         populateDashboard(data);
         loadTierTree();
@@ -832,7 +1236,28 @@
         loadFamilyFrozenBanner(); // Family Plan frozen commission banner
       } catch (err) {
         console.error('Dashboard load error:', err);
-        document.getElementById('loading').innerHTML = `<p class="text-red-600">Error: ${err.message}</p>`;
+        showOnlyPanel('loading');
+        const loading = document.getElementById('loading');
+        if (loading) {
+          loading.innerHTML =
+            '<p class="text-rose-400">Error: ' +
+            (err && err.message ? err.message : String(err)) +
+            '</p>' +
+            '<div class="flex gap-2 justify-center mt-4 flex-wrap">' +
+            '<button type="button" class="aff-ops-btn primary" id="aff-retry-btn">Try again</button>' +
+            '<button type="button" class="aff-ops-btn" id="aff-switch-account-btn">Switch account</button>' +
+            '</div>';
+          const retry = document.getElementById('aff-retry-btn');
+          const switchBtn = document.getElementById('aff-switch-account-btn');
+          if (retry) retry.addEventListener('click', function () { void bootstrapAffiliateWorkspace(); });
+          if (switchBtn) {
+            switchBtn.addEventListener('click', function () {
+              localStorage.removeItem('user_email');
+              userEmail = null;
+              showAuthNeeded('');
+            });
+          }
+        }
       }
     }
 
@@ -863,12 +1288,12 @@
           banner.style.background = 'rgba(239,68,68,0.08)';
           title.style.color = '#ef4444';
           title.textContent = 'Commissions on Compliance Hold';
-          desc.textContent = `You missed your ${s.complianceHoldMonth || 'previous'} Heartbeat. Complete this month's audit to lift the hold and release held commissions.`;
+          desc.textContent = `You missed your ${s.complianceHoldMonth || 'previous'} Monthly Audit. Complete this month's audit to lift the hold and release held commissions.`;
           banner.classList.remove('hidden');
         } else if (s.withinWindow) {
           // Active window — prompt to complete
           const dl = s.daysLeft;
-          title.textContent = `Complete Your ${s.monthLabel} Heartbeat`;
+          title.textContent = `Complete Your ${s.monthLabel} Monthly Audit`;
           desc.textContent = `${dl} day${dl !== 1 ? 's' : ''} remaining in the compliance window (1st–7th).`;
           if (dl <= 2) {
             icon.textContent = '⚠️';
@@ -1003,8 +1428,15 @@
         }
       }
 
-      // Referral link
-      document.getElementById('referral-link').value = affiliate.referral_link;
+      // Referral link — always wire for the Referral Link ops card
+      const referralInput = document.getElementById('referral-link');
+      if (referralInput) referralInput.value = affiliate.referral_link || '';
+      const referralSection = document.getElementById('referral-link-section');
+      if (referralSection && affiliate.referral_link) {
+        referralSection.dataset.readyLink = affiliate.referral_link;
+        referralSection.style.display = 'block';
+        referralSection.classList.remove('hidden');
+      }
 
       // Stats
       document.getElementById('total-referrals').textContent = stats.total_referrals;
@@ -1018,7 +1450,7 @@
         const daysRemaining = Math.ceil((new Date(affiliate.grace_period_ends_at) - new Date()) / (1000 * 60 * 60 * 24));
         document.getElementById('grace-warning').classList.remove('hidden');
         document.getElementById('grace-message').textContent =
-          `Your paid subscription payment failed. You have ${daysRemaining} day${daysRemaining !== 1 ? 's' : ''} remaining to resolve payment, or your pending commissions will be permanently forfeited and Future Generations status revoked.`;
+          `Your paid subscription payment failed. You have ${daysRemaining} day${daysRemaining !== 1 ? 's' : ''} remaining to resolve payment, or your pending commissions will be permanently forfeited and The Freedom Engine status revoked.`;
       }
 
       // Stripe Connect status
@@ -1545,7 +1977,7 @@
             throw new Error(error.error || 'Failed to join');
           }
 
-          alert('Welcome to Future Generations! 🌱 Your referral link is ready.');
+          alert('Welcome to The Freedom Engine! 🌱 Your referral link is ready.');
           location.reload();
         } catch (err) {
           alert('Error: ' + err.message);
@@ -1567,10 +1999,11 @@
 
         const { status, certificationDate, isCertified, gates, sweepAlerts } = certification;
 
-        // ── Show/hide referral link section ──
+        // Keep referral link available for the Referral Link ops card.
+        // Certification badge/checklist still reflect gate status.
         const refSection = document.getElementById('referral-link-section');
-        if (refSection) {
-          refSection.style.display = isCertified ? 'block' : 'none';
+        if (refSection && isCertified) {
+          refSection.style.display = 'block';
         }
 
         if (isCertified) {
@@ -1589,7 +2022,7 @@
           renderCertChecklist(gates);
         }
 
-        // ── AI Sweep Alerts ──
+        // ── Account Sweep Alerts ──
         if (sweepAlerts && sweepAlerts.length > 0) {
           renderSweepAlerts(sweepAlerts);
         }

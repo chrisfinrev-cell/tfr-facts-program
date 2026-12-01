@@ -2,8 +2,8 @@
 
 /**
  * Strict, fail-closed auth environment assertions.
- * Refuse to boot unless NODE_ENV, SESSION_SECRET, DATABASE_URL,
- * and Twilio Verify credentials are present and valid.
+ * Refuse to boot unless NODE_ENV, SESSION_SECRET, DATABASE_URL
+ * (or FACTS_DATABASE_URL), and Twilio Verify credentials are present and valid.
  *
  * Also enforces BETA_MODE financial safety (no live Stripe keys).
  */
@@ -65,6 +65,20 @@ function validateBetaEnvironment(env) {
     process.exit(1);
   }
 
+  // Soft warning — money-critical modules are ignored by betaFeatureFlags, but operators should clean env.
+  const disabled = String(e.BETA_DISABLED_MODULES || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const moneyCritical = ['mod_sweep', 'mod_income', 'mod_ledger'];
+  const blocked = disabled.filter((id) => moneyCritical.includes(id));
+  if (blocked.length) {
+    console.warn(
+      `[envCheck] WARNING: BETA_DISABLED_MODULES includes money-critical module(s): ${blocked.join(', ')}. ` +
+      'These stay enabled (bucket-dashboard / FACTS money loop). Remove them from the env list.'
+    );
+  }
+
   return true;
 }
 
@@ -91,10 +105,12 @@ function validateAuthEnvironment(env) {
     }
   }
 
-  if (isBlank(e.DATABASE_URL)) {
-    errors.push('DATABASE_URL is required.');
-  } else if (!/^postgres(ql)?:\/\//i.test(String(e.DATABASE_URL).trim())) {
-    errors.push('DATABASE_URL must be a postgres:// or postgresql:// connection string.');
+  // Prefer FACTS_DATABASE_URL; DATABASE_URL is filled by config/dbUrls.applyDatabaseUrlAliases().
+  const dbUrl = String(e.DATABASE_URL || e.FACTS_DATABASE_URL || '').trim();
+  if (isBlank(dbUrl)) {
+    errors.push('FACTS_DATABASE_URL or DATABASE_URL is required.');
+  } else if (!/^postgres(ql)?:\/\//i.test(dbUrl)) {
+    errors.push('FACTS_DATABASE_URL / DATABASE_URL must be a postgres:// or postgresql:// connection string.');
   }
 
   if (
@@ -119,7 +135,57 @@ function validateAuthEnvironment(env) {
   return true;
 }
 
+/**
+ * Production-only hardening checks (warn or fail-closed for critical gaps).
+ */
+function validateProductionSecurity(env) {
+  const e = env || process.env;
+  const nodeEnv = String(e.NODE_ENV || '').trim().toLowerCase();
+  if (nodeEnv !== 'production') return true;
+
+  const warnings = [];
+  const errors = [];
+
+  const dbUrl = String(e.DATABASE_URL || '');
+  if (dbUrl && !/sslmode=(require|verify-full|verify-ca)/i.test(dbUrl) && !/neon\.tech/i.test(dbUrl)) {
+    warnings.push('DATABASE_URL should include sslmode=require (or verify-full) in production.');
+  }
+
+  if (isBlank(e.CORS_ORIGIN)) {
+    warnings.push(
+      'CORS_ORIGIN is unset — falling back to built-in production allowlist. Set CORS_ORIGIN to your frontend domain(s).'
+    );
+  }
+
+  if (!isBlank(e.JWT_SECRET)) {
+    const jwt = String(e.JWT_SECRET).trim();
+    if (jwt.length < 64) {
+      errors.push('JWT_SECRET must be at least 64 characters in production.');
+    }
+    if (WEAK_SECRETS.has(jwt) || WEAK_SECRETS.has(jwt.toLowerCase())) {
+      errors.push('JWT_SECRET is a known insecure default.');
+    }
+  } else {
+    warnings.push('JWT_SECRET is unset — Bearer JWT routes will fail if used.');
+  }
+
+  for (const w of warnings) {
+    console.warn('[envCheck]', w);
+  }
+
+  if (errors.length) {
+    console.error('[envCheck] Refusing to start — production security failed closed:');
+    for (const err of errors) {
+      console.error('  -', err);
+    }
+    process.exit(1);
+  }
+
+  return true;
+}
+
 module.exports = {
   validateAuthEnvironment,
-  validateBetaEnvironment
+  validateBetaEnvironment,
+  validateProductionSecurity
 };

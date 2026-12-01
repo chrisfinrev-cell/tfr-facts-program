@@ -117,13 +117,20 @@ routes.get('/catalog', asyncRoute(async function (req, res) {
   if (type && catalog[type]) {
     return res.json({ ok: true, type: type, items: catalog[type] });
   }
+  let curriculum = catalog.curriculum || null;
+  try {
+    curriculum = require('../../public/tfr/curriculum-data.js');
+  } catch (e) {
+    // optional — static curriculum.html still loads curriculum-data.js in the browser
+  }
   res.json({
     ok: true,
     brand: catalog.brand,
     library: catalog.library,
     programs: catalog.programs,
     modules: catalog.modules,
-    tools: catalog.tools
+    tools: catalog.tools,
+    curriculum: curriculum || catalog.curriculum || null
   });
 }));
 

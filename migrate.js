@@ -22,9 +22,12 @@
  *     }
  *   };
  */
+require('./config/loadEnv')();
+
 const { Pool } = require('pg');
 const fs = require('fs');
 const path = require('path');
+const { ensureAuthSchema } = require('./lib/ensureAuthSchema');
 
 // Graceful skip when DATABASE_URL is missing (platform env var issue).
 // All migrations are idempotent — they'll run on the next successful deploy.
@@ -53,6 +56,9 @@ async function migrate() {
 
     // 2. Core tables (idempotent - safe to run every time)
     await runCoreMigrations(client);
+
+    // 2b. Auth/users columns required by later folder migrations (empty-DB safe)
+    await ensureAuthSchema(pool);
 
     // 3. Run migrations from migrations/ folder
     await runFolderMigrations(client);
@@ -135,13 +141,12 @@ async function runFolderMigrations(client) {
     console.log(`Running migration: ${name}`);
 
     try {
-      await client.query('BEGIN');
+      // No outer BEGIN: some migrations use .catch(() => {}) on optional ALTERs
+      // or nest their own transactions. An outer txn would abort on swallowed errors.
       await migration.up(client);
       await client.query('INSERT INTO _migrations (name) VALUES ($1)', [name]);
-      await client.query('COMMIT');
       console.log(`Migration complete: ${name}`);
     } catch (err) {
-      await client.query('ROLLBACK');
       throw new Error(`Migration failed (${name}): ${err.message}`);
     }
   }

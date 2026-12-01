@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Downline Tree — Freedom Engine | FACTS</title>
+  <meta name="theme-color" content="#0d1117">
+  <link rel="manifest" href="/manifest.json">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <script defer src="/nav-bar.js"></script>
+  <style>
+    * { font-family: 'Inter', system-ui, sans-serif; box-sizing: border-box; }
+    body { background: #0d1117; color: #e2e8f0; margin: 0; min-height: 100vh; }
+    .gold-text {
+      background: linear-gradient(135deg, #c9a227, #e8c96a, #c9a227);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;
+    }
+    .card {
+      background: linear-gradient(145deg, #13192a, #1a2235);
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 1rem;
+    }
+    .stat {
+      background: rgba(255,255,255,0.03);
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 0.875rem;
+      padding: 1rem;
+      text-align: center;
+    }
+    .node {
+      display: flex; align-items: center; gap: 0.75rem;
+      border-radius: 0.75rem; padding: 0.7rem 1rem;
+      border: 1px solid rgba(255,255,255,0.1);
+      background: rgba(255,255,255,0.03);
+      margin-bottom: 0.4rem;
+    }
+    .node-ghost {
+      border-style: dashed; opacity: 0.7;
+      background: rgba(107,114,128,0.08);
+    }
+    .badge {
+      font-size: 0.68rem; font-weight: 700; padding: 0.15rem 0.5rem;
+      border-radius: 999px; white-space: nowrap;
+    }
+    .bar-track { background: rgba(255,255,255,0.08); border-radius: 999px; height: 8px; overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 999px; }
+  </style>
+</head>
+<body>
+  <header style="border-bottom:1px solid rgba(201,162,39,0.18);background:rgba(13,17,23,0.96);">
+    <div class="max-w-5xl mx-auto px-4 py-5 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <p class="text-xs font-semibold uppercase tracking-wider text-emerald-400 mb-1">Freedom Engine</p>
+        <h1 class="text-2xl font-bold gold-text">🌲 Downline / Tree Visualization</h1>
+        <p class="text-sm text-slate-400 mt-1">5-level tier tree, downline counts, and organization depth</p>
+      </div>
+      <div class="flex gap-2">
+        <a href="/affiliate-dashboard.html" class="text-sm font-semibold px-3 py-1.5 rounded-lg"
+           style="background:rgba(16,185,129,0.12);color:#6ee7b7;border:1px solid rgba(16,185,129,0.3);text-decoration:none;">
+          Affiliate dashboard →
+        </a>
+        <a href="/freedom-engine" class="text-sm text-slate-400 hover:text-white" style="text-decoration:none;padding:0.4rem 0.75rem;">
+          ← Freedom Engine
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-5xl mx-auto px-4 py-8 space-y-5">
+    <div id="loading" class="card p-10 text-center text-slate-400">Loading your organization tree…</div>
+    <div id="auth-needed" class="card p-8 text-center hidden">
+      <p class="text-white font-semibold mb-2">Account needed</p>
+      <p class="text-sm text-slate-400 mb-4">Open Team Tree from The Freedom Engine dashboard (it passes your account automatically).</p>
+      <a href="/affiliate-dashboard.html" class="inline-block px-4 py-2 rounded-lg font-semibold"
+         style="background:linear-gradient(135deg,#c9a227,#e8c96a);color:#0d1117;text-decoration:none;">← Affiliate dashboard</a>
+    </div>
+    <div id="content" class="hidden space-y-5">
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div class="stat">
+          <div class="text-xs text-slate-500 mb-1">Total members</div>
+          <div id="total-members" class="text-2xl font-extrabold text-white">—</div>
+        </div>
+        <div class="stat">
+          <div class="text-xs text-slate-500 mb-1">Active levels</div>
+          <div id="active-levels" class="text-2xl font-extrabold text-emerald-300">—</div>
+        </div>
+        <div class="stat">
+          <div class="text-xs text-slate-500 mb-1">Your level</div>
+          <div id="my-level" class="text-2xl font-extrabold text-amber-300">—</div>
+        </div>
+        <div class="stat">
+          <div class="text-xs text-slate-500 mb-1">Account</div>
+          <div id="my-email" class="text-sm font-semibold text-slate-200 truncate">—</div>
+        </div>
+      </div>
+
+      <div class="card p-5">
+        <h2 class="text-sm font-semibold text-white mb-3">Members by tier</h2>
+        <div id="by-level" class="space-y-2 text-sm text-slate-400">No depth data yet.</div>
+      </div>
+
+      <div class="card p-5">
+        <div class="flex items-center justify-between mb-4">
+          <h2 class="text-sm font-semibold text-white">Organization tree</h2>
+          <button id="refresh-btn" type="button" class="text-xs font-semibold px-3 py-1.5 rounded-lg"
+                  style="background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);color:#94a3b8;cursor:pointer;">
+            ↻ Refresh
+          </button>
+        </div>
+        <div id="tree-empty" class="hidden text-center py-10 text-slate-500">
+          <div class="text-3xl mb-2">🌱</div>
+          <p class="font-medium text-slate-300">No downline yet</p>
+          <p class="text-sm mt-1">Share your referral link from the Affiliate dashboard to start building.</p>
+        </div>
+        <div id="tree-nodes"></div>
+      </div>
+    </div>
+  </main>
+
+  <script src="/js/session-identity.js"></script>
+  <script>
+    const TIER_COLORS = ['#f59e0b', '#8b5cf6', '#10b981', '#3b82f6', '#ec4899'];
+    const TIER_RATES = [16, 8, 4, 2, 1];
+    let userEmail = null;
+
+    function show(id) { document.getElementById(id).classList.remove('hidden'); }
+    function hide(id) { document.getElementById(id).classList.add('hidden'); }
+
+    function resolveEmailLocally() {
+      const params = new URLSearchParams(window.location.search);
+      const fromQuery = (params.get('email') || '').trim().toLowerCase();
+      if (fromQuery.includes('@')) {
+        try { localStorage.setItem('user_email', fromQuery); } catch (_) { /* ignore */ }
+        return fromQuery;
+      }
+      try {
+        const stored = (localStorage.getItem('user_email') || '').trim().toLowerCase();
+        if (stored.includes('@')) return stored;
+      } catch (_) { /* ignore */ }
+      return null;
+    }
+
+    async function init() {
+      try {
+        // Prefer URL/localStorage first so Team Tree never asks for a second login
+        // when opened from the affiliate dashboard cards.
+        let email = resolveEmailLocally();
+        if (!email && window.FACTS_SESSION) {
+          const identity = await window.FACTS_SESSION.resolveSessionIdentity();
+          email = identity && identity.email ? identity.email : null;
+        }
+        if (!email) {
+          try {
+            const me = await fetch('/api/auth/me', { credentials: 'include' }).then(function (r) {
+              return r.json();
+            });
+            if (me && me.authenticated && me.user && me.user.email) {
+              email = String(me.user.email).toLowerCase();
+              try { localStorage.setItem('user_email', email); } catch (_) { /* ignore */ }
+            }
+          } catch (_) { /* ignore */ }
+        }
+        if (!email) {
+          hide('loading');
+          show('auth-needed');
+          return;
+        }
+        userEmail = email;
+        const emailEl = document.getElementById('my-email');
+        if (emailEl) emailEl.textContent = userEmail;
+        document.getElementById('refresh-btn').onclick = loadTree;
+        await loadTree();
+      } catch (e) {
+        hide('loading');
+        show('auth-needed');
+      }
+    }
+
+    function countByDepth(nodes, depth, map) {
+      (nodes || []).forEach(n => {
+        map[depth] = (map[depth] || 0) + 1;
+        if (n.children && n.children.length) countByDepth(n.children, depth + 1, map);
+      });
+      return map;
+    }
+
+    function renderNodes(nodes, container, depth) {
+      (nodes || []).forEach(node => {
+        const color = TIER_COLORS[(depth - 1) % TIER_COLORS.length];
+        const rate = TIER_RATES[depth - 1] || 0;
+        const wrap = document.createElement('div');
+        wrap.style.marginLeft = depth > 1 ? Math.min((depth - 1) * 16, 64) + 'px' : '0';
+        if (depth > 1) {
+          wrap.style.borderLeft = '2px solid ' + color + '55';
+          wrap.style.paddingLeft = '12px';
+        }
+
+        const isGhost = node.is_ghost_slot === true;
+        const row = document.createElement('div');
+        row.className = 'node' + (isGhost ? ' node-ghost' : '');
+        row.innerHTML = `
+          <div style="width:32px;height:32px;border-radius:999px;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:0.75rem;flex-shrink:0;background:${isGhost ? 'rgba(148,163,184,0.2)' : color + '33'};color:${isGhost ? '#94a3b8' : color};">
+            ${isGhost ? '👻' : (node.name || '?').charAt(0).toUpperCase()}
+          </div>
+          <div style="flex:1;min-width:0;">
+            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+              <span style="font-size:0.875rem;font-weight:700;color:${isGhost ? '#94a3b8' : '#f1f5f9'};">${node.name || 'Member'}</span>
+              <span class="badge" style="background:${color}22;color:${color};border:1px solid ${color}55;">T${depth} · ${rate}%</span>
+              ${isGhost ? '<span class="badge" style="background:rgba(148,163,184,0.15);color:#94a3b8;">Ghost</span>' : ''}
+              ${node.is_pro ? '<span class="badge" style="background:rgba(16,185,129,0.15);color:#6ee7b7;">Paid</span>' : ''}
+              ${node.placement_method === 'orphan' ? '<span class="badge" style="background:rgba(245,158,11,0.15);color:#fbbf24;">Orphan</span>' : ''}
+            </div>
+            <div style="font-size:0.75rem;color:#64748b;margin-top:2px;">${node.email || ''}</div>
+          </div>
+          ${node.children && node.children.length ? `<span style="font-size:0.7rem;color:#64748b;">${node.children.length} sub</span>` : ''}
+        `;
+        wrap.appendChild(row);
+
+        if (node.children && node.children.length) {
+          const kids = document.createElement('div');
+          renderNodes(node.children, kids, depth + 1);
+          wrap.appendChild(kids);
+        }
+        container.appendChild(wrap);
+      });
+    }
+
+    async function loadTree() {
+      hide('auth-needed');
+      show('loading');
+      hide('content');
+      try {
+        const res = await fetch('/api/affiliate/tier-tree?email=' + encodeURIComponent(userEmail), {
+          credentials: 'include'
+        });
+        if (!res.ok) throw new Error('Failed to load tree');
+        const data = await res.json();
+        const tree = data.tree || [];
+        const total = data.totalMembers || 0;
+
+        document.getElementById('total-members').textContent = String(total);
+        document.getElementById('my-level').textContent = data.my_level ? ('L' + data.my_level) : 'L1';
+
+        const depthMap = countByDepth(tree, 1, {});
+        const activeLevels = Object.keys(depthMap).length;
+        document.getElementById('active-levels').textContent = String(activeLevels);
+
+        const byLevel = document.getElementById('by-level');
+        if (activeLevels === 0) {
+          byLevel.textContent = 'No depth data yet.';
+        } else {
+          const max = Math.max(...Object.values(depthMap), 1);
+          byLevel.innerHTML = Object.entries(depthMap).map(([depth, count]) => {
+            const color = TIER_COLORS[depth - 1] || '#64748b';
+            const pct = Math.max(8, Math.round((count / max) * 100));
+            return `<div style="display:flex;align-items:center;gap:10px;">
+              <div style="width:52px;font-size:0.75rem;font-weight:700;color:${color}">Tier ${depth}</div>
+              <div class="bar-track" style="flex:1;"><div class="bar-fill" style="width:${pct}%;background:${color}"></div></div>
+              <div style="width:28px;text-align:right;font-weight:700;color:#e2e8f0">${count}</div>
+            </div>`;
+          }).join('');
+        }
+
+        const nodes = document.getElementById('tree-nodes');
+        nodes.innerHTML = '';
+        if (!tree.length) {
+          show('tree-empty');
+        } else {
+          hide('tree-empty');
+          renderNodes(tree, nodes, 1);
+        }
+
+        hide('loading');
+        show('content');
+      } catch (err) {
+        document.getElementById('loading').innerHTML =
+          '<p class="text-rose-300">Could not load downline tree. Make sure you are an active affiliate.</p>' +
+          '<p class="text-sm text-slate-500 mt-2"><a href="/affiliate-dashboard.html" style="color:#6ee7b7;">Open Affiliate dashboard →</a></p>';
+      }
+    }
+
+    init();
+  </script>
+  <script defer src="/legal-disclaimer.js"></script>
+  <script src="/js/global-footer.js"></script>
+</body>
+</html>

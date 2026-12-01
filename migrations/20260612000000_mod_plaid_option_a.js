@@ -1,11 +1,37 @@
 /**
- * mod_plaid Option A — Link token, item exchange, sync pipeline tables
+ * mod_plaid Option A — Link token, item exchange, sync pipeline tables.
+ * Empty-DB / thin-schema.sql safe: upgrades incomplete tables created by db/schema.sql.
  */
 module.exports = {
   name: 'mod_plaid_option_a',
   up: async (client) => {
     await client.query(`CREATE SCHEMA IF NOT EXISTS mod_plaid`);
 
+    async function columnExists(schema, table, column) {
+      const r = await client.query(
+        `SELECT 1
+         FROM information_schema.columns
+         WHERE table_schema = $1 AND table_name = $2 AND column_name = $3
+         LIMIT 1`,
+        [schema, table, column]
+      );
+      return r.rows.length > 0;
+    }
+
+    async function tableExists(schema, table) {
+      const r = await client.query(
+        `SELECT to_regclass($1) AS reg`,
+        [`${schema}.${table}`]
+      );
+      return Boolean(r.rows[0] && r.rows[0].reg);
+    }
+
+    async function rowCount(schema, table) {
+      const r = await client.query(`SELECT count(*)::int AS n FROM ${schema}.${table}`);
+      return r.rows[0].n;
+    }
+
+    // ── user_items ────────────────────────────────────────────────────────────
     await client.query(`
       CREATE TABLE IF NOT EXISTS mod_plaid.user_items (
         id SERIAL PRIMARY KEY,
@@ -22,6 +48,19 @@ module.exports = {
       )
     `);
     await client.query(`
+      ALTER TABLE mod_plaid.user_items
+        ADD COLUMN IF NOT EXISTS session_id VARCHAR(128),
+        ADD COLUMN IF NOT EXISTS institution_id TEXT,
+        ADD COLUMN IF NOT EXISTS institution_name TEXT,
+        ADD COLUMN IF NOT EXISTS transactions_sync_cursor TEXT,
+        ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT 'active',
+        ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW(),
+        ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()
+    `);
+    await client.query(`
+      UPDATE mod_plaid.user_items SET status = 'active' WHERE status IS NULL
+    `);
+    await client.query(`
       CREATE INDEX IF NOT EXISTS user_items_user_id_idx
         ON mod_plaid.user_items (user_id)
     `);
@@ -30,6 +69,30 @@ module.exports = {
         ON mod_plaid.user_items (user_id, status)
     `);
 
+    // ── account_balances (schema.sql used current_cents / no user_item_id) ────
+    if (await tableExists('mod_plaid', 'account_balances')) {
+      const hasUserItemId = await columnExists('mod_plaid', 'account_balances', 'user_item_id');
+      if (!hasUserItemId) {
+        if ((await rowCount('mod_plaid', 'account_balances')) === 0) {
+          await client.query(`DROP TABLE mod_plaid.account_balances CASCADE`);
+        } else {
+          await client.query(`
+            ALTER TABLE mod_plaid.account_balances
+              ADD COLUMN IF NOT EXISTS user_item_id INTEGER REFERENCES mod_plaid.user_items(id) ON DELETE CASCADE,
+              ADD COLUMN IF NOT EXISTS account_name TEXT,
+              ADD COLUMN IF NOT EXISTS official_name TEXT,
+              ADD COLUMN IF NOT EXISTS account_type VARCHAR(32),
+              ADD COLUMN IF NOT EXISTS account_subtype VARCHAR(32),
+              ADD COLUMN IF NOT EXISTS current_balance NUMERIC(14,2),
+              ADD COLUMN IF NOT EXISTS available_balance NUMERIC(14,2),
+              ADD COLUMN IF NOT EXISTS currency_code VARCHAR(3) DEFAULT 'USD',
+              ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ DEFAULT NOW(),
+              ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW(),
+              ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()
+          `);
+        }
+      }
+    }
     await client.query(`
       CREATE TABLE IF NOT EXISTS mod_plaid.account_balances (
         id SERIAL PRIMARY KEY,
@@ -54,6 +117,29 @@ module.exports = {
         ON mod_plaid.account_balances (user_item_id)
     `);
 
+    // ── synced_transactions (schema.sql used amount_cents / date / no user_item_id)
+    if (await tableExists('mod_plaid', 'synced_transactions')) {
+      const hasUserItemId = await columnExists('mod_plaid', 'synced_transactions', 'user_item_id');
+      if (!hasUserItemId) {
+        if ((await rowCount('mod_plaid', 'synced_transactions')) === 0) {
+          await client.query(`DROP TABLE mod_plaid.synced_transactions CASCADE`);
+        } else {
+          await client.query(`
+            ALTER TABLE mod_plaid.synced_transactions
+              ADD COLUMN IF NOT EXISTS user_item_id INTEGER REFERENCES mod_plaid.user_items(id) ON DELETE CASCADE,
+              ADD COLUMN IF NOT EXISTS account_id TEXT,
+              ADD COLUMN IF NOT EXISTS amount NUMERIC(12,2),
+              ADD COLUMN IF NOT EXISTS transaction_date DATE,
+              ADD COLUMN IF NOT EXISTS merchant_name TEXT,
+              ADD COLUMN IF NOT EXISTS category JSONB,
+              ADD COLUMN IF NOT EXISTS ledger_entry_id INTEGER,
+              ADD COLUMN IF NOT EXISTS core_transaction_id INTEGER,
+              ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW(),
+              ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()
+          `);
+        }
+      }
+    }
     await client.query(`
       CREATE TABLE IF NOT EXISTS mod_plaid.synced_transactions (
         id SERIAL PRIMARY KEY,

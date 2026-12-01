@@ -20,7 +20,9 @@
     { href: '/about',    label: 'About'    }
   ];
 
-  var APP_URL = 'https://app.factsmoney.com';
+  // Same-origin on localhost/dev; production marketing still deep-links to the app host.
+  var isLocalHost = /^(localhost|127\.0\.0\.1)$/i.test(location.hostname);
+  var APP_URL = isLocalHost ? '' : 'https://app.factsmoney.com';
 
   // ── Inject scoped styles for responsive behavior ──────────────────
   var css = [
@@ -216,7 +218,7 @@
     '<ul>',
     '<li><a href="/about">Our Mission</a></li>',
     '<li><a href="https://thefinancialrevolution.net">The Financial Revolution</a></li>',
-    '<li><a href="https://app.factsmoney.com/future-generations.html">Affiliate Program</a></li>',
+    '<li><a href="/freedom-engine.html">Affiliate Program</a></li>',
     '<li><a href="https://app.factsmoney.com/terms-of-service.html">Terms of Service</a></li>',
     '</ul></div>',
 
@@ -224,8 +226,8 @@
     '<div class="fn-footer-col">',
     '<h4>Get Started</h4>',
     '<ul>',
-    '<li><a href="https://app.factsmoney.com/signup.html">Get Started</a></li>',
-    '<li><a href="https://app.factsmoney.com/login.html">Log In</a></li>',
+    '<li><a href="' + APP_URL + '/signup.html">Get Started</a></li>',
+    '<li><a href="' + APP_URL + '/login.html">Log In</a></li>',
     '</ul></div>',
 
     '</div>',

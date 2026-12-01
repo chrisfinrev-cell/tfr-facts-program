@@ -95,7 +95,7 @@
   }
 
   // Pages that don't get the bar at all (landing, app, marketing pages, full-HUD experiences)
-  var excluded = ['/', '/index', '/app', '/pricing', '/future-generations', '/ssc', '/shopping-calculator'];
+  var excluded = ['/', '/index', '/app', '/pricing', '/freedom-engine', '/ssc', '/shopping-calculator'];
   if (excluded.indexOf(pathname) !== -1) return;
 
   // Auth pages: back arrow only (no shortcuts — keep them clean)
@@ -150,6 +150,29 @@
     '}',
     '.tfr-link:hover { color: #e8c96a; background: rgba(201,162,39,0.08); }',
     '.tfr-link.tfr-active { color: #c9a227; background: rgba(201,162,39,0.10); }',
+
+    '#tfr-more { position: relative; flex-shrink: 0; }',
+    '#tfr-more-btn {',
+    '  display: flex; align-items: center; gap: 5px;',
+    '  color: #64748b; background: none; border: none; cursor: pointer;',
+    '  font-size: 0.78rem; font-weight: 500; font-family: inherit;',
+    '  padding: 0 10px; height: 44px; border-radius: 7px;',
+    '  transition: color 0.15s, background 0.15s; white-space: nowrap;',
+    '}',
+    '#tfr-more-btn:hover, #tfr-more-btn.open { color: #e8c96a; background: rgba(201,162,39,0.08); }',
+    '#tfr-more-menu {',
+    '  display: none; position: absolute; top: 42px; right: 0; min-width: 200px;',
+    '  background: #13192a; border: 1px solid rgba(201,162,39,0.2); border-radius: 10px;',
+    '  padding: 6px; box-shadow: 0 12px 32px rgba(0,0,0,0.45); z-index: 10000;',
+    '}',
+    '#tfr-more-menu.open { display: block; }',
+    '#tfr-more-menu a {',
+    '  display: flex; align-items: center; gap: 8px; padding: 9px 12px;',
+    '  color: #94a3b8; text-decoration: none; font-size: 0.8rem; font-weight: 500;',
+    '  border-radius: 7px; white-space: nowrap;',
+    '}',
+    '#tfr-more-menu a:hover { color: #e8c96a; background: rgba(201,162,39,0.08); }',
+    '#tfr-more-menu a.tfr-active { color: #c9a227; background: rgba(201,162,39,0.10); }',
 
     // Mobile: hide text labels on very small screens, keep icons + touch targets
     '@media (max-width: 380px) {',
@@ -240,42 +263,85 @@
     var shortcuts = document.createElement('div');
     shortcuts.id = 'tfr-shortcuts';
 
-    var links = [
-      { label: 'Dashboard',     icon: '📊', href: '/app' },
-      { label: 'Transactions',  icon: '💳', href: '/app?tab=transactions' },
-      { label: 'Allocations',   icon: '⚙️', href: '/app?tab=allocations' },
-      { label: 'Net Worth',     icon: '📈', href: '/net-worth' },
-      { label: 'Feed',          icon: '✨', href: '/feed' },
-      { label: 'Community',     icon: '🏆', href: '/community' },
-      { label: 'Sovereign',     icon: '⚔️', href: '/sovereign' },
-      { label: 'Knowledge',     icon: '📚', href: '/knowledge-vault' },
-      { label: 'Training',      icon: '🎓', href: '/training' },
-      { label: 'Resources',     icon: '🗂️', href: '/resource-center' },
-      { label: 'Vault',         icon: '🗄️', href: '/document-vault' },
-      { label: 'Masterclass',   icon: '🎓', href: '/benefits-masterclass' },
-      { label: 'Scorecard',     icon: '🏅', href: '/scorecard' },
-      { label: 'Wallet',        icon: '💰', href: '/wallet' },
-      { label: 'Rewards',       icon: '🎁', href: '/rewards' },
-      { label: 'Invites',       icon: '🎟️', href: '/invites.html' },
-      { label: 'Project Net Zero', icon: '🎯', href: '/brokerage-tracker' },
-      { label: 'SSC',           icon: '⚡', href: '/ssc' },
-      { label: 'Calculator',    icon: '🛒', href: '/shopping-calculator' }
+    var primaryLinks = [
+      { label: 'Dashboard',    icon: '📊', href: '/app' },
+      { label: 'Transactions', icon: '💳', href: '/app?tab=transactions' },
+      { label: 'Allocations',  icon: '⚙️', href: '/app?tab=allocations' },
+      { label: 'Net Worth',    icon: '📈', href: '/net-worth' },
+      { label: 'Education',    icon: '📚', href: '/education' },
+      { label: 'Vault',        icon: '🗄️', href: '/document-vault' }
     ];
 
-    links.forEach(function (item) {
+    var moreLinks = [
+      { label: 'Feed',             icon: '✨', href: '/feed' },
+      { label: 'Community',        icon: '🏆', href: '/community' },
+      { label: 'Sovereign',        icon: '⚔️', href: '/sovereign' },
+      { label: 'Knowledge',        icon: '📚', href: '/knowledge-vault' },
+      { label: 'Training',         icon: '🎓', href: '/training' },
+      { label: 'Resources',        icon: '🗂️', href: '/resource-center' },
+      { label: 'Masterclass',      icon: '🎓', href: '/benefits-masterclass' },
+      { label: 'Scorecard',        icon: '🏅', href: '/scorecard' },
+      { label: 'Wallet',           icon: '💰', href: '/wallet' },
+      { label: 'Rewards',          icon: '🎁', href: '/rewards' },
+      { label: 'Invites',          icon: '🎟️', href: '/invites.html' },
+      { label: 'Project Net Zero', icon: '🎯', href: '/brokerage-tracker' },
+      { label: 'SSC',              icon: '⚡', href: '/ssc' },
+      { label: 'Calculator',       icon: '🛒', href: '/shopping-calculator' }
+    ];
+
+    function isActiveHref(href) {
+      var linkPath = href.split('?')[0].replace(/\.html$/, '');
+      return pathname === linkPath;
+    }
+
+    primaryLinks.forEach(function (item) {
       var a = document.createElement('a');
       a.href = item.href;
       a.className = 'tfr-link';
       a.innerHTML = '<span class="tfr-icon">' + item.icon + '</span>' + item.label;
-
-      // Highlight the current page
-      var linkPath = item.href.split('?')[0].replace(/\.html$/, '');
-      if (pathname === linkPath) {
-        a.classList.add('tfr-active');
-      }
-
+      if (isActiveHref(item.href)) a.classList.add('tfr-active');
       shortcuts.appendChild(a);
     });
+
+    var moreWrap = document.createElement('div');
+    moreWrap.id = 'tfr-more';
+    var moreBtn = document.createElement('button');
+    moreBtn.id = 'tfr-more-btn';
+    moreBtn.type = 'button';
+    moreBtn.setAttribute('aria-haspopup', 'menu');
+    moreBtn.setAttribute('aria-expanded', 'false');
+    moreBtn.innerHTML = 'More ▾';
+    var moreMenu = document.createElement('div');
+    moreMenu.id = 'tfr-more-menu';
+    moreMenu.setAttribute('role', 'menu');
+
+    moreLinks.forEach(function (item) {
+      var a = document.createElement('a');
+      a.href = item.href;
+      a.setAttribute('role', 'menuitem');
+      a.innerHTML = '<span class="tfr-icon">' + item.icon + '</span>' + item.label;
+      if (isActiveHref(item.href)) {
+        a.classList.add('tfr-active');
+        moreBtn.classList.add('open');
+      }
+      moreMenu.appendChild(a);
+    });
+
+    moreBtn.onclick = function (e) {
+      e.stopPropagation();
+      var open = moreMenu.classList.toggle('open');
+      moreBtn.classList.toggle('open', open);
+      moreBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    };
+    document.addEventListener('click', function () {
+      moreMenu.classList.remove('open');
+      moreBtn.classList.remove('open');
+      moreBtn.setAttribute('aria-expanded', 'false');
+    });
+
+    moreWrap.appendChild(moreBtn);
+    moreWrap.appendChild(moreMenu);
+    shortcuts.appendChild(moreWrap);
 
     bar.appendChild(shortcuts);
   }

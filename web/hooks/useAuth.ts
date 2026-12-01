@@ -2,7 +2,17 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
-import { acceptNda, fetchCurrentUser, login, logout, ndaIsAccepted, registerBeta } from '@/lib/auth';
+import {
+  acceptNda,
+  completeOnboarding,
+  fetchCurrentUser,
+  login,
+  logout,
+  ndaIsAccepted,
+  onboardingIsCompleted,
+  postAuthPath,
+  registerBeta
+} from '@/lib/auth';
 
 export function useAuth() {
   const queryClient = useQueryClient();
@@ -15,9 +25,9 @@ export function useAuth() {
 
   const loginMutation = useMutation({
     mutationFn: ({ email, password }: { email: string; password: string }) => login(email, password),
-    onSuccess: async (user) => {
+    onSuccess: async (result) => {
       await queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
-      router.replace(ndaIsAccepted(user) ? '/dashboard' : '/nda');
+      router.replace(result.redirectUrl || postAuthPath(result.user));
     }
   });
 
@@ -25,12 +35,20 @@ export function useAuth() {
     mutationFn: registerBeta,
     onSuccess: async (result) => {
       await queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
-      router.replace(result.requiresNda ? '/nda' : '/dashboard');
+      router.replace(result.requiresNda ? '/nda' : '/initialization');
     }
   });
 
   const acceptNdaMutation = useMutation({
     mutationFn: (input?: { typedSignature?: string }) => acceptNda(input),
+    onSuccess: async (redirectUrl) => {
+      await queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+      router.replace(redirectUrl || '/welcome');
+    }
+  });
+
+  const completeOnboardingMutation = useMutation({
+    mutationFn: completeOnboarding,
     onSuccess: async (redirectUrl) => {
       await queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
       router.replace(redirectUrl || '/dashboard');
@@ -50,9 +68,11 @@ export function useAuth() {
     isLoading: me.isLoading,
     isAuthenticated: Boolean(me.data),
     ndaAccepted: ndaIsAccepted(me.data),
+    onboardingCompleted: onboardingIsCompleted(me.data),
     login: loginMutation,
     register: registerMutation,
     acceptNda: acceptNdaMutation,
+    completeOnboarding: completeOnboardingMutation,
     logout: logoutMutation
   };
 }

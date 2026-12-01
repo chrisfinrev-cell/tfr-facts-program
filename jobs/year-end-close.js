@@ -16,7 +16,7 @@
  *   node jobs/year-end-close.js --dry-run    # Preview without saving
  */
 
-require('dotenv').config();
+require('../config/loadEnv')();
 const { Pool } = require('pg');
 
 if (!process.env.DATABASE_URL) {

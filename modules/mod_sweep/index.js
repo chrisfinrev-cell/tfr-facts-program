@@ -47,21 +47,33 @@ const { Pool } = require('pg');
 const { asyncRoute } = require('../../module-error-boundary');
 const { getMonthlyBucketDepositsCents, getLiveBucketDashboard, CANONICAL_PILLARS } = require('../../db/bucket-deposits');
 const { withManualExecutionNotice } = require('../shared/edu-compliance');
+const { calculateVelocitySweep } = require('../../lib/factsCalculators');
 
 // ─── DB Pool ──────────────────────────────────────────────────────────────────
 let _pool = null;
 function getPool() {
-  if (!_pool) _pool = new Pool({ connectionString: process.env.DATABASE_URL });
+  if (!_pool) {
+    // Prefer explicit FACTS Money URL so a mis-imported TFR job cannot steal the pool.
+    const url = process.env.FACTS_DATABASE_URL || process.env.DATABASE_URL;
+    _pool = new Pool({ connectionString: url });
+  }
   return _pool;
 }
 
 // ─── Auth ─────────────────────────────────────────────────────────────────────
+/** Session cookie or JWT (req.userId set by module-loader requireAuth). */
 function requireAuth(req, res) {
-  if (!req.session?.userId) {
+  const userId = Number(req.userId || (req.session && req.session.userId));
+  if (!Number.isInteger(userId) || userId <= 0) {
     res.status(401).json({ error: 'Authentication required' });
     return false;
   }
+  req.userId = userId;
   return true;
+}
+
+function authUserId(req) {
+  return Number(req.userId || (req.session && req.session.userId));
 }
 
 // ─── Tier gate ────────────────────────────────────────────────────────────────
@@ -118,22 +130,6 @@ function surplusSavingsToXpAmount(surplusCents) {
   const cents = Math.floor(Number(surplusCents));
   assertInteger(cents, 'surplus_savings_cents');
   return cents;
-}
-
-/**
- * Educational idle-cash illustration only. Does not move funds.
- */
-function calculateVelocitySweep(idleCash, velocityTargetPct = 0.10) {
-  const cash = Number(idleCash) || 0;
-  const pct = Number(velocityTargetPct);
-  const rate = Number.isFinite(pct) && pct >= 0 ? pct : 0.10;
-  const sweepAmount = Number((cash * rate).toFixed(2));
-  return withManualExecutionNotice({
-    status: 'calculated',
-    idle_cash_analyzed: cash,
-    recommended_sweep_amount: sweepAmount,
-    target: 'Debt Acceleration / Sovereign Reserves'
-  });
 }
 
 async function notifyGamificationSweepAward(payload) {
@@ -303,7 +299,7 @@ router.get('/health', asyncRoute(async (req, res) => {
 router.get('/bucket-dashboard', asyncRoute(async (req, res) => {
   const pool = getPool();
   if (!requireAuth(req, res)) return;
-  const userId = req.session.userId;
+  const userId = authUserId(req);
   const dash = await getLiveBucketDashboard(pool, userId);
   const buckets = {};
   for (const slug of CANONICAL_PILLARS) {
@@ -349,7 +345,7 @@ router.post('/velocity-preview', asyncRoute(async (req, res) => {
 router.get('/potential', asyncRoute(async (req, res) => {
   const pool = getPool();
   if (!requireAuth(req, res)) return;
-  const userId = req.session.userId;
+  const userId = authUserId(req);
 
   const tier = await getUserTier(pool, userId);
   if (!requireSovereignty(tier, res)) return;
@@ -380,7 +376,7 @@ router.get('/potential', asyncRoute(async (req, res) => {
 router.post('/recalculate', asyncRoute(async (req, res) => {
   const pool = getPool();
   if (!requireAuth(req, res)) return;
-  const userId = req.session.userId;
+  const userId = authUserId(req);
 
   const tier = await getUserTier(pool, userId);
   if (!requireSovereignty(tier, res)) return;
@@ -451,7 +447,7 @@ router.post('/recalculate', asyncRoute(async (req, res) => {
 router.post('/execute', asyncRoute(async (req, res) => {
   const pool = getPool();
   if (!requireAuth(req, res)) return;
-  const userId = req.session.userId;
+  const userId = authUserId(req);
 
   const tier = await getUserTier(pool, userId);
   if (!requireSovereignty(tier, res)) return;
@@ -602,7 +598,7 @@ router.post('/execute', asyncRoute(async (req, res) => {
 router.get('/history', asyncRoute(async (req, res) => {
   const pool = getPool();
   if (!requireAuth(req, res)) return;
-  const userId = req.session.userId;
+  const userId = authUserId(req);
 
   const tier = await getUserTier(pool, userId);
   if (!requireSovereignty(tier, res)) return;
@@ -663,7 +659,7 @@ router.get('/history', asyncRoute(async (req, res) => {
 router.post('/vault-unlock', asyncRoute(async (req, res) => {
   const pool = getPool();
   if (!requireAuth(req, res)) return;
-  const userId = req.session.userId;
+  const userId = authUserId(req);
 
   // No tier gate — vault unlock is triggered by upgrade itself
 
@@ -798,7 +794,7 @@ router.post('/vault-unlock', asyncRoute(async (req, res) => {
 router.get('/vault-status', asyncRoute(async (req, res) => {
   const pool = getPool();
   if (!requireAuth(req, res)) return;
-  const userId = req.session.userId;
+  const userId = authUserId(req);
 
   // Check unlock log
   const logResult = await pool.query(

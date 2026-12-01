@@ -14,6 +14,7 @@ const {
   resolveCommissionRates,
   resolveInviterRelationshipTag
 } = require('../lib/relationshipTags');
+const { setGateCookies } = require('../lib/gateCookies');
 
 function getDb(req) {
   return req.app.get('db') || pool;
@@ -359,8 +360,8 @@ router.post('/api/auth/register-beta', async (req, res) => {
   }
 });
 
-// --- 2. POST /api/nda/accept ---
-router.post('/api/nda/accept', async (req, res) => {
+// --- 2. POST /api/nda/accept (+ /api/v1/nda/accept alias for React client) ---
+async function handleNdaAccept(req, res) {
   if (!req.session || !req.session.userId) {
     return res.status(401).json({ error: 'Unauthorized. Please log in.' });
   }
@@ -413,13 +414,73 @@ router.post('/api/nda/accept', async (req, res) => {
       [req.session.userId, 'v1', ipAddress]
     );
 
+    // Keep first-login allocation setup open until customize completes.
+    let onboardingCompleted = false;
+    try {
+      const onboardRes = await db.query(
+        `UPDATE users
+         SET onboarding_completed = COALESCE(onboarding_completed, FALSE)
+         WHERE id = $1
+         RETURNING onboarding_completed`,
+        [req.session.userId]
+      );
+      onboardingCompleted = Boolean(onboardRes.rows[0]?.onboarding_completed);
+    } catch (onboardErr) {
+      console.warn(
+        'NDA accept: onboarding_completed unavailable:',
+        onboardErr && onboardErr.message
+      );
+    }
+
     // Update Session
     req.session.ndaAcceptedAt = result.rows[0].nda_accepted_at;
 
-    return res.json({ success: true, redirectUrl: '/dashboard' });
+    setGateCookies(res, { ndaAccepted: true, onboardingCompleted });
+
+    const redirectUrl = onboardingCompleted ? '/dashboard' : '/welcome';
+
+    return res.json({ success: true, redirectUrl, onboarding_completed: onboardingCompleted });
   } catch (err) {
     console.error('NDA Acceptance Error:', err);
     return res.status(500).json({ error: 'Failed to record NDA acceptance.' });
+  }
+}
+
+router.post('/api/nda/accept', handleNdaAccept);
+router.post('/api/v1/nda/accept', handleNdaAccept);
+
+// --- 3. POST /api/v1/onboarding/complete — mark first-login allocation setup done ---
+router.post('/api/v1/onboarding/complete', async (req, res) => {
+  if (!req.session || !req.session.userId) {
+    return res.status(401).json({ error: 'Unauthorized. Please log in.' });
+  }
+
+  const db = getDb(req);
+  try {
+    const result = await db.query(
+      `UPDATE users
+       SET onboarding_completed = TRUE
+       WHERE id = $1
+       RETURNING onboarding_completed, nda_accepted_at`,
+      [req.session.userId]
+    );
+    if (!result.rows[0]) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    setGateCookies(res, {
+      ndaAccepted: Boolean(result.rows[0].nda_accepted_at),
+      onboardingCompleted: true
+    });
+
+    return res.json({
+      success: true,
+      onboarding_completed: true,
+      redirectUrl: '/dashboard'
+    });
+  } catch (err) {
+    console.error('Onboarding complete error:', err);
+    return res.status(500).json({ error: 'Failed to complete onboarding.' });
   }
 });
 
