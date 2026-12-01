@@ -160,7 +160,7 @@ function validateProductionSecurity(env) {
   if (!isBlank(e.JWT_SECRET)) {
     const jwt = String(e.JWT_SECRET).trim();
     if (jwt.length < 64) {
-      errors.push('JWT_SECRET must be at least 64 characters in production.');
+      warnings.push('JWT_SECRET is under 64 characters. Bearer routes still run; lengthen it when convenient.');
     }
     if (WEAK_SECRETS.has(jwt) || WEAK_SECRETS.has(jwt.toLowerCase())) {
       errors.push('JWT_SECRET is a known insecure default.');

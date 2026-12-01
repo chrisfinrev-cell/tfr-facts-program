@@ -30363,6 +30363,9 @@ bindAdminRuntime({
   promoGraceScheduler
 });
 
+// Vercel invokes the exported app. listen() is for a normal Node host.
+module.exports = app;
+
 // Initialize module architecture, then start server
 (async () => {
   const modulesReady = await initializeModuleArchitecture();
@@ -30379,13 +30382,21 @@ bindAdminRuntime({
     }
   }
 
-  app.listen(port, () => {
-    console.log(`Financial Revolution (FACTS) running on port ${port}`);
-    console.log('[PWA] Icons verified — install prompt criteria met');
-    if (modulesReady) {
-      console.log('[Modules] Architecture initialized successfully');
-    } else {
-      console.warn('[Modules] Architecture initialization had issues, but server is running');
-    }
-  });
-})();
+  if (!process.env.VERCEL) {
+    app.listen(port, () => {
+      console.log(`Financial Revolution (FACTS) running on port ${port}`);
+      console.log('[PWA] Icons verified — install prompt criteria met');
+      if (modulesReady) {
+        console.log('[Modules] Architecture initialized successfully');
+      } else {
+        console.warn('[Modules] Architecture initialization had issues, but server is running');
+      }
+    });
+  } else if (modulesReady) {
+    console.log('[Modules] Architecture initialized successfully');
+  } else {
+    console.warn('[Modules] Architecture initialization had issues, but server is running');
+  }
+})().catch((err) => {
+  console.error('[boot] startup failed:', err && err.message ? err.message : err);
+});
