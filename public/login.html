@@ -41,9 +41,18 @@
             min-height: 100vh;
             min-height: 100dvh;
             display: flex;
+            flex-direction: column;
             align-items: center;
             justify-content: center;
             padding: 24px;
+            gap: 28px;
+        }
+
+        /* The shared footer is injected as a sibling of the card.
+           Keep it full width and directly under the centered sign-in box. */
+        #tfr-global-footer {
+            width: 100%;
+            margin-top: 0 !important;
         }
 
         h1, h2, h3, h4 { font-family: 'Space Grotesk', sans-serif; }
