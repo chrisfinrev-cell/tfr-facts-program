@@ -76,4 +76,6 @@ if (!fs.existsSync(dashboard)) {
   process.exit(1);
 }
 
+// The legacy Vercel builder does not run `npm run build`, so web/out is
+// committed and copied into the serverless function with includeFiles.
 console.log('[export-web] Next dashboard exported to web/out');
