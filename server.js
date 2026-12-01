@@ -30430,39 +30430,49 @@ bindAdminRuntime({
 });
 
 // Vercel invokes the exported app. listen() is for a normal Node host.
+// Requests must wait until module routes (including the dashboard API) are mounted.
+let markReady = function () {};
+app.ready = new Promise(function (resolve) {
+  markReady = resolve;
+});
 module.exports = app;
 
 // Initialize module architecture, then start server
 (async () => {
-  const modulesReady = await initializeModuleArchitecture();
+  let modulesReady = false;
+  try {
+    modulesReady = await initializeModuleArchitecture();
 
-  // Production: serve the compiled Next.js static export when present.
-  // /api/* routes are already mounted above and are never overridden here.
-  if (isProduction) {
-    const nextOutDir = path.join(__dirname, 'web', 'out');
-    if (fs.existsSync(nextOutDir)) {
-      app.use(express.static(nextOutDir, { fallthrough: true, index: false }));
-      console.log('[Next] Serving static export from web/out');
-    } else {
-      console.warn('[Next] web/out not found — skipping Next static mount');
-    }
-  }
-
-  if (!process.env.VERCEL) {
-    app.listen(port, () => {
-      console.log(`Financial Revolution (FACTS) running on port ${port}`);
-      console.log('[PWA] Icons verified — install prompt criteria met');
-      if (modulesReady) {
-        console.log('[Modules] Architecture initialized successfully');
+    // Production: serve the compiled Next.js static export when present.
+    // /api/* routes are already mounted above and are never overridden here.
+    if (isProduction) {
+      const nextOutDir = path.join(__dirname, 'web', 'out');
+      if (fs.existsSync(nextOutDir)) {
+        app.use(express.static(nextOutDir, { fallthrough: true, index: false }));
+        console.log('[Next] Serving static export from web/out');
       } else {
-        console.warn('[Modules] Architecture initialization had issues, but server is running');
+        console.warn('[Next] web/out not found — skipping Next static mount');
       }
-    });
-  } else if (modulesReady) {
-    console.log('[Modules] Architecture initialized successfully');
-  } else {
-    console.warn('[Modules] Architecture initialization had issues, but server is running');
+    }
+
+    if (!process.env.VERCEL) {
+      app.listen(port, () => {
+        console.log(`Financial Revolution (FACTS) running on port ${port}`);
+        console.log('[PWA] Icons verified — install prompt criteria met');
+        if (modulesReady) {
+          console.log('[Modules] Architecture initialized successfully');
+        } else {
+          console.warn('[Modules] Architecture initialization had issues, but server is running');
+        }
+      });
+    } else if (modulesReady) {
+      console.log('[Modules] Architecture initialized successfully');
+    } else {
+      console.warn('[Modules] Architecture initialization had issues, but server is running');
+    }
+  } catch (err) {
+    console.error('[boot] startup failed:', err && err.message ? err.message : err);
+  } finally {
+    markReady();
   }
-})().catch((err) => {
-  console.error('[boot] startup failed:', err && err.message ? err.message : err);
-});
+})();
