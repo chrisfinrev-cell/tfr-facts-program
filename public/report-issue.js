@@ -145,13 +145,17 @@
     '  <p class="sub">We\'ll look into this. No personal financial data is shared.</p>',
     '  <label for="facts-report-subject">Subject *</label>',
     '  <input id="facts-report-subject" type="text" placeholder="Brief description of the issue" maxlength="255" />',
+    '  <label for="facts-report-os">Operating system *</label>',
+    '  <select id="facts-report-os"></select>',
+    '  <label for="facts-report-os-version">OS version (optional)</label>',
+    '  <input id="facts-report-os-version" type="text" maxlength="60" placeholder="11, Sonoma 14.5, Android 15" />',
+    '  <label for="facts-report-browser">Browser or device (optional)</label>',
+    '  <input id="facts-report-browser" type="text" maxlength="100" />',
     '  <label for="facts-report-desc">Description *</label>',
     '  <textarea id="facts-report-desc" placeholder="What happened? What did you expect?" maxlength="5000"></textarea>',
-    '  <label id="facts-screenshot-label" for="facts-screenshot-file">',
-    '    📎 Attach screenshot (optional, images only, max 5 MB)',
-    '  </label>',
-    '  <input id="facts-screenshot-file" type="file" accept="image/*" style="display:none;" />',
-    '  <img id="facts-screenshot-preview" alt="Screenshot preview" />',
+    '  <label for="facts-report-steps">Steps (optional)</label>',
+    '  <textarea id="facts-report-steps" placeholder="1. Open the page" maxlength="5000"></textarea>',
+    '  <p class="sub"><a href="/beta-board.html" style="color:#34d399;">Open the bug board</a></p>',
     '  <div class="modal-actions">',
     '    <button class="btn-cancel" id="facts-report-cancel">Cancel</button>',
     '    <button class="btn-submit" id="facts-report-submit">Submit</button>',
@@ -165,7 +169,7 @@
   var fileInput = document.getElementById('facts-screenshot-file');
   var preview = document.getElementById('facts-screenshot-preview');
 
-  fileInput.addEventListener('change', function () {
+  if (fileInput && preview) fileInput.addEventListener('change', function () {
     var file = this.files[0];
     if (!file) { preview.style.display = 'none'; return; }
     var reader = new FileReader();
@@ -176,13 +180,46 @@
     reader.readAsDataURL(file);
   });
 
+  var OS_OPTIONS = ['Windows', 'macOS', 'iOS', 'Android', 'Linux', 'ChromeOS', 'Other'];
+  function guessOs() {
+    var ua = navigator.userAgent || '';
+    if (/Android/i.test(ua)) return 'Android';
+    if (/iPhone|iPad|iPod/i.test(ua)) return 'iOS';
+    if (/CrOS/i.test(ua)) return 'ChromeOS';
+    if (/Mac OS X|Macintosh/i.test(ua)) return 'macOS';
+    if (/Windows/i.test(ua)) return 'Windows';
+    if (/Linux/i.test(ua)) return 'Linux';
+    return 'Other';
+  }
+  function guessBrowser() {
+    var ua = navigator.userAgent || '';
+    if (/Edg\//.test(ua)) return 'Edge';
+    if (/Chrome\//.test(ua)) return 'Chrome';
+    if (/Safari\//.test(ua)) return 'Safari';
+    if (/Firefox\//.test(ua)) return 'Firefox';
+    return '';
+  }
+  var osSelect = document.getElementById('facts-report-os');
+  OS_OPTIONS.forEach(function (name) {
+    var opt = document.createElement('option');
+    opt.value = name;
+    opt.textContent = name;
+    osSelect.appendChild(opt);
+  });
+
   btn.addEventListener('click', function () {
     // Reset
     document.getElementById('facts-report-subject').value = '';
     document.getElementById('facts-report-desc').value = '';
-    fileInput.value = '';
-    preview.src = '';
-    preview.style.display = 'none';
+    document.getElementById('facts-report-steps').value = '';
+    document.getElementById('facts-report-os-version').value = '';
+    document.getElementById('facts-report-browser').value = guessBrowser();
+    osSelect.value = guessOs();
+    if (fileInput) fileInput.value = '';
+    if (preview) {
+      preview.src = '';
+      preview.style.display = 'none';
+    }
     setStatus('', '');
     overlay.classList.add('visible');
     document.getElementById('facts-report-subject').focus();
@@ -212,10 +249,11 @@
   document.getElementById('facts-report-submit').addEventListener('click', async function () {
     var subject = document.getElementById('facts-report-subject').value.trim();
     var desc = document.getElementById('facts-report-desc').value.trim();
-    var file = fileInput.files[0] || null;
+    var operatingSystem = osSelect.value;
 
     if (!subject) { setStatus('Subject is required', 'error'); return; }
     if (!desc) { setStatus('Description is required', 'error'); return; }
+    if (!operatingSystem) { setStatus('Select the operating system', 'error'); return; }
 
     var submitBtn = document.getElementById('facts-report-submit');
     submitBtn.disabled = true;
@@ -223,22 +261,25 @@
     setStatus('', '');
 
     try {
-      var formData = new FormData();
-      formData.append('subject', subject);
-      formData.append('description', desc);
-      formData.append('page_url', window.location.href);
-      if (file) formData.append('screenshot', file);
-
-      var res = await fetch('/api/support/tickets', {
+      var res = await fetch('/api/beta/bugs', {
         method: 'POST',
-        body: formData
-        // Note: Do NOT set Content-Type — browser sets it with correct boundary for FormData
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: subject,
+          description: desc,
+          steps_to_reproduce: document.getElementById('facts-report-steps').value.trim(),
+          operating_system: operatingSystem,
+          os_version: document.getElementById('facts-report-os-version').value.trim(),
+          browser_or_device: document.getElementById('facts-report-browser').value.trim(),
+          page_url: window.location.href
+        })
       });
 
       var data = await res.json();
-      if (!res.ok || !data.success) throw new Error(data.error || 'Submission failed');
+      if (!res.ok) throw new Error(data.error || 'Submission failed');
 
-      setStatus('✓ Report submitted! Thank you — we\'ll look into it.', 'success');
+      setStatus('✓ Report submitted. It is on the bug board.', 'success');
       submitBtn.style.display = 'none';
       setTimeout(closeModal, 2500);
     } catch (err) {

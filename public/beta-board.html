@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Beta bug board — FACTS</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; background: #07090f; color: #e2e8f0; font-family: system-ui, sans-serif; }
+    main { max-width: 1100px; margin: 0 auto; padding: 28px 16px 80px; }
+    h1 { margin: 0 0 6px; font-size: 1.8rem; }
+    .lede { color: #94a3b8; margin: 0 0 20px; }
+    a { color: #34d399; }
+    .layout { display: grid; gap: 16px; }
+    @media (min-width: 900px) { .layout { grid-template-columns: 1.4fr .8fr; } }
+    .card, form.card { background: #111827; border: 1px solid rgba(255,255,255,.08); border-radius: 14px; padding: 16px; }
+    label { display: block; font-size: .8rem; color: #94a3b8; margin: 10px 0 4px; }
+    input, textarea, select { width: 100%; box-sizing: border-box; background: #0b1220; color: #e2e8f0; border: 1px solid rgba(255,255,255,.12); border-radius: 8px; padding: 9px 12px; }
+    textarea { min-height: 80px; }
+    button, .os-pill { border-radius: 999px; border: 1px solid rgba(255,255,255,.14); background: transparent; color: #e2e8f0; padding: 6px 12px; cursor: pointer; }
+    button.primary { background: #10b981; color: #04120c; border: none; font-weight: 700; }
+    .os-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+    .os-pill.selected { background: #14532d; border-color: #34d399; color: #bbf7d0; }
+    .filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+    .bug { border-top: 1px solid rgba(255,255,255,.08); padding: 12px 0; }
+    .badges { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+    .badge { font-size: .72rem; letter-spacing: .03em; text-transform: uppercase; border-radius: 999px; padding: 2px 8px; background: #1e293b; color: #cbd5e1; }
+    .badge.os { background: #1e3a8a; color: #dbeafe; }
+    .meta, .muted { color: #94a3b8; font-size: .82rem; }
+    .comment { padding: 8px 0; border-top: 1px solid rgba(255,255,255,.06); }
+    .error { color: #fb7185; }
+    .ok { color: #34d399; }
+  </style>
+</head>
+<body>
+  <main>
+    <p class="muted"><a href="/dashboard">Dashboard</a></p>
+    <h1>Beta bug board</h1>
+    <p class="lede">File what you hit, confirm the operating system, and talk through it with the other testers.</p>
+    <div class="layout">
+      <section>
+        <form id="bug-form" class="card">
+          <h2 style="margin:0;font-size:1.05rem;">Report a bug</h2>
+          <label for="title">What broke</label>
+          <input id="title" maxlength="160" required placeholder="Login button misaligned at 125% scaling">
+          <label>Operating system</label>
+          <div class="os-pills" id="os-pills"></div>
+          <label for="os-version">OS version, if you know it</label>
+          <input id="os-version" maxlength="60" placeholder="11, Sonoma 14.5, Android 15">
+          <label for="browser">Browser or device</label>
+          <input id="browser" maxlength="100" placeholder="Chrome">
+          <label for="description">What happened</label>
+          <textarea id="description" required placeholder="What you saw, and what you expected."></textarea>
+          <label for="steps">Steps, if it takes more than one</label>
+          <textarea id="steps" placeholder="1. Open the dashboard"></textarea>
+          <p id="form-msg" class="muted"></p>
+          <button class="primary" type="submit">Submit bug</button>
+        </form>
+        <div class="card" style="margin-top:16px;">
+          <div class="filters">
+            <select id="filter-status"><option value="">All statuses</option></select>
+            <select id="filter-os"><option value="">All systems</option></select>
+          </div>
+          <div id="bug-list"></div>
+        </div>
+      </section>
+      <aside class="card">
+        <h2 style="margin:0 0 8px;font-size:1.05rem;">Beta chatter</h2>
+        <p class="muted" id="thread-label">General thread. Select a bug to talk about that one.</p>
+        <div id="comments"></div>
+        <label for="chatter">Message</label>
+        <textarea id="chatter" placeholder="Same issue on Android here"></textarea>
+        <p id="chatter-msg" class="muted"></p>
+        <button class="primary" id="chatter-send" type="button">Post</button>
+      </aside>
+    </div>
+  </main>
+  <script>
+  (function () {
+    var OS = ['Windows', 'macOS', 'iOS', 'Android', 'Linux', 'ChromeOS', 'Other'];
+    var STATUS = ['open', 'investigating', 'fixed', 'wont_fix'];
+    var selectedOs = guessOs();
+    var activeBug = null;
+    var isAdmin = false;
+
+    function guessOs() {
+      var ua = navigator.userAgent || '';
+      if (/Android/i.test(ua)) return 'Android';
+      if (/iPhone|iPad|iPod/i.test(ua)) return 'iOS';
+      if (/CrOS/i.test(ua)) return 'ChromeOS';
+      if (/Mac OS X|Macintosh/i.test(ua)) return 'macOS';
+      if (/Windows/i.test(ua)) return 'Windows';
+      if (/Linux/i.test(ua)) return 'Linux';
+      return 'Other';
+    }
+    function guessBrowser() {
+      var ua = navigator.userAgent || '';
+      if (/Edg\//.test(ua)) return 'Edge';
+      if (/Chrome\//.test(ua)) return 'Chrome';
+      if (/Safari\//.test(ua)) return 'Safari';
+      if (/Firefox\//.test(ua)) return 'Firefox';
+      return '';
+    }
+    function esc(value) {
+      return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
+        return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch];
+      });
+    }
+
+    var pills = document.getElementById('os-pills');
+    OS.forEach(function (name) {
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'os-pill' + (name === selectedOs ? ' selected' : '');
+      button.textContent = name;
+      button.addEventListener('click', function () {
+        selectedOs = name;
+        Array.prototype.forEach.call(pills.children, function (el) {
+          el.classList.toggle('selected', el.textContent === name);
+        });
+      });
+      pills.appendChild(button);
+    });
+    document.getElementById('browser').value = guessBrowser();
+    STATUS.forEach(function (status) {
+      var opt = document.createElement('option');
+      opt.value = status;
+      opt.textContent = status.replace('_', ' ');
+      document.getElementById('filter-status').appendChild(opt);
+    });
+    OS.forEach(function (name) {
+      var opt = document.createElement('option');
+      opt.value = name;
+      opt.textContent = name;
+      document.getElementById('filter-os').appendChild(opt);
+    });
+
+    fetch('/api/auth/me', { credentials: 'same-origin' })
+      .then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (data) { isAdmin = !!(data && (data.is_admin || (data.user && data.user.is_admin))); })
+      .catch(function () {});
+
+    function loadBugs() {
+      var status = document.getElementById('filter-status').value;
+      var os = document.getElementById('filter-os').value;
+      var query = [];
+      if (status) query.push('status=' + encodeURIComponent(status));
+      if (os) query.push('os=' + encodeURIComponent(os));
+      fetch('/api/beta/bugs' + (query.length ? '?' + query.join('&') : ''), { credentials: 'same-origin' })
+        .then(function (res) { return res.json().then(function (data) { return { ok: res.ok, data: data }; }); })
+        .then(function (result) {
+          var list = document.getElementById('bug-list');
+          if (!result.ok) {
+            list.innerHTML = '<p class="error">' + esc(result.data.error || 'Sign in to see the board.') + '</p>';
+            return;
+          }
+          var bugs = result.data.bugs || [];
+          if (!bugs.length) {
+            list.innerHTML = '<p class="muted">No bug reports yet.</p>';
+            return;
+          }
+          list.innerHTML = bugs.map(function (bug) {
+            var extra = [bug.os_version, bug.browser_or_device].filter(Boolean).join(' · ');
+            return '<article class="bug" data-id="' + bug.id + '">' +
+              '<div class="badges"><span class="badge">' + esc(bug.status) + '</span><span class="badge os">' + esc(bug.operating_system) + '</span></div>' +
+              '<strong>' + esc(bug.title) + '</strong>' +
+              '<p>' + esc(bug.description) + '</p>' +
+              (extra ? '<p class="meta">' + esc(extra) + '</p>' : '') +
+              '<p class="meta">' + esc(bug.reporter_name) + '</p>' +
+              '<button type="button" data-thread="' + bug.id + '">Open thread</button>' +
+              (isAdmin ? '<select data-status="' + bug.id + '">' + STATUS.map(function (s) {
+                return '<option value="' + s + '"' + (s === bug.status ? ' selected' : '') + '>' + s.replace('_', ' ') + '</option>';
+              }).join('') + '</select>' : '') +
+              '</article>';
+          }).join('');
+        });
+    }
+
+    function loadChatter() {
+      var url = activeBug ? '/api/beta/chatter?bugId=' + activeBug : '/api/beta/chatter';
+      document.getElementById('thread-label').textContent = activeBug
+        ? 'Thread for bug #' + activeBug
+        : 'General thread. Select a bug to talk about that one.';
+      fetch(url, { credentials: 'same-origin' })
+        .then(function (res) { return res.ok ? res.json() : { comments: [] }; })
+        .then(function (data) {
+          var box = document.getElementById('comments');
+          var comments = data.comments || [];
+          box.innerHTML = comments.length ? comments.map(function (row) {
+            return '<div class="comment"><strong>' + esc(row.author_name) + '</strong>' +
+              (row.author_os ? ' <span class="badge os">' + esc(row.author_os) + '</span>' : '') +
+              '<p style="margin:4px 0 0;">' + esc(row.body) + '</p></div>';
+          }).join('') : '<p class="muted">No messages yet.</p>';
+        });
+    }
+
+    document.getElementById('bug-form').addEventListener('submit', function (event) {
+      event.preventDefault();
+      var msg = document.getElementById('form-msg');
+      fetch('/api/beta/bugs', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: document.getElementById('title').value,
+          description: document.getElementById('description').value,
+          steps_to_reproduce: document.getElementById('steps').value,
+          operating_system: selectedOs,
+          os_version: document.getElementById('os-version').value,
+          browser_or_device: document.getElementById('browser').value,
+          page_url: location.href
+        })
+      }).then(function (res) {
+        return res.json().then(function (data) { return { ok: res.ok, data: data }; });
+      }).then(function (result) {
+        msg.className = result.ok ? 'ok' : 'error';
+        msg.textContent = result.ok ? 'Bug filed.' : (result.data.error || 'Could not save the bug.');
+        if (result.ok) {
+          document.getElementById('bug-form').reset();
+          document.getElementById('browser').value = guessBrowser();
+          loadBugs();
+        }
+      });
+    });
+
+    document.getElementById('bug-list').addEventListener('click', function (event) {
+      var thread = event.target.getAttribute('data-thread');
+      if (!thread) return;
+      activeBug = parseInt(thread, 10);
+      loadChatter();
+    });
+    document.getElementById('bug-list').addEventListener('change', function (event) {
+      var id = event.target.getAttribute('data-status');
+      if (!id) return;
+      fetch('/api/beta/bugs/' + id + '/status', {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: event.target.value })
+      }).then(function () { loadBugs(); });
+    });
+    document.getElementById('filter-status').addEventListener('change', loadBugs);
+    document.getElementById('filter-os').addEventListener('change', loadBugs);
+    document.getElementById('chatter-send').addEventListener('click', function () {
+      var text = document.getElementById('chatter').value.trim();
+      var msg = document.getElementById('chatter-msg');
+      if (!text) return;
+      fetch('/api/beta/chatter', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ body: text, author_os: selectedOs, bug_id: activeBug })
+      }).then(function (res) {
+        return res.json().then(function (data) { return { ok: res.ok, data: data }; });
+      }).then(function (result) {
+        msg.className = result.ok ? 'ok' : 'error';
+        msg.textContent = result.ok ? 'Posted.' : (result.data.error || 'Could not post.');
+        if (result.ok) {
+          document.getElementById('chatter').value = '';
+          loadChatter();
+        }
+      });
+    });
+
+    loadBugs();
+    loadChatter();
+  })();
+  </script>
+  <script src="/legal-disclaimer.js" defer></script>
+</body>
+</html>
