@@ -25,11 +25,12 @@ const {
   INVITE_STATUS,
   generateInviteCodes,
   ensureSharedInvitePool,
+  ensureFounderBetaCodes,
   listActiveInviteCodes,
   findActiveInviteCode
 } = require('../lib/inviteCodes');
 const { sendBetaInviteEmail, signupUrlForCode, appBaseUrl } = require('../lib/betaInviteEmail');
-const { disclosureBadges, letterForInvite } = require('../lib/disclosureBadges');
+const { disclosureBadges, letterForInvite, listLetters } = require('../lib/disclosureBadges');
 const { normalizeRelationshipTag } = require('../lib/relationshipTags');
 const {
   userIsAdminAccount,
@@ -911,7 +912,7 @@ router.get('/tracking', requireAdmin, async (req, res) => {
                 claimed_by_user_id, claimed_at, max_uses, uses_count, created_at,
                 last_emailed_at, last_email_error
          FROM beta_invites
-         WHERE COALESCE(recipient_metadata->>'pool', '') NOT IN ('admin', 'member')
+         WHERE COALESCE(recipient_metadata->>'pool', '') NOT IN ('admin', 'member', 'founder')
          ORDER BY created_at DESC
          LIMIT 500`
       );
@@ -955,8 +956,18 @@ router.get('/tracking', requireAdmin, async (req, res) => {
       console.warn('user lineage tracking unavailable:', lineageErr.message);
     }
 
+    let founderCodes = [];
+    try {
+      const adminRow = await loadAdminUser(req);
+      founderCodes = await ensureFounderBetaCodes(db, adminCreatedBy(req, adminRow));
+    } catch (founderErr) {
+      console.warn('founder beta codes unavailable:', founderErr.message);
+    }
+
     return res.json({
       success: true,
+      letters: listLetters(),
+      founderCodes,
       masterCodes: masterCodes.rows,
       targetedInvites: targetedInvites.rows,
       userLineage: userLineage.rows
