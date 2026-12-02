@@ -53,6 +53,16 @@ async function main() {
   assert.ok(material.text.includes('material connection'));
   assert.ok(material.text.includes('Family / Business Partner'));
   assert.ok(!material.text.includes('one of The 100 private beta places'));
+
+  const founder = buildBetaInviteEmail({
+    to: 'jane@example.com',
+    name: 'Jane',
+    code: 'FOUNDER-TEST-CODE',
+    signupUrl,
+    letter: 'founder'
+  });
+  assert.strictEqual(founder.subject, 'Founder beta invitation — The Financial Revolution');
+  assert.ok(founder.text.includes('from a founder'));
   assert.strictEqual(payload.from, 'The Financial Revolution <beta@factsmoney.com>');
   assert.strictEqual(payload.replyTo, 'beta@factsmoney.com');
   assert.ok(payload.text.includes('FACTS-7K9P-2M4X'));

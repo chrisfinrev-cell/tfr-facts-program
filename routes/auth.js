@@ -772,17 +772,26 @@ router.post('/signup', async (req, res) => {
       }
 
       const { normalizeRelationshipTag } = require('../lib/relationshipTags');
+      const { parseMeta } = require('../lib/inviteCodes');
       const requestedTag = normalizeRelationshipTag(req.body && (req.body.relationshipTag || req.body.relationship_tag));
-      if (requestedTag === 'FAMILY' || requestedTag === 'CLOSE_CONTACT' || pendingInviteCode) {
+      const claimedMeta = pendingBeta && pendingBeta.kind === 'invite'
+        ? parseMeta(pendingBeta.row && pendingBeta.row.recipient_metadata)
+        : {};
+      const founderCode = claimedMeta.pool === 'founder' || claimedMeta.letter === 'founder';
+      if (requestedTag === 'FAMILY' || requestedTag === 'CLOSE_CONTACT' || pendingInviteCode || founderCode) {
         await client.query('SAVEPOINT material_connection');
         try {
           const meta = {};
-          if (pendingInviteCode) {
+          if (founderCode) {
+            meta.pool = 'founder';
+            meta.role = 'founder';
+            meta.letter = 'founder';
+          } else if (pendingInviteCode) {
             meta.pool = 'admin';
             meta.letter = 'hundred';
           }
           if (requestedTag === 'FAMILY' || requestedTag === 'CLOSE_CONTACT') {
-            meta.letter = 'material';
+            if (!founderCode) meta.letter = 'material';
             await client.query(
               `UPDATE users
                SET relationship_tag = $2,

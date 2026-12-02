@@ -85,8 +85,9 @@ router.get('/api/auth/invite-context', async (req, res) => {
           'SELECT recipient_metadata FROM beta_invites WHERE UPPER(code) = $1 LIMIT 1',
           [code.toUpperCase()]
         );
-        const storedLetter = readMeta(inviteRes.rows[0] && inviteRes.rows[0].recipient_metadata).letter;
-        if (storedLetter === 'material' || storedLetter === 'hundred') letter = storedLetter;
+        const storedMeta = readMeta(inviteRes.rows[0] && inviteRes.rows[0].recipient_metadata);
+        const storedLetter = storedMeta.pool === 'founder' ? 'founder' : storedMeta.letter;
+        if (storedLetter === 'material' || storedLetter === 'hundred' || storedLetter === 'founder') letter = storedLetter;
       } catch (lookupErr) {
         if (!lookupErr || lookupErr.code !== '42P01') throw lookupErr;
       }
@@ -255,7 +256,10 @@ router.post('/api/auth/register-beta', async (req, res) => {
       });
     } else {
       const stored = readMeta(inviteMetadata);
-      if (stored.pool === 'admin' && stored.letter !== 'material') stored.letter = 'hundred';
+      if (stored.pool === 'founder') {
+        stored.letter = 'founder';
+        stored.role = 'founder';
+      } else if (stored.pool === 'admin' && stored.letter !== 'material') stored.letter = 'hundred';
       if (!clientSentTag && stored.letter === 'material' && assignedTag === 'STANDARD') {
         assignedTag = String(stored.relationship || '').toUpperCase() === 'FAMILY'
           ? 'FAMILY'

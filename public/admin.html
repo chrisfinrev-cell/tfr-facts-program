@@ -969,6 +969,35 @@
       <!-- ═══════ BETA INVITES / FOUNDER TRACKER ═══════ -->
       <div class="panel" id="panel-beta-invites">
         <div class="section">
+          <h2>Beta letters</h2>
+          <p style="font-size:13px;color:#a1a1aa;margin:6px 0 12px;">These are the three letters a code can send. Founder codes use the Founder letter. The shared list of 100 uses The 100 letter. Targeted invites can send the family or business partner letter.</p>
+          <div id="betaLetters" style="display:grid; gap:12px;"></div>
+        </div>
+
+        <div class="section">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; gap:12px; flex-wrap:wrap;">
+            <div>
+              <h2>Founder Beta Codes</h2>
+              <p style="font-size:13px;color:#a1a1aa;margin:6px 0 0;">Ten single-use codes. Each one sends the Founder letter. Activating a code labels that person Founder in the affiliate program.</p>
+            </div>
+            <button class="btn btn-secondary btn-sm" onclick="copyFounderCodes()">Copy All</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Code</th>
+                  <th>Status</th>
+                  <th>Used By</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="founderCodesBody"><tr><td colspan="4">Loading…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="section">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; gap:12px; flex-wrap:wrap;">
             <div>
               <h2>Shared Beta Invite Codes</h2>
@@ -2594,6 +2623,12 @@
       loadBetaPool();
     }
 
+    function copyFounderCodes() {
+      const codes = (window.__FOUNDER_CODES__ || []).map(function (row) { return row.code; }).filter(Boolean);
+      if (!codes.length) return;
+      copyToClipboard(codes.join('\n'));
+    }
+
     function copyAllActiveInviteCodes() {
       const codes = (window.__ACTIVE_INVITE_CODES__ || []).map(function (c) { return c.code; }).filter(Boolean);
       if (!codes.length) {
@@ -2648,6 +2683,28 @@
       if (!data.success) {
         if (masterBody) masterBody.innerHTML = '<tr><td colspan="5" style="color:#fca5a5;">' + escHtml(data.error || 'Failed to load data.') + '</td></tr>';
         return;
+      }
+
+      const lettersEl = document.getElementById('betaLetters');
+      if (lettersEl) {
+        lettersEl.innerHTML = (data.letters || []).map(function (letter) {
+          return '<article style="border:1px solid #3f3f46; border-radius:8px; padding:14px; background:#18181b;">' +
+            '<div style="font-size:12px; letter-spacing:0.04em; text-transform:uppercase; color:#fbbf24;">' + escHtml(letter.title || letter.key) + '</div>' +
+            '<div style="font-weight:650; margin:6px 0;">' + escHtml(letter.subject || '') + '</div>' +
+            '<p style="margin:0; color:#d4d4d8; font-size:13px; line-height:1.5;">' + escHtml(letter.disclosure || '') + '</p>' +
+            '</article>';
+        }).join('');
+      }
+      const founderBody = document.getElementById('founderCodesBody');
+      window.__FOUNDER_CODES__ = data.founderCodes || [];
+      if (founderBody) {
+        founderBody.innerHTML = window.__FOUNDER_CODES__.length
+          ? window.__FOUNDER_CODES__.map(function (code) {
+            return '<tr><td><strong>' + escHtml(code.code) + '</strong></td><td>' + escHtml(code.status || '') +
+              '</td><td>' + escHtml(code.claimed_by_email || '') + '</td><td><button class="btn btn-secondary btn-sm" onclick="copyToClipboard(\'' +
+              escHtml(code.code) + '\')">Copy</button></td></tr>';
+          }).join('')
+          : '<tr><td colspan="4">No Founder codes yet.</td></tr>';
       }
 
       if (masterBody) {
