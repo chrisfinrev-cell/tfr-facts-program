@@ -332,6 +332,28 @@ export default function Navbar() {
           </div>
 
           <button
+            id="facts-report-nav"
+            type="button"
+            onClick={() => {
+              const open = (window as Window & { factsOpenReportIssue?: () => void }).factsOpenReportIssue;
+              if (typeof open === 'function') {
+                open();
+                return;
+              }
+              const script = document.createElement('script');
+              script.src = '/report-issue.js';
+              script.onload = () => {
+                const loaded = (window as Window & { factsOpenReportIssue?: () => void }).factsOpenReportIssue;
+                if (typeof loaded === 'function') loaded();
+              };
+              document.body.appendChild(script);
+            }}
+            className="rounded-xl border border-amber-400/40 bg-stone-950 px-3 py-1.5 text-sm font-semibold text-amber-300 transition hover:bg-stone-900"
+          >
+            Report issue
+          </button>
+
+          <button
             type="button"
             className="relative rounded-xl border border-transparent p-2 text-slate-400 transition hover:border-slate-800 hover:bg-slate-900 hover:text-white"
             aria-label="Notifications"
@@ -432,6 +454,17 @@ export default function Navbar() {
 
       {mobileOpen ? (
         <div className="space-y-1 border-t border-slate-800 bg-slate-950 px-4 py-3 md:hidden">
+          <button
+            type="button"
+            className="block w-full rounded-lg px-3 py-2 text-left text-sm font-semibold text-amber-300 hover:bg-slate-800"
+            onClick={() => {
+              closeMenus();
+              const open = (window as Window & { factsOpenReportIssue?: () => void }).factsOpenReportIssue;
+              if (typeof open === 'function') open();
+            }}
+          >
+            Report issue
+          </button>
           <p className="px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
             Dashboard
           </p>
