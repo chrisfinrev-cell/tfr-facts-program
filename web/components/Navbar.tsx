@@ -169,17 +169,15 @@ export default function Navbar() {
       ref={navRef}
       className="sticky top-0 z-40 border-b border-slate-800 bg-slate-950 text-slate-200"
     >
-      <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-3 md:px-6">
-        {/* LEFT: Brand + modular nav */}
-        <div className="flex items-center gap-4 md:gap-6">
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-2 gap-y-2 px-3 py-2 md:gap-x-6 md:px-6 md:py-3">
           <Link
             href="/dashboard"
-            className="text-xl font-extrabold tracking-wider text-amber-400 transition hover:opacity-90"
+            className="shrink-0 text-xl font-extrabold tracking-wider text-amber-400 transition hover:opacity-90"
           >
             FACTS
           </Link>
 
-          <nav className="hidden items-center gap-2 md:flex">
+          <nav className="order-last flex w-full flex-wrap items-center gap-2 md:order-2 md:w-auto">
             {/* Dashboard */}
             <div className="relative">
               <button
@@ -195,7 +193,7 @@ export default function Navbar() {
               {activeDropdown === 'dashboard' ? (
                 <div
                   role="menu"
-                  className="absolute left-0 z-50 mt-2 w-48 rounded-xl border border-slate-800 bg-slate-900 py-2 shadow-2xl"
+                  className="absolute left-0 z-50 mt-2 w-48 max-w-[calc(100vw-1.5rem)] rounded-xl border border-slate-800 bg-slate-900 py-2 shadow-2xl"
                 >
                   {DASHBOARD_VIEWS.map((item) => (
                     <Link
@@ -227,7 +225,7 @@ export default function Navbar() {
               {activeDropdown === 'transactions' ? (
                 <div
                   role="menu"
-                  className="absolute left-0 z-50 mt-2 w-64 rounded-xl border border-slate-800 bg-slate-900 py-2 shadow-2xl"
+                  className="absolute left-0 z-50 mt-2 w-64 max-w-[calc(100vw-1.5rem)] rounded-xl border border-slate-800 bg-slate-900 py-2 shadow-2xl"
                 >
                   {TRANSACTION_VIEWS.map((item) => (
                     <Link
@@ -259,7 +257,7 @@ export default function Navbar() {
               {activeDropdown === 'tools' ? (
                 <div
                   role="menu"
-                  className="absolute left-0 z-50 mt-2 w-56 rounded-xl border border-slate-800 bg-slate-900 py-2 shadow-2xl"
+                  className="absolute left-0 z-50 mt-2 w-56 max-w-[calc(100vw-1.5rem)] rounded-xl border border-slate-800 bg-slate-900 py-2 shadow-2xl"
                 >
                   {TOOLS_VIEWS.map((item) => (
                     <Link
@@ -278,27 +276,25 @@ export default function Navbar() {
               ) : null}
             </div>
           </nav>
-        </div>
 
-        {/* RIGHT: Tier badge → bell → account */}
-        <div className="flex items-center gap-2 md:gap-3">
-          <div className="relative hidden sm:block">
+          <div className="ml-auto flex items-center gap-1.5 md:order-3 md:gap-3">
+          <div className="relative">
             <button
               type="button"
               onClick={() => toggleDropdown('tier')}
-              className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs font-bold text-amber-400 shadow-sm transition hover:bg-amber-500/20"
+              className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px] font-bold text-amber-400 shadow-sm transition hover:bg-amber-500/20 sm:px-3 sm:text-xs"
               aria-expanded={activeDropdown === 'tier'}
               aria-haspopup="dialog"
             >
               <span aria-hidden>{tierIcon}</span>
-              <span>{tierLabel}</span>
+              <span className="max-w-[4.5rem] truncate sm:max-w-none">{tierLabel}</span>
             </button>
 
             {activeDropdown === 'tier' ? (
               <div
                 role="dialog"
                 aria-label="Tier progress"
-                className="absolute right-0 z-50 mt-2 w-72 rounded-2xl border border-slate-800 bg-slate-900 p-4 text-slate-200 shadow-2xl"
+                className="absolute right-0 z-50 mt-2 w-72 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-slate-800 bg-slate-900 p-4 text-slate-200 shadow-2xl"
               >
                 <div className="mb-3 flex items-center justify-between border-b border-slate-800 pb-3">
                   <div className="flex items-center gap-2">
@@ -348,9 +344,10 @@ export default function Navbar() {
               };
               document.body.appendChild(script);
             }}
-            className="rounded-xl border border-amber-400/40 bg-stone-950 px-3 py-1.5 text-sm font-semibold text-amber-300 transition hover:bg-stone-900"
+            className="rounded-xl border border-amber-400/40 bg-stone-950 px-2 py-1.5 text-xs font-semibold text-amber-300 transition hover:bg-stone-900 sm:px-3 sm:text-sm"
           >
-            Report issue
+            <span className="sm:hidden">Report</span>
+            <span className="hidden sm:inline">Report issue</span>
           </button>
 
           <button
@@ -366,7 +363,7 @@ export default function Navbar() {
             <button
               type="button"
               onClick={() => toggleDropdown('account')}
-              className="flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-900 px-3 py-1.5 text-sm font-medium transition hover:bg-slate-800"
+              className="flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-900 px-2 py-1.5 text-sm font-medium transition hover:bg-slate-800 sm:px-3"
               aria-expanded={activeDropdown === 'account'}
               aria-haspopup="menu"
             >
@@ -380,7 +377,7 @@ export default function Navbar() {
             {activeDropdown === 'account' ? (
               <div
                 role="menu"
-                className="absolute right-0 z-50 mt-2 w-56 rounded-xl border border-slate-800 bg-slate-900 py-2 shadow-2xl"
+                className="absolute right-0 z-50 mt-2 w-56 max-w-[calc(100vw-1.5rem)] rounded-xl border border-slate-800 bg-slate-900 py-2 shadow-2xl"
               >
                 <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2 text-xs text-slate-400">
                   <span>Account Tier:</span>

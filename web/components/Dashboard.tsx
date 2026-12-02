@@ -104,25 +104,29 @@ export default function Dashboard() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-slate-950 font-sans text-slate-100">
+    <div className="flex min-h-screen min-w-0 flex-col overflow-x-hidden bg-slate-950 font-sans text-slate-100">
       <Navbar />
 
-      <main className="mx-auto w-full max-w-7xl flex-1 space-y-8 px-6 py-8">
+      <main className="mx-auto w-full min-w-0 max-w-7xl flex-1 space-y-6 px-4 py-6 sm:space-y-8 sm:px-6 sm:py-8">
         <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-          <div>
-            <h1 className="text-3xl font-bold tracking-tight text-white">Dashboard</h1>
+          <div className="min-w-0">
+            <h1 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">Dashboard</h1>
             <p className="mt-1 text-sm text-slate-400">
               Monitor your cash-flow allocations and connected financial institutions.
             </p>
           </div>
-          <div className="flex items-center space-x-3">
+          <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
             <Link
               href="/accounts"
-              className="rounded-lg border border-slate-600 px-3 py-2 text-sm text-slate-200 hover:bg-slate-800"
+              className="rounded-lg border border-slate-600 px-3 py-2 text-center text-sm text-slate-200 hover:bg-slate-800"
             >
               Accounts
             </Link>
-            <PlaidLinkButton ref={plaidRef} onAccountLinked={handleAccountLinked} />
+            <PlaidLinkButton
+              ref={plaidRef}
+              onAccountLinked={handleAccountLinked}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-facts-action px-4 py-2.5 text-sm font-semibold text-white hover:bg-sky-800 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+            />
           </div>
         </div>
 
@@ -148,7 +152,7 @@ export default function Dashboard() {
         ) : null}
 
         {/* Top Summary Cards — sourced from /api/mod_sweep/bucket-dashboard (current month) */}
-        <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 sm:gap-6">
           <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-6 shadow-lg">
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
               Total Income
@@ -180,7 +184,7 @@ export default function Dashboard() {
         {/* Interactive Clickable Bucket Cards */}
         <div
           id="buckets"
-          className="grid scroll-mt-24 grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3"
+          className="grid scroll-mt-24 grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-6 lg:grid-cols-3"
         >
           {buckets.map((bucket) => (
             <Link
@@ -188,7 +192,7 @@ export default function Dashboard() {
               href={`/transactions?bucket=${encodeURIComponent(bucket.name)}`}
               className="group block cursor-pointer space-y-4 rounded-2xl border border-slate-800 bg-slate-900/80 p-6 shadow-lg transition-all hover:border-emerald-500/50 hover:bg-slate-900"
             >
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="flex items-center gap-2 text-lg font-bold text-white transition-colors group-hover:text-emerald-400">
                   <span>{bucket.icon}</span> {bucket.name}
                 </h3>
@@ -197,7 +201,7 @@ export default function Dashboard() {
                 </span>
               </div>
 
-              <div className="flex items-center justify-between pt-1 text-xs font-medium">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs font-medium">
                 <span className="text-slate-400">
                   Target: <strong className="text-emerald-400">{bucket.target}</strong>
                 </span>
