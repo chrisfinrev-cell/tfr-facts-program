@@ -2,8 +2,8 @@
  * FACTS — Report Issue Widget
  *
  * Injects a fixed "Report Issue" button (bottom-left) on every page.
- * Opens a modal with: Subject, Description, optional Screenshot, auto-filled Page URL.
- * Submissions go to POST /api/support/tickets (requireAuth).
+ * Opens a short private report: operating system, page, and a summary.
+ * Submissions go to POST /api/issues. They are not shown on the bug board.
  */
 
 (function () {
@@ -41,9 +41,9 @@
     '  transition: all .2s;',
     '  box-shadow: 0 2px 8px rgba(0,0,0,.4);',
     '}',
-    /* WHY: button overlaps hero text on small screens — hide under 768px */
+    /* Always visible. The header button is the main control; this covers pages with no header. */
     '@media (max-width: 768px) {',
-    '  #facts-report-btn { display: none !important; }',
+    '  #facts-report-btn { left: 12px; bottom: 12px; }',
     '}',
     '#facts-report-btn:hover { border-color: #ef4444; color: #ef4444; }',
     '#facts-report-overlay {',
@@ -142,20 +142,11 @@
   overlay.innerHTML = [
     '<div id="facts-report-modal">',
     '  <h3>Report an Issue</h3>',
-    '  <p class="sub">We\'ll look into this. No personal financial data is shared.</p>',
-    '  <label for="facts-report-subject">Subject *</label>',
-    '  <input id="facts-report-subject" type="text" placeholder="Brief description of the issue" maxlength="255" />',
-    '  <label for="facts-report-os">Operating system *</label>',
+    '  <p class="sub">Tell us what went wrong. This stays with the FACTS team.</p>',
+    '  <label for="facts-report-os">Operating system</label>',
     '  <select id="facts-report-os"></select>',
-    '  <label for="facts-report-os-version">OS version (optional)</label>',
-    '  <input id="facts-report-os-version" type="text" maxlength="60" placeholder="11, Sonoma 14.5, Android 15" />',
-    '  <label for="facts-report-browser">Browser or device (optional)</label>',
-    '  <input id="facts-report-browser" type="text" maxlength="100" />',
-    '  <label for="facts-report-desc">Description *</label>',
-    '  <textarea id="facts-report-desc" placeholder="What happened? What did you expect?" maxlength="5000"></textarea>',
-    '  <label for="facts-report-steps">Steps (optional)</label>',
-    '  <textarea id="facts-report-steps" placeholder="1. Open the page" maxlength="5000"></textarea>',
-    '  <p class="sub"><a href="/beta-board.html" style="color:#34d399;">Open the bug board</a></p>',
+    '  <label for="facts-report-summary">What went wrong *</label>',
+    '  <textarea id="facts-report-summary" placeholder="Brief description of the issue" maxlength="4000"></textarea>',
     '  <div class="modal-actions">',
     '    <button class="btn-cancel" id="facts-report-cancel">Cancel</button>',
     '    <button class="btn-submit" id="facts-report-submit">Submit</button>',
@@ -183,21 +174,13 @@
   var OS_OPTIONS = ['Windows', 'macOS', 'iOS', 'Android', 'Linux', 'ChromeOS', 'Other'];
   function guessOs() {
     var ua = navigator.userAgent || '';
-    if (/Android/i.test(ua)) return 'Android';
     if (/iPhone|iPad|iPod/i.test(ua)) return 'iOS';
+    if (/Android/i.test(ua)) return 'Android';
     if (/CrOS/i.test(ua)) return 'ChromeOS';
-    if (/Mac OS X|Macintosh/i.test(ua)) return 'macOS';
     if (/Windows/i.test(ua)) return 'Windows';
+    if (/Mac OS X|Macintosh/i.test(ua)) return 'macOS';
     if (/Linux/i.test(ua)) return 'Linux';
     return 'Other';
-  }
-  function guessBrowser() {
-    var ua = navigator.userAgent || '';
-    if (/Edg\//.test(ua)) return 'Edge';
-    if (/Chrome\//.test(ua)) return 'Chrome';
-    if (/Safari\//.test(ua)) return 'Safari';
-    if (/Firefox\//.test(ua)) return 'Firefox';
-    return '';
   }
   var osSelect = document.getElementById('facts-report-os');
   OS_OPTIONS.forEach(function (name) {
@@ -207,13 +190,8 @@
     osSelect.appendChild(opt);
   });
 
-  btn.addEventListener('click', function () {
-    // Reset
-    document.getElementById('facts-report-subject').value = '';
-    document.getElementById('facts-report-desc').value = '';
-    document.getElementById('facts-report-steps').value = '';
-    document.getElementById('facts-report-os-version').value = '';
-    document.getElementById('facts-report-browser').value = guessBrowser();
+  function openReport() {
+    document.getElementById('facts-report-summary').value = '';
     osSelect.value = guessOs();
     if (fileInput) fileInput.value = '';
     if (preview) {
@@ -222,8 +200,38 @@
     }
     setStatus('', '');
     overlay.classList.add('visible');
-    document.getElementById('facts-report-subject').focus();
-  });
+    document.getElementById('facts-report-summary').focus();
+  }
+
+  window.factsOpenReportIssue = openReport;
+  btn.addEventListener('click', openReport);
+
+  function bindNavButton(navBtn) {
+    if (!navBtn || navBtn.getAttribute('data-facts-report') === '1') return;
+    navBtn.setAttribute('data-facts-report', '1');
+    navBtn.addEventListener('click', function (event) {
+      event.preventDefault();
+      openReport();
+    });
+  }
+
+  var existingNav = document.getElementById('facts-report-nav');
+  if (existingNav) {
+    btn.style.display = 'none';
+    bindNavButton(existingNav);
+  } else {
+    var bell = document.querySelector('button[aria-label="Notifications"]');
+    if (bell && bell.parentNode) {
+      var navBtn = document.createElement('button');
+      navBtn.id = 'facts-report-nav';
+      navBtn.type = 'button';
+      navBtn.textContent = 'Report issue';
+      navBtn.style.cssText = 'border:1px solid rgba(251,191,36,.45);background:#1c1917;color:#fbbf24;border-radius:12px;padding:6px 12px;font-size:13px;font-weight:600;cursor:pointer;';
+      bell.parentNode.insertBefore(navBtn, bell);
+      bindNavButton(navBtn);
+      btn.style.display = 'none';
+    }
+  }
 
   document.getElementById('facts-report-cancel').addEventListener('click', closeModal);
 
@@ -247,13 +255,10 @@
   }
 
   document.getElementById('facts-report-submit').addEventListener('click', async function () {
-    var subject = document.getElementById('facts-report-subject').value.trim();
-    var desc = document.getElementById('facts-report-desc').value.trim();
+    var summary = document.getElementById('facts-report-summary').value.trim();
     var operatingSystem = osSelect.value;
 
-    if (!subject) { setStatus('Subject is required', 'error'); return; }
-    if (!desc) { setStatus('Description is required', 'error'); return; }
-    if (!operatingSystem) { setStatus('Select the operating system', 'error'); return; }
+    if (!summary) { setStatus('Please enter a brief description of the issue.', 'error'); return; }
 
     var submitBtn = document.getElementById('facts-report-submit');
     submitBtn.disabled = true;
@@ -261,17 +266,13 @@
     setStatus('', '');
 
     try {
-      var res = await fetch('/api/beta/bugs', {
+      var res = await fetch('/api/issues', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          title: subject,
-          description: desc,
-          steps_to_reproduce: document.getElementById('facts-report-steps').value.trim(),
+          summary: summary,
           operating_system: operatingSystem,
-          os_version: document.getElementById('facts-report-os-version').value.trim(),
-          browser_or_device: document.getElementById('facts-report-browser').value.trim(),
           page_url: window.location.href
         })
       });
@@ -279,7 +280,7 @@
       var data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Submission failed');
 
-      setStatus('✓ Report submitted. It is on the bug board.', 'success');
+      setStatus('Thanks, we logged this.', 'success');
       submitBtn.style.display = 'none';
       setTimeout(closeModal, 2500);
     } catch (err) {
