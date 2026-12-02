@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
+  Bug,
   LayoutDashboard,
   Wallet,
   Landmark,
@@ -32,6 +33,7 @@ const NAV: NavItem[] = [
     icon: Users,
     affiliateOnly: true
   },
+  { href: '/beta', label: 'Beta bugs', icon: Bug },
   { href: '/admin/dashboard', label: 'Admin Console', icon: Shield, adminOnly: true },
   { href: '/settings', label: 'Settings', icon: Settings }
 ];

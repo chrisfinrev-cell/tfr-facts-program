@@ -19,3 +19,5 @@ web/.export-hold/
 backups/
 logs/
 .agents/
+.vercel
+.env*

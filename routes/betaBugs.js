@@ -195,10 +195,10 @@ function createBetaBugRouter() {
     const status = clean(req.body && req.body.status, 32);
     const id = parseInt(req.params.id, 10);
     if (!Number.isInteger(id) || id <= 0) {
-      return res.status(400).json({ error: 'Unknown bug.' });
+      return res.status(400).json({ error: 'Invalid bug ID.' });
     }
     if (!ALLOWED_STATUS.includes(status)) {
-      return res.status(400).json({ error: 'Status must be open, investigating, fixed, or wont_fix.' });
+      return res.status(400).json({ error: 'Invalid status value.' });
     }
     try {
       const db = getDb(req);
@@ -215,8 +215,8 @@ function createBetaBugRouter() {
       if (!result.rows.length) return res.status(404).json({ error: 'Bug not found.' });
       res.json({ bug: result.rows[0] });
     } catch (err) {
-      console.error('[beta-bugs] status failed:', err.message);
-      res.status(500).json({ error: 'Could not update bug status.' });
+      console.error('PATCH /api/beta/bugs/[id]/status failed:', err.message);
+      res.status(500).json({ error: 'Failed to update status.' });
     }
   });
 

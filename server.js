@@ -63,7 +63,8 @@ const NEXT_PAGE_PATHS = [
   '/upgrade',
   '/freedom-engine',
   '/checkout',
-  '/register'
+  '/register',
+  '/beta'
 ];
 
 // ─── Module Architecture ─────────────────────────────────────────────
@@ -668,7 +669,13 @@ if (isProduction) {
 
     if (!isNextAppPath(pathname)) return next();
     const file = nextExportHtml(pathname);
-    if (!file) return next();
+    if (!file) {
+      if (pathname === '/beta') {
+        const fallback = path.join(__dirname, 'public', 'beta-board.html');
+        return enforceNda(req, res, () => res.sendFile(fallback));
+      }
+      return next();
+    }
     if (pathname === '/register') return sendNextHtml(res, file, pathname);
     return enforceNda(req, res, () => sendNextHtml(res, file, pathname));
   });
@@ -757,7 +764,7 @@ app.use(function tfrEducationHost(req, res, next) {
   // If this middleware intercepts /app first, it serves raw app.html without
   // auth injection and the user sees the marketing page instead of the dashboard.
   const REPORT_SKIP_PATHS = new Set(['/admin.html', '/login.html', '/signup.html', '/forgot-password.html', '/reset-password.html', '/phase-zero.html', '/lockout.html', '/offline.html', '/coming-soon.html', '/report-issue.js', '/app', '/app.html']);
-  const REPORT_INJECT = '\n<script src="/report-issue.js" defer></script>';
+  const REPORT_INJECT = '\n<script src="/report-issue.js" defer></script>\n<script src="/js/live-error-log.js" defer></script>';
   const STATIC_DIR = path.join(__dirname, 'public');
 
   app.use(function reportIssueInjector(req, res, next) {
