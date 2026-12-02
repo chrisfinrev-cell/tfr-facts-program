@@ -771,6 +771,42 @@ router.post('/signup', async (req, res) => {
         userId = result.rows[0].id;
       }
 
+      const { normalizeRelationshipTag } = require('../lib/relationshipTags');
+      const requestedTag = normalizeRelationshipTag(req.body && (req.body.relationshipTag || req.body.relationship_tag));
+      if (requestedTag === 'FAMILY' || requestedTag === 'CLOSE_CONTACT' || pendingInviteCode) {
+        await client.query('SAVEPOINT material_connection');
+        try {
+          const meta = {};
+          if (pendingInviteCode) {
+            meta.pool = 'admin';
+            meta.letter = 'hundred';
+          }
+          if (requestedTag === 'FAMILY' || requestedTag === 'CLOSE_CONTACT') {
+            meta.letter = 'material';
+            await client.query(
+              `UPDATE users
+               SET relationship_tag = $2,
+                   invite_metadata = COALESCE(invite_metadata, '{}'::jsonb) || $3::jsonb,
+                   updated_at = NOW()
+               WHERE id = $1`,
+              [userId, requestedTag, JSON.stringify(meta)]
+            );
+          } else if (Object.keys(meta).length) {
+            await client.query(
+              `UPDATE users
+               SET invite_metadata = COALESCE(invite_metadata, '{}'::jsonb) || $2::jsonb,
+                   updated_at = NOW()
+               WHERE id = $1`,
+              [userId, JSON.stringify(meta)]
+            );
+          }
+          await client.query('RELEASE SAVEPOINT material_connection');
+        } catch (tagErr) {
+          await client.query('ROLLBACK TO SAVEPOINT material_connection');
+          console.warn('[Signup] material connection update skipped:', tagErr.message);
+        }
+      }
+
       // Seed default six-bucket categories + allocations for this user
       const { ensureDefaultFactsSetup } = require('./allocations');
       await ensureDefaultFactsSetup(userId, { dbClient: client });
