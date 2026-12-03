@@ -99,6 +99,10 @@
         var res = await fetch('/api/mod_beta_invites/mine', { credentials: 'same-origin' });
         if (res.status === 401) { window.location.href = '/login.html?next=/invites.html'; return; }
         var data = await res.json();
+        if (data && data.code === 'COHORT_AGREEMENT_REQUIRED') {
+          window.location.href = data.redirect || '/beta-benefits.html';
+          return;
+        }
         if (!data.success) throw new Error(data.error || 'Could not load your referral code.');
         current.code = data.code || '';
         current.link = data.link || '';

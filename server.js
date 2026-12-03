@@ -478,7 +478,6 @@ app.use(function assetsBeforeSession(req, res, next) {
   return earlyStatic(req, res, next);
 });
 app.use(session(sessionOpts));
-
 const { isPrivateRequest, applyPrivateCache } = require('./lib/privateCache');
 app.use(function privateCacheHeaders(req, res, next) {
   if (isPrivateRequest(req.path)) applyPrivateCache(res);
@@ -20799,6 +20798,15 @@ app.post('/api/nda/accept', requireAuth, async (req, res) => {
 // GET /api/user/referral-code — get (or generate) current user's referral code
 app.get('/api/user/referral-code', requireAuth, async (req, res) => {
   try {
+    const { requireSignedCohortGate } = require('./modules/mod_cohort_invites/gate');
+    const cohortGate = await requireSignedCohortGate(pool, req.userId);
+    if (!cohortGate.allowed) {
+      return res.status(403).json({
+        error: cohortGate.reason || cohortGate.error,
+        code: cohortGate.code || 'COHORT_AGREEMENT_REQUIRED',
+        redirect: '/beta-benefits.html'
+      });
+    }
     const userResult = await pool.query(
       'SELECT referral_code FROM users WHERE id = $1',
       [req.userId]
