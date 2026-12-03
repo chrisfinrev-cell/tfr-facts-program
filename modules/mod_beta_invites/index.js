@@ -66,10 +66,25 @@ async function describe(db, member) {
   };
 }
 
+async function blockUnsignedCohort(db, userId, res) {
+  const { requireSignedCohortGate } = require('../mod_cohort_invites/gate');
+  const gate = await requireSignedCohortGate(db, userId);
+  if (!gate.allowed) {
+    res.status(403).json({
+      error: gate.reason || gate.error,
+      code: gate.code || 'COHORT_AGREEMENT_REQUIRED',
+      redirect: '/beta-benefits.html'
+    });
+    return true;
+  }
+  return false;
+}
+
 // GET /api/mod_beta_invites/mine — the member's referral code, link, and this month's count.
 router.get('/mine', requireAuth, async (req, res) => {
   const db = getDb(req);
   try {
+    if (await blockUnsignedCohort(db, req.userId, res)) return;
     const member = await loadMember(db, req.userId);
     if (!member) return res.status(404).json({ error: 'Account not found.' });
     return res.json({ success: true, ...(await describe(db, member)) });
@@ -88,6 +103,7 @@ router.post('/send', requireAuth, async (req, res) => {
     return res.status(400).json({ error: 'Enter the email of the person you are inviting.' });
   }
   try {
+    if (await blockUnsignedCohort(db, req.userId, res)) return;
     const member = await loadMember(db, req.userId);
     if (!member || !member.referral_code) {
       return res.status(404).json({ error: 'Your referral code is not ready yet. Refresh and try again.' });

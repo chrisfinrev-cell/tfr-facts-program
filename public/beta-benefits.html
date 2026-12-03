@@ -3,81 +3,108 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Benefit letter — The Financial Revolution</title>
+  <title>Welcome letter & agreement — FACTS Money</title>
   <style>
     body { font-family: Georgia, "Iowan Old Style", serif; background: #0c0e16; color: #f4f4f5; margin: 0; padding: 24px; }
     .wrap { max-width: 760px; margin: 0 auto; }
     h1 { font-size: 1.8rem; margin: 0 0 8px; }
     .eyebrow { font-family: "Segoe UI", sans-serif; letter-spacing: 0.08em; text-transform: uppercase; color: #e8c96a; font-size: 0.75rem; }
-    .letter { background: #16161c; border: 1px solid #3f3f46; border-radius: 12px; padding: 22px; line-height: 1.6; }
-    h2 { font-size: 1.05rem; margin: 22px 0 8px; }
-    li { margin: 0 0 8px; }
+    .letter { background: #16161c; border: 1px solid #3f3f46; border-radius: 12px; padding: 22px; line-height: 1.6; white-space: pre-wrap; }
+    h2 { font-size: 1.05rem; margin: 22px 0 8px; font-family: "Segoe UI", sans-serif; }
     label { font-family: "Segoe UI", sans-serif; display: block; margin-top: 18px; }
-    input[type="text"] { width: 100%; margin-top: 8px; padding: 12px; border-radius: 8px; border: 1px solid #3f3f46; background: #09090b; color: #f4f4f5; font-size: 1rem; }
-    .check { display: flex; gap: 10px; align-items: flex-start; font-family: "Segoe UI", sans-serif; }
+    input[type="text"] { width: 100%; margin-top: 8px; padding: 12px; border-radius: 8px; border: 1px solid #3f3f46; background: #09090b; color: #f4f4f5; font-size: 1rem; box-sizing: border-box; }
+    .check { display: flex; gap: 10px; align-items: flex-start; font-family: "Segoe UI", sans-serif; margin-top: 14px; }
     button { margin-top: 16px; width: 100%; padding: 14px; border: 0; border-radius: 8px; background: #e8c96a; color: #111; font-weight: 700; font-size: 1rem; cursor: pointer; }
     button:disabled { opacity: 0.5; cursor: default; }
     #status { font-family: "Segoe UI", sans-serif; min-height: 1.2em; }
+    .seats { font-family: "Segoe UI", sans-serif; color: #a1a1aa; font-size: 0.9rem; margin: 0 0 16px; }
   </style>
 </head>
 <body>
   <div class="wrap">
-    <p class="eyebrow">First 110 beta seats</p>
-    <h1 id="title">Benefit letter</h1>
-    <div class="letter" id="letter">Loading the letter…</div>
-    <label class="check">
-      <input type="checkbox" id="agree">
-      <span>I have read this benefit letter and these rules. I agree to them. I understand the seat and the subscription waiver are not active until I sign.</span>
-    </label>
+    <p class="eyebrow">First 110 cohort seats</p>
+    <h1 id="title">Welcome letter & agreement</h1>
+    <p class="seats" id="seats"></p>
+    <div class="letter" id="welcome">Loading the welcome letter…</div>
+    <h2>Agreement</h2>
+    <div class="letter" id="agreement"></div>
+    <div id="acks"></div>
     <label>
-      Legal name
+      Full legal name
       <input id="signature" type="text" autocomplete="name" placeholder="Type your full legal name">
     </label>
-    <button id="sign" type="button" disabled>Sign and keep this seat</button>
+    <button id="sign" type="button" disabled>Sign and unlock this seat</button>
     <p id="status"></p>
   </div>
   <script>
-    var letterKey = '';
-    function paint(letter) {
-      letterKey = letter.key;
-      document.getElementById('title').textContent = letter.title;
-      var html = '<p>' + escapeHtml(letter.intro) + '</p>';
-      html += '<h2>Benefit</h2><ul>' + letter.benefits.map(function (line) {
-        return '<li>' + escapeHtml(line) + '</li>';
-      }).join('') + '</ul>';
-      html += '<h2>What this letter does not give</h2><ul>' + letter.limits.map(function (line) {
-        return '<li>' + escapeHtml(line) + '</li>';
-      }).join('') + '</ul>';
-      html += '<h2>Rules</h2><ol>' + letter.rules.map(function (line) {
-        return '<li>' + escapeHtml(line) + '</li>';
-      }).join('') + '</ol>';
-      html += '<p>Terms version ' + escapeHtml(letter.version) + '.</p>';
-      document.getElementById('letter').innerHTML = html;
-    }
+    var inviteCode = '';
+    var ackKeys = [];
+
     function escapeHtml(value) {
       return String(value || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     }
+
     function sync() {
-      var ok = document.getElementById('agree').checked && document.getElementById('signature').value.trim().length >= 3;
-      document.getElementById('sign').disabled = !ok;
+      var allChecked = ackKeys.every(function (key) {
+        var el = document.getElementById('ack-' + key);
+        return el && el.checked;
+      });
+      document.getElementById('sign').disabled = !(allChecked && document.getElementById('signature').value.trim().length >= 3);
     }
-    document.getElementById('agree').addEventListener('change', sync);
+
+    function paint(data) {
+      inviteCode = data.code || '';
+      document.getElementById('title').textContent = data.cohortTitle || (data.cohort === 'FOUNDER' ? 'Founders Cohort' : 'The Prime 100');
+      document.getElementById('welcome').textContent = data.welcomeLetter || '';
+      document.getElementById('agreement').textContent = data.agreementText || '';
+      document.getElementById('seats').textContent = data.seatsRemaining != null
+        ? (data.seatsRemaining + ' of ' + data.seatLimit + ' seats still open')
+        : '';
+      var host = document.getElementById('acks');
+      ackKeys = (data.acknowledgments || []).map(function (item) { return item.key; });
+      host.innerHTML = (data.acknowledgments || []).map(function (item) {
+        return '<label class="check"><input type="checkbox" id="ack-' + escapeHtml(item.key) + '"><span>' +
+          escapeHtml(item.label) + '</span></label>';
+      }).join('');
+      ackKeys.forEach(function (key) {
+        var el = document.getElementById('ack-' + key);
+        if (el) el.addEventListener('change', sync);
+      });
+      sync();
+    }
+
     document.getElementById('signature').addEventListener('input', sync);
     document.getElementById('sign').addEventListener('click', function () {
       var btn = document.getElementById('sign');
       var status = document.getElementById('status');
+      if (!inviteCode) {
+        status.style.color = '#fca5a5';
+        status.textContent = 'No invite code is ready for this account.';
+        return;
+      }
       btn.disabled = true;
-      fetch('/api/cohort-benefits/sign', {
+      var acknowledgments = {};
+      ackKeys.forEach(function (key) { acknowledgments[key] = true; });
+      fetch('/api/invites/' + encodeURIComponent(inviteCode) + '/sign', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ signature: document.getElementById('signature').value.trim(), agreed: true })
+        body: JSON.stringify({
+          signature: document.getElementById('signature').value.trim(),
+          signatureText: document.getElementById('signature').value.trim(),
+          fullLegalName: document.getElementById('signature').value.trim(),
+          acceptedTerms: acknowledgments.accepted_terms === true,
+          acceptedAuditForfeiture: acknowledgments.accepted_audit_forfeiture === true,
+          acceptedTeamRetention: acknowledgments.accepted_team_retention === true,
+          acceptedAutomodeFeeCarveout: acknowledgments.accepted_automode_fee_carveout === true,
+          acknowledgments: acknowledgments
+        })
       }).then(function (res) { return res.json().then(function (data) { return { res: res, data: data }; }); })
         .then(function (out) {
           if (!out.res.ok || !out.data.success) throw new Error(out.data.error || 'Could not record the signature.');
           status.style.color = '#6ee7b7';
-          status.textContent = 'Signed. Your seat and subscription waiver are now active.';
-          window.location.href = '/phase-zero';
+          status.textContent = 'Signed. Your seat is locked and your referral link can unlock after onboarding.';
+          window.location.href = out.data.redirect || '/phase-zero';
         })
         .catch(function (err) {
           status.style.color = '#fca5a5';
@@ -85,27 +112,54 @@
           sync();
         });
     });
-    fetch('/api/cohort-benefits/mine', { credentials: 'same-origin' })
-      .then(function (res) {
-        if (res.status === 401) {
-          window.location.href = '/login.html?next=/beta-benefits.html';
-          return null;
-        }
-        return res.json();
-      })
-      .then(function (data) {
-        if (!data) return;
-        if (!data.success) throw new Error(data.error || 'This account does not have a Founder or Prime 100 seat.');
-        if (data.signed) {
-          document.getElementById('letter').textContent = 'This letter is already signed. Continue into FACTS.';
-          document.getElementById('sign').style.display = 'none';
-          return;
-        }
-        paint(data.letter);
-      })
-      .catch(function (err) {
-        document.getElementById('letter').textContent = err.message;
+
+    function queryCode() {
+      try {
+        return new URLSearchParams(window.location.search).get('code') || '';
+      } catch (e) {
+        return '';
+      }
+    }
+
+    function loadMine() {
+      return fetch('/api/invites/mine', { credentials: 'same-origin' })
+        .then(function (res) {
+          if (res.status === 401) {
+            window.location.href = '/login.html?next=/beta-benefits.html';
+            return null;
+          }
+          return res.json();
+        })
+        .then(function (data) {
+          if (!data) return;
+          if (!data.required) {
+            document.getElementById('welcome').textContent = 'No Founder or Prime 100 letter is required for this account.';
+            document.getElementById('sign').style.display = 'none';
+            return;
+          }
+          if (data.signed) {
+            document.getElementById('welcome').textContent = 'This letter is already signed. Continue into FACTS.';
+            document.getElementById('sign').style.display = 'none';
+            return;
+          }
+          paint(data);
+        });
+    }
+
+    var code = queryCode();
+    if (code) {
+      fetch('/api/invites/' + encodeURIComponent(code), { credentials: 'same-origin' })
+        .then(function (res) { return res.json().then(function (data) { return { res: res, data: data }; }); })
+        .then(function (out) {
+          if (!out.res.ok) return loadMine();
+          paint(Object.assign({ code: code }, out.data));
+        })
+        .catch(loadMine);
+    } else {
+      loadMine().catch(function (err) {
+        document.getElementById('welcome').textContent = err.message;
       });
+    }
   </script>
 </body>
 </html>

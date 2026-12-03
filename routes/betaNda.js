@@ -534,6 +534,15 @@ router.post('/api/v1/onboarding/complete', async (req, res) => {
 
   const db = getDb(req);
   try {
+    const { requireSignedCohortGate } = require('../modules/mod_cohort_invites/gate');
+    const cohortGate = await requireSignedCohortGate(db, req.session.userId);
+    if (!cohortGate.allowed) {
+      return res.status(403).json({
+        error: cohortGate.reason || cohortGate.error,
+        code: cohortGate.code || 'COHORT_AGREEMENT_REQUIRED',
+        redirect: '/beta-benefits.html'
+      });
+    }
     const result = await db.query(
       `UPDATE users
        SET onboarding_completed = TRUE
@@ -575,15 +584,22 @@ router.get('/api/cohort-benefits/mine', async (req, res) => {
   }
   const db = getDb(req);
   try {
+    const { requireSignedCohortGate } = require('../modules/mod_cohort_invites/gate');
+    const { ensureReservedInvite } = require('../modules/mod_cohort_invites/store');
+    const gate = await requireSignedCohortGate(db, req.session.userId);
     const user = await db.query('SELECT invite_metadata FROM users WHERE id = $1', [req.session.userId]);
     const seat = seatFromMeta(user.rows[0] && user.rows[0].invite_metadata);
-    if (!seat) {
+    if (!gate.required && !seat) {
       return res.status(403).json({ error: 'This letter is only for a Founder seat or a Prime 100 seat.' });
     }
+    const cohort = gate.cohort || (seat === 'founder' ? 'FOUNDER' : 'PRIME100');
+    const invite = gate.allowed ? null : await ensureReservedInvite(db, req.session.userId, cohort);
+    const letter = benefitLetter(cohort === 'FOUNDER' ? 'founder' : 'prime_100');
     return res.json({
       success: true,
-      signed: await hasSigned(db, req.session.userId, seat),
-      letter: benefitLetter(seat)
+      signed: Boolean(gate.allowed),
+      code: invite ? invite.code : null,
+      letter
     });
   } catch (err) {
     console.error('cohort benefit letter error:', err.message);
@@ -599,14 +615,19 @@ router.post('/api/cohort-benefits/sign', async (req, res) => {
   if (!req.session || !req.session.userId) {
     return res.status(401).json({ error: 'Sign in before signing the benefit letter.' });
   }
-  if (!req.body || req.body.agreed !== true) {
-    return res.status(400).json({ error: 'Check the box to agree to the letter and the rules.' });
-  }
+  const body = req.body || {};
+  const acknowledgments = body.acknowledgments || {
+    accepted_terms: body.accepted_terms === true || body.agreed === true,
+    accepted_audit_forfeiture: body.accepted_audit_forfeiture === true || body.agreed === true,
+    accepted_team_retention: body.accepted_team_retention === true || body.agreed === true,
+    accepted_automode_fee_carveout: body.accepted_automode_fee_carveout === true || body.agreed === true
+  };
   const db = getDb(req);
   try {
     const signed = await signBenefitLetter(db, {
       userId: req.session.userId,
-      signature: req.body.signature,
+      signature: body.signature,
+      acknowledgments,
       ipAddress: requestIp(req),
       userAgent: String(req.headers['user-agent'] || '').slice(0, 500)
     });
