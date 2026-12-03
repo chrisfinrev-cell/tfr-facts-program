@@ -2688,10 +2688,10 @@
       const lettersEl = document.getElementById('betaLetters');
       if (lettersEl) {
         lettersEl.innerHTML = (data.letters || []).map(function (letter) {
-          return '<article style="border:1px solid #3f3f46; border-radius:8px; padding:14px; background:#18181b;">' +
+          return '<article style="border:1px solid #3f3f46; border-radius:8px; padding:16px; background:#18181b;">' +
             '<div style="font-size:12px; letter-spacing:0.04em; text-transform:uppercase; color:#fbbf24;">' + escHtml(letter.title || letter.key) + '</div>' +
-            '<div style="font-weight:650; margin:6px 0;">' + escHtml(letter.subject || '') + '</div>' +
-            '<p style="margin:0; color:#d4d4d8; font-size:13px; line-height:1.5;">' + escHtml(letter.disclosure || '') + '</p>' +
+            '<div style="font-weight:700; margin:8px 0 12px; color:#fff;">' + escHtml(letter.subject || '') + '</div>' +
+            '<pre style="margin:0; white-space:pre-wrap; font-family:Georgia, serif; font-size:15px; line-height:1.6; color:#f4f4f5;">' + escHtml(letter.text || letter.disclosure || '') + '</pre>' +
             '</article>';
         }).join('');
       }
@@ -2704,7 +2704,7 @@
               '</td><td>' + escHtml(code.claimed_by_email || '') + '</td><td><button class="btn btn-secondary btn-sm" onclick="copyToClipboard(\'' +
               escHtml(code.code) + '\')">Copy</button></td></tr>';
           }).join('')
-          : '<tr><td colspan="4">No Founder codes yet.</td></tr>';
+          : '<tr><td colspan="4" style="color:#fca5a5;">' + escHtml(data.founderError || 'No Founder codes yet.') + '</td></tr>';
       }
 
       if (masterBody) {

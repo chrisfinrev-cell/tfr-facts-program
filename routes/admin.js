@@ -29,7 +29,7 @@ const {
   listActiveInviteCodes,
   findActiveInviteCode
 } = require('../lib/inviteCodes');
-const { sendBetaInviteEmail, signupUrlForCode, appBaseUrl } = require('../lib/betaInviteEmail');
+const { sendBetaInviteEmail, signupUrlForCode, appBaseUrl, buildBetaInviteEmail } = require('../lib/betaInviteEmail');
 const { disclosureBadges, letterForInvite, listLetters } = require('../lib/disclosureBadges');
 const { normalizeRelationshipTag } = require('../lib/relationshipTags');
 const {
@@ -957,17 +957,43 @@ router.get('/tracking', requireAdmin, async (req, res) => {
     }
 
     let founderCodes = [];
+    let founderError = null;
     try {
-      const adminRow = await loadAdminUser(req);
-      founderCodes = await ensureFounderBetaCodes(db, adminCreatedBy(req, adminRow));
+      let createdBy = 'founder';
+      try {
+        const adminRow = await loadAdminUser(req);
+        createdBy = adminCreatedBy(req, adminRow);
+      } catch (adminErr) {
+        console.warn('founder code owner lookup skipped:', adminErr.message);
+      }
+      founderCodes = await ensureFounderBetaCodes(db, createdBy);
     } catch (founderErr) {
-      console.warn('founder beta codes unavailable:', founderErr.message);
+      founderError = founderErr.message || 'Could not load Founder codes.';
+      console.warn('founder beta codes unavailable:', founderError);
     }
+
+    const letters = listLetters().map((letter) => {
+      const sampleCode = letter.key === 'founder' ? 'FOUNDER-XXXX-XXXX' : 'FIN-REV-XXXX-XXXX';
+      const built = buildBetaInviteEmail({
+        to: 'guest@example.com',
+        name: 'Friend',
+        code: sampleCode,
+        signupUrl: signupUrlForCode(sampleCode, 'https://www.factsmoney.com'),
+        letter: letter.key
+      });
+      return {
+        key: letter.key,
+        title: letter.title,
+        subject: built.subject,
+        text: built.text
+      };
+    });
 
     return res.json({
       success: true,
-      letters: listLetters(),
+      letters,
       founderCodes,
+      founderError,
       masterCodes: masterCodes.rows,
       targetedInvites: targetedInvites.rows,
       userLineage: userLineage.rows
