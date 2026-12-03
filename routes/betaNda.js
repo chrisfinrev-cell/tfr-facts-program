@@ -3,7 +3,7 @@ const router = express.Router();
 const crypto = require('crypto');
 const bcrypt = require('bcrypt');
 const { pool } = require('../db/pool');
-const { parseRecipientMetadata, findInviteCode, redeemInviteCode, INVALID_INVITE_ERROR } = require('../lib/inviteCodes');
+const { parseRecipientMetadata, findInviteCode, findMemberReferralInvite, redeemInviteCode, INVALID_INVITE_ERROR } = require('../lib/inviteCodes');
 const {
   FORCE_EXCLUDED_EMAILS,
   isAffiliateEligible,
@@ -15,6 +15,8 @@ const {
 } = require('../lib/relationshipTags');
 const { setGateCookies } = require('../lib/gateCookies');
 const { letterCopy, normalizeLetter, readMeta } = require('../lib/disclosureBadges');
+const { resolveLetterCopy } = require('../lib/betaLetterCopy');
+const { isAdminIncomeBlockedUser } = require('../config/adminIncomePolicy');
 
 function getDb(req) {
   return req.app.get('db') || pool;
@@ -87,9 +89,19 @@ router.get('/api/auth/invite-context', async (req, res) => {
         );
         const storedMeta = readMeta(inviteRes.rows[0] && inviteRes.rows[0].recipient_metadata);
         const storedLetter = storedMeta.pool === 'founder' ? 'founder' : storedMeta.letter;
-        if (storedLetter === 'material' || storedLetter === 'hundred' || storedLetter === 'founder') letter = storedLetter;
+        if (storedLetter === 'material' || storedLetter === 'hundred' || storedLetter === 'founder' || storedLetter === 'member') {
+          letter = storedLetter;
+        }
       } catch (lookupErr) {
         if (!lookupErr || lookupErr.code !== '42P01') throw lookupErr;
+      }
+    }
+    if (!sharedInvite && letter !== 'founder') {
+      const referral = await findMemberReferralInvite(db, code);
+      if (referral && referral.user) {
+        letter = isAdminIncomeBlockedUser(referral.user)
+          ? 'hundred'
+          : (isPersonalContactTag(inviterRelationshipTag) ? 'material' : 'member');
       }
     }
     return res.json({
@@ -98,7 +110,7 @@ router.get('/api/auth/invite-context', async (req, res) => {
       letter: normalizeLetter(letter),
       inviterRelationshipTag,
       showPersonalContactDisclosure,
-      disclosure: letterCopy(letter).disclosure,
+      disclosure: (await resolveLetterCopy(db, letter)).disclosure,
       // Explicit payout parity signal for clients
       commissionRates: resolveCommissionRates(inviterRelationshipTag)
     });
@@ -171,14 +183,17 @@ router.post('/api/auth/register-beta', async (req, res) => {
             [referredByCode]
           );
           if (parentUser.rows[0]) {
-            if (!isAffiliateEligible(parentUser.rows[0])) {
+            if (isAdminIncomeBlockedUser(parentUser.rows[0])) {
+              referredByCode = null;
+            } else if (!isAffiliateEligible(parentUser.rows[0])) {
               return res.status(400).json({
                 error: 'This invite cannot be used for affiliate attribution.',
                 code: 'AFFILIATE_EXCLUDED'
               });
+            } else {
+              referrerId = parentUser.rows[0].id;
+              inviterRelationshipTag = normalizeRelationshipTag(parentUser.rows[0].relationship_tag);
             }
-            referrerId = parentUser.rows[0].id;
-            inviterRelationshipTag = normalizeRelationshipTag(parentUser.rows[0].relationship_tag);
           }
         }
       }
@@ -217,26 +232,38 @@ router.post('/api/auth/register-beta', async (req, res) => {
           return res.status(400).json({ error: INVALID_INVITE_ERROR });
         }
 
-        if (!isAffiliateEligible(userCodeRes.rows[0])) {
+        if (isAdminIncomeBlockedUser(userCodeRes.rows[0])) {
+          affiliateCode = normalizedCode;
+        } else if (!isAffiliateEligible(userCodeRes.rows[0])) {
           return res.status(400).json({
             error: 'This referral link is not eligible for affiliate enrollment.',
             code: 'AFFILIATE_EXCLUDED'
           });
+        } else {
+          referrerId = userCodeRes.rows[0].id;
+          referredByCode = userCodeRes.rows[0].referral_code;
+          affiliateCode = normalizedCode;
+          inviterRelationshipTag = normalizeRelationshipTag(userCodeRes.rows[0].relationship_tag);
+          await db.query(
+            'UPDATE users SET monthly_invites_remaining = monthly_invites_remaining - 1 WHERE id = $1',
+            [referrerId]
+          );
         }
-
-        referrerId = userCodeRes.rows[0].id;
-        referredByCode = userCodeRes.rows[0].referral_code;
-        affiliateCode = normalizedCode;
-        inviterRelationshipTag = normalizeRelationshipTag(userCodeRes.rows[0].relationship_tag);
-        await db.query(
-          'UPDATE users SET monthly_invites_remaining = monthly_invites_remaining - 1 WHERE id = $1',
-          [referrerId]
-        );
       }
     }
 
     // Payout parity: never use inviter relationship_tag to alter commission schedule.
     const commissionRates = resolveCommissionRates(inviterRelationshipTag);
+
+    const adminBetaSeat = !!(
+      sharedInvite ||
+      inviteMetadata.pool === 'founder' ||
+      inviteMetadata.pool === 'admin'
+    );
+    if (adminBetaSeat) {
+      referrerId = null;
+      referredByCode = null;
+    }
 
     const emailLower = String(email).toLowerCase();
     const forceExcluded = FORCE_EXCLUDED_EMAILS.has(emailLower) || isAffiliateExcluded({

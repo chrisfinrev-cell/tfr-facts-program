@@ -969,8 +969,33 @@
       <!-- ═══════ BETA INVITES / FOUNDER TRACKER ═══════ -->
       <div class="panel" id="panel-beta-invites">
         <div class="section">
+          <h2>Send a beta invite</h2>
+          <p style="font-size:13px;color:#a1a1aa;margin:6px 0 12px;">This sends the letter and a code from this page. Founder and The 100 come from the admin, so the admin is not paid. A family or business partner letter says that person may be paid.</p>
+          <form class="form-row" onsubmit="sendBetaInvite(event)">
+            <div class="form-group">
+              <label>Letter</label>
+              <select id="sendInviteLetter">
+                <option value="founder">Founder</option>
+                <option value="hundred">The 100</option>
+                <option value="material">Family / business partner</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Name</label>
+              <input type="text" id="sendInviteName" placeholder="Jane Doe">
+            </div>
+            <div class="form-group">
+              <label>Email</label>
+              <input type="email" id="sendInviteEmail" placeholder="jane@example.com" required>
+            </div>
+            <button type="submit" class="btn btn-primary" id="sendInviteBtn">Send invite</button>
+          </form>
+          <p id="sendInviteResult" style="margin-top:12px;font-size:0.9rem;color:#a1a1aa;"></p>
+        </div>
+
+        <div class="section">
           <h2>Beta letters</h2>
-          <p style="font-size:13px;color:#a1a1aa;margin:6px 0 12px;">These are the three letters a code can send. Founder codes use the Founder letter. The shared list of 100 uses The 100 letter. Targeted invites can send the family or business partner letter.</p>
+          <p style="font-size:13px;color:#a1a1aa;margin:6px 0 12px;">Founder codes and the shared list of 100 are sent by the admin. The admin is not paid when someone joins with those. When a member sends their own invite, that member can be paid, and their letter says so. A family or business partner letter says that too. Change the subject or disclosure here before a letter is sent. The greeting, code, steps, and signature stay.</p>
           <div id="betaLetters" style="display:grid; gap:12px;"></div>
         </div>
 
@@ -1025,7 +1050,7 @@
             </div>
             <button type="submit" class="btn btn-primary" id="poolSendBtn">Email a Code</button>
           </form>
-          <p style="margin-top:8px;font-size:0.8rem;color:var(--text-secondary);">This list sends The 100 letter. That letter says the seat is one of 100 and that a commission may be paid. Family or business partner letters are in Issue Targeted Invite below.</p>
+          <p style="margin-top:8px;font-size:0.8rem;color:var(--text-secondary);">This list sends The 100 letter. It comes from the admin, so the admin is not paid an affiliate commission. Family or business partner letters are in Issue Targeted Invite below.</p>
           <p id="poolResult" style="margin-top:12px;font-size:0.9rem;color:#a1a1aa;"></p>
           <div class="table-wrap" style="margin-top:12px;max-height:420px;overflow-y:auto;">
             <table>
@@ -1078,8 +1103,8 @@
             <div class="form-group">
               <label>Letter</label>
               <select id="inviteLetter">
-                <option value="hundred">The 100 — paid beta seat</option>
-                <option value="material">Family / business partner — material connection</option>
+                <option value="hundred">The 100 — from the admin, no affiliate payment</option>
+                <option value="material">Family / business partner — they may be paid</option>
               </select>
             </div>
             <div class="form-group">
@@ -2673,6 +2698,84 @@
       }
     }
 
+    async function sendBetaInvite(event) {
+      if (event && event.preventDefault) event.preventDefault();
+      const letterEl = document.getElementById('sendInviteLetter');
+      const nameEl = document.getElementById('sendInviteName');
+      const emailEl = document.getElementById('sendInviteEmail');
+      const resultEl = document.getElementById('sendInviteResult');
+      const btn = document.getElementById('sendInviteBtn');
+      const email = emailEl ? emailEl.value.trim() : '';
+      if (!email) return;
+      if (btn) btn.disabled = true;
+      try {
+        const data = await adminJson('/api/admin/send-beta-invite', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            letter: letterEl ? letterEl.value : 'founder',
+            name: nameEl ? nameEl.value.trim() : '',
+            email: email
+          })
+        });
+        if (!data) return;
+        if (resultEl) {
+          resultEl.style.color = data.emailSent ? '#6ee7b7' : (data.success ? '#fbbf24' : '#fca5a5');
+          resultEl.textContent = data.message || data.error || 'Could not send that invite.';
+        }
+        if (data.success && emailEl) emailEl.value = '';
+        if (data.success && nameEl) nameEl.value = '';
+        loadBetaInviteTracking();
+        loadBetaPool();
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function sendFounderCode(code) {
+      const email = window.prompt('Email Founder code ' + code + ' to:');
+      if (!email || !email.trim()) return;
+      const name = window.prompt('Their name (optional):') || '';
+      const data = await adminJson('/api/admin/send-beta-invite', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ letter: 'founder', code: code, email: email.trim(), name: name.trim() })
+      });
+      if (!data) return;
+      const resultEl = document.getElementById('sendInviteResult');
+      if (resultEl) {
+        resultEl.style.color = data.emailSent ? '#6ee7b7' : (data.success ? '#fbbf24' : '#fca5a5');
+        resultEl.textContent = data.message || data.error || 'Could not send that Founder code.';
+      }
+      alert(data.message || data.error || 'Could not send that Founder code.');
+      loadBetaInviteTracking();
+    }
+
+    async function saveBetaLetter(key) {
+      const subjectEl = document.getElementById('letter-subject-' + key);
+      const disclosureEl = document.getElementById('letter-disclosure-' + key);
+      const note = document.getElementById('letter-save-' + key);
+      if (!subjectEl || !disclosureEl) return;
+      const data = await adminJson('/api/admin/beta-letters', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          key: key,
+          subject: subjectEl.value.trim(),
+          disclosure: disclosureEl.value.trim()
+        })
+      });
+      if (!note) return;
+      if (data && data.success) {
+        note.style.color = '#6ee7b7';
+        note.textContent = 'Saved. The next email uses this wording.';
+        loadBetaInviteTracking();
+      } else {
+        note.style.color = '#fca5a5';
+        note.textContent = (data && data.error) || 'Could not save that letter.';
+      }
+    }
+
     async function loadBetaInviteTracking() {
       const masterBody = document.getElementById('masterCodesBody');
       const targetedBody = document.getElementById('targetedInvitesBody');
@@ -2688,9 +2791,19 @@
       const lettersEl = document.getElementById('betaLetters');
       if (lettersEl) {
         lettersEl.innerHTML = (data.letters || []).map(function (letter) {
+          const key = escHtml(letter.key || '');
+          const payNote = letter.paysAffiliate
+            ? 'The member who sends this can earn an affiliate commission.'
+            : 'The admin does not earn an affiliate commission for this invitation.';
           return '<article style="border:1px solid #3f3f46; border-radius:8px; padding:16px; background:#18181b;">' +
             '<div style="font-size:12px; letter-spacing:0.04em; text-transform:uppercase; color:#fbbf24;">' + escHtml(letter.title || letter.key) + '</div>' +
-            '<div style="font-weight:700; margin:8px 0 12px; color:#fff;">' + escHtml(letter.subject || '') + '</div>' +
+            '<p style="margin:8px 0 12px; color:#a1a1aa; font-size:13px;">' + payNote + '</p>' +
+            '<label style="display:block; font-size:12px; color:#a1a1aa; margin-bottom:4px;">Subject</label>' +
+            '<input id="letter-subject-' + key + '" type="text" value="' + escHtml(letter.subject || '') + '" style="width:100%; margin-bottom:10px; background:#09090b; color:#f4f4f5; border:1px solid #3f3f46; border-radius:6px; padding:8px 10px;">' +
+            '<label style="display:block; font-size:12px; color:#a1a1aa; margin-bottom:4px;">Disclosure</label>' +
+            '<textarea id="letter-disclosure-' + key + '" rows="5" style="width:100%; margin-bottom:10px; background:#09090b; color:#f4f4f5; border:1px solid #3f3f46; border-radius:6px; padding:8px 10px; font-family:Georgia, serif; line-height:1.5;">' + escHtml(letter.disclosure || '') + '</textarea>' +
+            '<button type="button" class="btn btn-secondary btn-sm" onclick="saveBetaLetter(\'' + key + '\')">Save this letter</button>' +
+            '<p id="letter-save-' + key + '" style="margin:8px 0 12px; font-size:13px;"></p>' +
             '<pre style="margin:0; white-space:pre-wrap; font-family:Georgia, serif; font-size:15px; line-height:1.6; color:#f4f4f5;">' + escHtml(letter.text || letter.disclosure || '') + '</pre>' +
             '</article>';
         }).join('');
@@ -2700,8 +2813,13 @@
       if (founderBody) {
         founderBody.innerHTML = window.__FOUNDER_CODES__.length
           ? window.__FOUNDER_CODES__.map(function (code) {
+            const unused = code.status !== 'signed_up';
             return '<tr><td><strong>' + escHtml(code.code) + '</strong></td><td>' + escHtml(code.status || '') +
-              '</td><td>' + escHtml(code.claimed_by_email || '') + '</td><td><button class="btn btn-secondary btn-sm" onclick="copyToClipboard(\'' +
+              '</td><td>' + escHtml(code.claimed_by_email || code.sent_to_email || '') + '</td><td>' +
+              (unused
+                ? '<button class="btn btn-primary btn-sm" onclick="sendFounderCode(\'' + escHtml(code.code) + '\')">Email</button> '
+                : '') +
+              '<button class="btn btn-secondary btn-sm" onclick="copyToClipboard(\'' +
               escHtml(code.code) + '\')">Copy</button></td></tr>';
           }).join('')
           : '<tr><td colspan="4" style="color:#fca5a5;">' + escHtml(data.founderError || 'No Founder codes yet.') + '</td></tr>';
