@@ -37,6 +37,7 @@ const { useSecureCookies } = require('../lib/cookieSecure');
 const router = express.Router();
 const pageRouter = express.Router();
 
+const BCRYPT_ROUNDS = 12;
 const E164 = /^\+[1-9]\d{6,14}$/;
 const OTP = /^\d{6}$/;
 const runtime = {};
@@ -686,9 +687,18 @@ router.post('/signup', async (req, res) => {
 
     // During beta, a code is required. Set BETA_INVITE_ONLY=false to open public signup.
     const betaInviteOnly = String(process.env.BETA_INVITE_ONLY || 'true').toLowerCase() !== 'false';
-    const suppliedInvite = (invite_code && String(invite_code).trim())
-      || (betaInviteOnly && ref_code && String(ref_code).trim())
-      || '';
+    const {
+      findInviteCode,
+      findActiveBetaInvite,
+      findMemberReferralInvite,
+      normalizeInviteCodeInput,
+      INVALID_INVITE_ERROR
+    } = require('../lib/inviteCodes');
+    const suppliedInvite = normalizeInviteCodeInput(
+      (invite_code && String(invite_code).trim())
+        || (betaInviteOnly && ref_code && String(ref_code).trim())
+        || ''
+    );
     let effectiveRefCode = ref_code;
     if (betaInviteOnly && !suppliedInvite && !isCreatorEmail && !isAllowlistedAdminEmail(normalizedEmail)) {
       return res.status(403).json({
@@ -702,13 +712,6 @@ router.post('/signup', async (req, res) => {
     let pendingInviteCode = null;
     let pendingBeta = null;
     if (suppliedInvite) {
-      const {
-        findInviteCode,
-        findActiveBetaInvite,
-        findMemberReferralInvite,
-        INVALID_INVITE_ERROR
-      } = require('../lib/inviteCodes');
-
       const sharedInvite = await findInviteCode(pool, suppliedInvite);
       if (sharedInvite) {
         if (sharedInvite.status !== 'ACTIVE') {

@@ -3,7 +3,14 @@ const router = express.Router();
 const crypto = require('crypto');
 const bcrypt = require('bcrypt');
 const { pool } = require('../db/pool');
-const { parseRecipientMetadata, findInviteCode, findMemberReferralInvite, redeemInviteCode, INVALID_INVITE_ERROR } = require('../lib/inviteCodes');
+const {
+  parseRecipientMetadata,
+  findInviteCode,
+  findMemberReferralInvite,
+  redeemInviteCode,
+  normalizeInviteCodeInput,
+  INVALID_INVITE_ERROR
+} = require('../lib/inviteCodes');
 const {
   FORCE_EXCLUDED_EMAILS,
   isAffiliateEligible,
@@ -131,7 +138,7 @@ router.post('/api/auth/register-beta', async (req, res) => {
     return res.status(400).json({ error: 'Email, password, and invite code are required.' });
   }
 
-  const normalizedCode = String(inviteCode).trim().toUpperCase();
+  const normalizedCode = normalizeInviteCodeInput(inviteCode);
   let assignedTag = normalizeRelationshipTag(relationshipTag);
   const clientSentTag = relationshipTag != null && String(relationshipTag).trim() !== '';
   const displayNameInput = name || fullName;
