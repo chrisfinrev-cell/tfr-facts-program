@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Start here — The Financial Revolution</title>
+  <meta name="description" content="Read The Financial Revolution first, then continue to FACTS Money with your invite code.">
+  <link rel="icon" type="image/png" href="tfr-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="tfr.css">
+  <script src="/tfr-host-gate.js"></script>
+</head>
+<body>
+<script src="tfr-nav.js"></script>
+
+<section class="hero">
+  <div class="wrap">
+    <div class="eyebrow">Your invitation</div>
+    <h1>Start on The Financial Revolution.<br>Then open <em class="gold-text" style="font-style:italic;">FACTS Money</em>.</h1>
+    <p class="lede">Look through the education house first. When you know what the protocol is, take your code to factsmoney.com and run it.</p>
+    <p id="code-line" class="muted" style="font-family:ui-monospace,monospace;letter-spacing:.08em;"></p>
+  </div>
+</section>
+
+<section class="section" style="padding-top:0;">
+  <div class="wrap">
+    <div class="section-head">
+      <div class="eyebrow">Look at these first</div>
+      <h2>On this website</h2>
+    </div>
+    <div class="grid-3">
+      <a class="card" href="library.html"><div class="icon">📚</div><h3>Library</h3><p>The manifesto, the method, and Day Zero. This is the doctrine before any account.</p><div class="meta">Read first</div></a>
+      <a class="card" href="programs.html"><div class="icon">🗺️</div><h3>Programs</h3><p>Personal, Phase Zero, and Legacy. See which path the engine is built to run.</p><div class="meta">Choose a path</div></a>
+      <a class="card" href="modules.html"><div class="icon">🧩</div><h3>Modules</h3><p>The coach, rate radar, vault, and the six buckets. Learn what each part is for.</p><div class="meta">Map the system</div></a>
+    </div>
+  </div>
+</section>
+
+<section class="section" style="background:#0c0e16;border-top:1px solid rgba(255,255,255,.05);">
+  <div class="wrap">
+    <div class="section-head">
+      <div class="eyebrow">Then factsmoney.com</div>
+      <h2>Next steps on FACTS Money</h2>
+      <p class="muted">Use the same code from your email. The button keeps it on the signup link.</p>
+    </div>
+    <ol style="margin:0 0 1.5rem; padding-left:1.2rem; line-height:1.7; max-width:40rem;">
+      <li>Create your account and enter the code.</li>
+      <li>Finish Phase Zero and set your six bucket percentages.</li>
+      <li>Open the ledger and confirm the six buckets are there.</li>
+      <li>Log one sample transaction, then look through debt and the vault.</li>
+      <li>Use Report an issue inside the app if something breaks.</li>
+    </ol>
+    <a id="facts-next" class="btn btn-gold" href="https://www.factsmoney.com/signup.html">Continue to FACTS Money →</a>
+  </div>
+</section>
+
+<script>
+(function () {
+  var params = new URLSearchParams(location.search);
+  var code = (params.get('code') || '').trim();
+  var next = params.get('next') || '';
+  var factsHost = false;
+  try {
+    var host = new URL(next).hostname.toLowerCase();
+    factsHost = host === 'factsmoney.com' || host === 'www.factsmoney.com' || host === 'app.factsmoney.com';
+  } catch (err) {
+    factsHost = false;
+  }
+  var dest = factsHost
+    ? next
+    : (code
+      ? 'https://www.factsmoney.com/signup.html?code=' + encodeURIComponent(code)
+      : 'https://www.factsmoney.com/signup.html');
+  var link = document.getElementById('facts-next');
+  if (link) link.href = dest;
+  var line = document.getElementById('code-line');
+  if (line && code) line.textContent = 'Your code: ' + code;
+})();
+</script>
+<script defer src="/legal-disclaimer.js"></script>
+<script src="/js/global-footer.js"></script>
+</body>
+</html>

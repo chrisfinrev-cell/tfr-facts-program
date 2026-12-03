@@ -80,10 +80,14 @@ async function main() {
   assert.strictEqual(payload.from, 'The Financial Revolution <beta@factsmoney.com>');
   assert.strictEqual(payload.replyTo, 'beta@factsmoney.com');
   assert.ok(payload.text.includes('FACTS-7K9P-2M4X'));
+  assert.ok(payload.text.includes('https://thefinancialrevolution.net/tfr/beta-start.html'));
+  assert.ok(payload.text.includes('What to look at on The Financial Revolution'));
+  assert.ok(payload.text.includes('Next steps on FACTS Money'));
   assert.ok(payload.text.includes(signupUrl));
   assert.ok(payload.html.includes('THE FINANCIAL REVOLUTION'));
   assert.ok(payload.html.includes('Jane &lt;Doe&gt;'));
   assert.ok(!payload.html.includes('Jane <Doe>'));
+  assert.ok(payload.html.includes('thefinancialrevolution.net/tfr/beta-start.html'));
   assert.ok(payload.html.includes(signupUrl));
   assert.ok(payload.html.includes('mailto:beta@factsmoney.com'));
 
