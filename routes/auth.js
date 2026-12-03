@@ -416,6 +416,13 @@ async function completeLogin(req, res, user) {
   // causing requireAuth to see an empty session — especially on mobile
   // where round-trips are fast relative to DB write latency.
   let landing = loginRedirectFor(user);
+  try {
+    const { unsignedBenefitPath } = require('../lib/cohortBenefitSign');
+    const benefitPath = await unsignedBenefitPath(pool, user.id);
+    if (benefitPath) landing = benefitPath;
+  } catch (benefitErr) {
+    console.warn('[auth] benefit letter check skipped:', benefitErr.message);
+  }
   if (landing === '/admin') {
     req.session.adminToolsUntil = Date.now() + (12 * 60 * 60 * 1000);
   } else {
@@ -1066,7 +1073,7 @@ router.post('/signup', async (req, res) => {
       });
 
       // New accounts always start Phase Zero (unless already completed — e.g. password set on existing row)
-      let redirect = '/phase-zero';
+      let redirect = (founderCode || pendingInviteCode) ? '/beta-benefits.html' : '/phase-zero';
       try {
         const pz = await pool.query(
           'SELECT phase_zero_completed_at FROM users WHERE id = $1',
@@ -1082,6 +1089,7 @@ router.post('/signup', async (req, res) => {
       } catch (pzErr) {
         console.error('[Signup] phase-zero redirect check skipped:', pzErr.message);
       }
+      if (founderCode || pendingInviteCode) redirect = '/beta-benefits.html';
 
       // Return JSON so client does a full-page navigation (not fetch-follow redirect)
       res.json({ success: true, redirect, userId });
