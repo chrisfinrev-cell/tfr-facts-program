@@ -1357,6 +1357,9 @@ async function isCreator(userOrId) {
  * Call hasProAccess() first, then pass the result here.
  */
 function buildProResponse(user, hasPro) {
+  if (!user) {
+    return { plan: hasPro ? 'paid' : 'free', paid_until: null, is_creator: false, has_pro: !!hasPro };
+  }
   return {
     plan: hasPro ? 'paid' : 'free',
     paid_until: user.paid_until || null,
