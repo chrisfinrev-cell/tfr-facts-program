@@ -2,7 +2,7 @@
 
 /** @typedef {'FOUNDER'|'PRIME100'} CohortType */
 
-const TERMS_VERSION = '2026-12-v3';
+const TERMS_VERSION = '2026-12-v4';
 const SEAT_LIMIT = Object.freeze({ FOUNDER: 10, PRIME100: 100 });
 
 const SHARED_RULES_PLAIN = [
@@ -11,7 +11,7 @@ const SHARED_RULES_PLAIN = [
   '- The optional $10.00/month Auto Mode utility fee is not waived and bills separately if turned on. Auto Mode fees are excluded from affiliate commissions.',
   '',
   '1ST-7TH UTC MONTHLY WINDOW, PAYOUT FORFEITURE & TEAM RETENTION:',
-  '- Complete your required monthly task/ledger audit and confirm Your Real Rate of Pay between 00:00:01 UTC on the 1st and 23:59:59 UTC on the 7th of each month.',
+  '- Complete your required monthly task/ledger audit between 00:00:01 UTC on the 1st and 23:59:59 UTC on the 7th of each month.',
   '- Missing the 1st-7th UTC window forfeits that month\'s payout (50/50 split on affiliate commissions: 50% rolls up to qualified upline or corporate root for Founders, and 50% goes to the Financial Nitro Boost pool; Founders also forfeit that month\'s 0.5% profit-share slice) and logs 1 permanent lifetime strike.',
   '- Nobody ever loses the referral team they built. Even if a monthly payout is forfeited or 3 strikes occur, your referral team remains yours.',
   '',
@@ -61,7 +61,7 @@ function buildCohortPacket(params) {
       '',
       'Your Founder Benefits & Rules:',
       '- Conditional Lifetime Subscription: 100% waived standard monthly subscription while following the monthly rules ($10/month Auto Mode utility fee bills separately if used).',
-      '- 0.5% Conditional Lifetime Profit Share: 0.5% non-dilutive net profit share per active Founder while in compliance (5.0% total across 10 Founders).',
+      '- 0.5% (1/2%) Conditional Lifetime Profit Share: Each active Founder gets 0.5% (1/2%) of the net profit pool while in compliance (5.0% total across 10 Founders).',
       '- Freedom Engine: 31% total payout across 5 levels (16% / 8% / 4% / 2% / 1%) in 5-wide by 5-deep squad blocks.',
       '- At Strike 3: You lose your Founder seat/label, leadership rights, 0.5% profit share, and conditional lifetime free subscription, but you keep the referral team you built.',
       '',
@@ -75,12 +75,12 @@ function buildCohortPacket(params) {
     ].join('\n');
 
     const agreementTextPlain = [
-      'FOUNDERS COHORT AGREEMENT (VERSION 2026-12-v3)',
+      'FOUNDERS COHORT AGREEMENT (VERSION 2026-12-v4)',
       'Entity: The Financial Revolution LLC (operating FACTS Money under IP license from T-Dagsis LLC)',
       `Invite Code: ${inviteCode}`,
       '',
       '1. Cohort Cap (10 of 110): Founders are a select group of 10 seats, alongside an additional 100 Prime 100 seats (110 total). Signing this agreement is required to pass the onboarding gate.',
-      '2. Compensation & Waiver: Conditional lifetime free standard subscription + 0.5% conditional lifetime net profit share while meeting the 1st-7th UTC monthly audit window.',
+      '2. Profit Pool & Subscription Waiver: Conditional lifetime free standard subscription + 0.5% (1/2%) conditional lifetime net profit share slice per active Founder while meeting the 1st-7th UTC monthly audit window.',
       SHARED_RULES_PLAIN,
       '3. Strike 3 Effect: Reaching 3 lifetime strikes ends the conditional lifetime free subscription, ends the 0.5% profit share, and removes the Founder seat/label and leadership role while keeping the referral team built.'
     ].join('\n');
@@ -104,6 +104,7 @@ function buildCohortPacket(params) {
     '',
     'Your Prime 100 Benefits & Rules:',
     '- Conditional Lifetime Subscription: 100% waived standard monthly subscription while following the monthly rules ($10/month Auto Mode utility fee bills separately if used).',
+    '- Profit Pool Rule: Prime 100 members do not get paid from the profit pool and receive no profit-pool share.',
     '- Freedom Engine: 31% total payout across 5 levels (16% / 8% / 4% / 2% / 1%) in 5-wide by 5-deep squad blocks.',
     '- At Strike 3: You lose your conditional lifetime free subscription (moving to standard paid pricing), and you only lose your Prime 100 label/seat if removed—you keep the referral team you built.',
     '',
@@ -117,12 +118,12 @@ function buildCohortPacket(params) {
   ].join('\n');
 
   const agreementTextPlain = [
-    'THE PRIME 100 COHORT AGREEMENT (VERSION 2026-12-v3)',
+    'THE PRIME 100 COHORT AGREEMENT (VERSION 2026-12-v4)',
     'Entity: The Financial Revolution LLC (operating FACTS Money under IP license from T-Dagsis LLC)',
     `Invite Code: ${inviteCode}`,
     '',
     '1. Cohort Cap (100 after 10 Founders = 110 Total): Limited to an additional 100 verified onboarding completions following the 10 Founders. Signing this agreement is required to pass the onboarding gate.',
-    '2. Testing & Monthly Window: Test features/ledger accuracy and complete the monthly 1st-7th UTC window.',
+    '2. Profit Pool Exclusion & Waiver: Prime 100 members receive no profit-pool share and are not paid from that pool; standard subscription waiver is Conditional Lifetime while meeting the 1st-7th UTC window.',
     SHARED_RULES_PLAIN,
     '3. Strike 3 Effect: Reaching 3 lifetime strikes ends the conditional lifetime free subscription (moving to standard paid pricing), and you only lose your Prime 100 label/seat if removed while keeping the referral team built.'
   ].join('\n');
