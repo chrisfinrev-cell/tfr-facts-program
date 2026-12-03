@@ -932,14 +932,22 @@ router.post('/signup', async (req, res) => {
       }
 
       // ─── Set referred_by_user_id if a valid referral code was provided ──
+      // Admin beta seats (Founder codes and The 100) do not pay the admin.
+      // A member's own invite still links that member so they can be paid.
       let signupReferrerId = null; // hoisted so we can use it after COMMIT
-      if (effectiveRefCode && effectiveRefCode.trim() && !isCreatorEmail) {
+      const adminBetaSeat = !!(
+        pendingInviteCode ||
+        founderCode ||
+        claimedMeta.pool === 'admin' ||
+        claimedMeta.pool === 'founder'
+      );
+      if (effectiveRefCode && effectiveRefCode.trim() && !isCreatorEmail && !adminBetaSeat) {
         try {
           const refOwner = await client.query(
-            'SELECT id FROM users WHERE referral_code = $1',
+            'SELECT id, email, is_admin, is_creator FROM users WHERE referral_code = $1',
             [effectiveRefCode.trim().toUpperCase()]
           );
-          if (refOwner.rows.length > 0) {
+          if (refOwner.rows.length > 0 && !isAdminIncomeBlockedUser(refOwner.rows[0])) {
             signupReferrerId = refOwner.rows[0].id;
             if (signupReferrerId !== userId) {
               // ── Beta Phase Invite Taper ──────────────────────────────────────
