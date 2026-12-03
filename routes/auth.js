@@ -1107,10 +1107,23 @@ router.post('/signup', async (req, res) => {
       // After signup: place free users in tree or holding tank (non-fatal, async)
       if (signupReferrerId && signupReferrerId !== userId) {
         // User came via referral link → ghost slot in referrer's tree
-        createGhostSlotForReferral(userId, signupReferrerId).catch(() => {});
+        if (typeof runtime.createGhostSlotForReferral === 'function') {
+          runtime.createGhostSlotForReferral(userId, signupReferrerId).catch(() => {});
+        }
       } else if (!isCreatorEmail) {
         // No referral → add to Holding Tank (orphan pool)
-        addToOrphanPool(userId).catch(() => {});
+        if (typeof runtime.addToOrphanPool === 'function') {
+          runtime.addToOrphanPool(userId).catch(() => {});
+        } else {
+          pool.query(
+            `INSERT INTO orphan_pool (user_id, status, created_at)
+             VALUES ($1, 'waiting_upgrade', NOW())
+             ON CONFLICT (user_id) DO NOTHING`,
+            [userId]
+          ).catch((orphanErr) => {
+            console.warn('[Signup] orphan pool insert skipped:', orphanErr.message);
+          });
+        }
       }
 
       // Get user details including Pro status

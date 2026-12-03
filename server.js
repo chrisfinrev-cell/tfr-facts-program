@@ -30416,7 +30416,9 @@ bindAuthRuntime({
   ensureFgBalance,
   generateUniqueReferralCode,
   startVerification: sendVerification,
-  checkVerification
+  checkVerification,
+  addToOrphanPool,
+  createGhostSlotForReferral
 });
 
 bindPhaseZeroRuntime({
