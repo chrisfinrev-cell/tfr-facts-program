@@ -789,6 +789,7 @@ router.post('/signup', async (req, res) => {
           } else if (pendingInviteCode) {
             meta.pool = 'admin';
             meta.letter = 'hundred';
+            meta.cohort = 'PRIME_100';
           }
           if (requestedTag === 'FAMILY' || requestedTag === 'CLOSE_CONTACT') {
             if (!founderCode) meta.letter = 'material';

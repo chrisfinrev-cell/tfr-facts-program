@@ -279,7 +279,8 @@ router.post('/api/auth/register-beta', async (req, res) => {
     if (sharedInvite) {
       inviteMetadata = Object.assign({}, readMeta(inviteMetadata), {
         pool: 'admin',
-        letter: 'hundred'
+        letter: 'hundred',
+        cohort: 'PRIME_100'
       });
     } else {
       const stored = readMeta(inviteMetadata);
@@ -417,7 +418,7 @@ router.post('/api/auth/register-beta', async (req, res) => {
           ? { key: 'family_partner', label: 'Family / Business Partner' }
           : null,
         readMeta(inviteMetadata).pool === 'admin'
-          ? { key: 'hundred', label: 'The 100' }
+          ? { key: 'hundred', label: 'The Prime 100' }
           : null
       ].filter(Boolean),
       affiliateEligible: !forceExcluded,
