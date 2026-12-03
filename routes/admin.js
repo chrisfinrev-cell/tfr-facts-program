@@ -1063,7 +1063,7 @@ router.post('/send-beta-invite', requireAdmin, async (req, res) => {
         letter: 'hundred',
         emailSent: !!result.sent,
         message: result.sent
-          ? `Sent ${invite.code} to ${email} with The 100 letter.`
+          ? `Sent ${invite.code} to ${email} with The Prime 100 letter.`
           : `Could not email ${invite.code}: ${result.error} Copy the code and send it yourself.`
       });
     }
