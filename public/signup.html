@@ -405,7 +405,7 @@
         <!-- Beta invite disclosure (shown when ?ref= param is present) -->
         <div id="beta-invite-notice" style="display:none; background:rgba(245,158,11,0.08); border:1px solid rgba(245,158,11,0.3); border-radius:10px; padding:12px 16px; margin-bottom:20px;">
             <div style="font-size:0.78rem; font-weight:700; color:#f59e0b; text-transform:uppercase; letter-spacing:0.5px; margin-bottom:4px;">🔒 Beta Invitation</div>
-            <div style="font-size:0.85rem; color:#94a3b8; line-height:1.5;">
+            <div id="beta-invite-disclosure" style="font-size:0.85rem; color:#94a3b8; line-height:1.5;">
                 You've been invited to the <strong style="color:#f1f5f9;">FACTS Beta</strong> — a pre-release version of the platform. After signing up, you will be required to accept a <strong style="color:#f1f5f9;">Non-Disclosure Agreement</strong> before accessing the app.
             </div>
         </div>
@@ -503,6 +503,17 @@
                 </div>
             </div>
 
+            <div class="disclaimer-row" style="margin-bottom:8px;">
+                <input type="checkbox" id="material-connection">
+                <label for="material-connection">
+                    I am a <strong>family member or business partner</strong> of The Financial Revolution. This connection is shown on my name in the affiliate program. Skip this if it does not apply.
+                </label>
+            </div>
+            <div id="material-kind" style="display:none; margin:0 0 12px 28px; font-size:0.85rem; color:#94a3b8;">
+                <label style="margin-right:16px;"><input type="radio" name="material-kind" value="FAMILY" checked> Family member</label>
+                <label><input type="radio" name="material-kind" value="CLOSE_CONTACT"> Business partner</label>
+            </div>
+
             <!-- NDA / Beta Agreement Acceptance -->
             <div class="disclaimer-row" style="margin-bottom:12px;">
                 <input type="checkbox" id="nda-accept" required>
@@ -555,6 +566,17 @@
             showInviteFields();
             var betaNotice = document.getElementById('beta-invite-notice');
             if (betaNotice) betaNotice.style.display = 'block';
+        }
+
+        var noticeCode = inviteParam || refCode;
+        if (noticeCode) {
+            fetch('/api/auth/invite-context?code=' + encodeURIComponent(noticeCode))
+                .then(function (res) { return res.json(); })
+                .then(function (data) {
+                    var disclosure = document.getElementById('beta-invite-disclosure');
+                    if (disclosure && data && data.disclosure) disclosure.textContent = data.disclosure;
+                })
+                .catch(function () {});
         }
 
         if (refCode) {
@@ -686,6 +708,14 @@
             });
         }
 
+        var materialBox = document.getElementById('material-connection');
+        var materialKind = document.getElementById('material-kind');
+        if (materialBox && materialKind) {
+            materialBox.addEventListener('change', function () {
+                materialKind.style.display = materialBox.checked ? 'block' : 'none';
+            });
+        }
+
         passwordInput.addEventListener('input', checkRequirements);
 
         form.addEventListener('submit', function(e) {
@@ -745,6 +775,11 @@
             submitBtn.textContent = 'Creating account...';
 
             var payload = { email: email, password: password, disclaimer_accepted: true, nda_accepted: true };
+            var materialBox = document.getElementById('material-connection');
+            if (materialBox && materialBox.checked) {
+                var kind = document.querySelector('input[name="material-kind"]:checked');
+                payload.relationshipTag = kind && kind.value === 'CLOSE_CONTACT' ? 'CLOSE_CONTACT' : 'FAMILY';
+            }
             if (name) {
                 payload.name = name;
             }

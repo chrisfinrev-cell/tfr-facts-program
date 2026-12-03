@@ -34,8 +34,35 @@ async function main() {
   assert.strictEqual(payload.to, 'jane@example.com');
   assert.strictEqual(
     payload.subject,
-    'Private Invitation: Welcome to the Inner Circle of The Financial Revolution 🔒'
+    'Beta invitation: one of The 100 — The Financial Revolution'
   );
+  assert.ok(payload.text.includes('one of The 100'));
+  assert.ok(payload.text.includes('affiliate commission'));
+
+  const material = buildBetaInviteEmail({
+    to: 'jane@example.com',
+    name: 'Jane',
+    code: 'FACTS-7K9P-2M4X',
+    signupUrl,
+    letter: 'material'
+  });
+  assert.strictEqual(
+    material.subject,
+    'Disclosure: invitation from a family member or business partner'
+  );
+  assert.ok(material.text.includes('material connection'));
+  assert.ok(material.text.includes('Family / Business Partner'));
+  assert.ok(!material.text.includes('one of The 100 private beta places'));
+
+  const founder = buildBetaInviteEmail({
+    to: 'jane@example.com',
+    name: 'Jane',
+    code: 'FOUNDER-TEST-CODE',
+    signupUrl,
+    letter: 'founder'
+  });
+  assert.strictEqual(founder.subject, 'Founder beta invitation — The Financial Revolution');
+  assert.ok(founder.text.includes('from a founder'));
   assert.strictEqual(payload.from, 'The Financial Revolution <beta@factsmoney.com>');
   assert.strictEqual(payload.replyTo, 'beta@factsmoney.com');
   assert.ok(payload.text.includes('FACTS-7K9P-2M4X'));
@@ -84,7 +111,7 @@ async function main() {
   assert.ok(!String(body.from).includes('noreply@'), 'beta invites must not use noreply sender');
   assert.strictEqual(
     body.subject,
-    'Private Invitation: Welcome to the Inner Circle of The Financial Revolution 🔒'
+    'Beta invitation: one of The 100 — The Financial Revolution'
   );
   assert.ok(body.html.includes('FACTS-7K9P-2M4X'));
   assert.ok(body.html.includes(signupUrl));

@@ -25,10 +25,13 @@ const {
   INVITE_STATUS,
   generateInviteCodes,
   ensureSharedInvitePool,
+  ensureFounderBetaCodes,
   listActiveInviteCodes,
   findActiveInviteCode
 } = require('../lib/inviteCodes');
 const { sendBetaInviteEmail, signupUrlForCode, appBaseUrl } = require('../lib/betaInviteEmail');
+const { disclosureBadges, letterForInvite, listLetters } = require('../lib/disclosureBadges');
+const { normalizeRelationshipTag } = require('../lib/relationshipTags');
 const {
   userIsAdminAccount,
   loadAdminFlags,
@@ -439,7 +442,7 @@ router.post('/generate-code', requireAdmin, async (req, res) => {
         count: body.count || 1,
         name: body.sentToName || body.name,
         email: body.sentToEmail || body.email,
-        meta: body.recipientMetadata || body.meta || {},
+        meta: metaWithLetter(body),
         parentCode: body.parentCode || body.parent_code,
         maxUses: body.maxUses || 1,
         createdByUserId: req.session.userId,
@@ -480,6 +483,13 @@ router.post('/generate-code', requireAdmin, async (req, res) => {
   }
 });
 
+function metaWithLetter(body) {
+  const raw = body.recipientMetadata || body.meta || body.metadata || {};
+  const meta = raw && typeof raw === 'object' ? Object.assign({}, raw) : {};
+  if (body.letter === 'material' || body.letter === 'hundred') meta.letter = body.letter;
+  return meta;
+}
+
 async function deliverInviteRows(db, rows) {
   const base = appBaseUrl();
   const deliveries = [];
@@ -495,7 +505,8 @@ async function deliverInviteRows(db, rows) {
         to: email,
         name: invite.sent_to_name,
         code: invite.code,
-        signupUrl: signupUrlForCode(invite.code, base)
+        signupUrl: signupUrlForCode(invite.code, base),
+        letter: letterForInvite(invite)
       });
     } catch (err) {
       console.error('Beta invite email dispatch failed:', err);
@@ -568,7 +579,7 @@ router.post('/generate-invites', requireAdmin, async (req, res) => {
       count: body.count || 1,
       name: body.sentToName || body.name || body.recipientName,
       email: body.sentToEmail || body.email || body.recipientEmail,
-      meta: body.recipientMetadata || body.meta || body.metadata || {},
+      meta: metaWithLetter(body),
       parentCode: body.parentCode || body.parent_code,
       maxUses: body.maxUses || 1,
       createdByUserId: req.session.userId,
@@ -764,7 +775,8 @@ router.post('/beta-pool/assign', requireAdmin, async (req, res) => {
       to: email,
       name: body.name,
       code: invite.code,
-      signupUrl: signupUrlForCode(invite.code, appBaseUrl())
+      signupUrl: signupUrlForCode(invite.code, appBaseUrl()),
+      letter: 'hundred'
     });
     return res.json({
       success: true,
@@ -849,7 +861,8 @@ router.post('/beta-codes/send', requireAdmin, async (req, res) => {
       to: email,
       name,
       code: found.rows[0].code,
-      signupUrl: signupUrlForCode(found.rows[0].code, appBaseUrl())
+      signupUrl: signupUrlForCode(found.rows[0].code, appBaseUrl()),
+      letter: body.letter === 'material' ? 'material' : 'hundred'
     });
     if (!result.sent) {
       return res.status(502).json({
@@ -899,7 +912,7 @@ router.get('/tracking', requireAdmin, async (req, res) => {
                 claimed_by_user_id, claimed_at, max_uses, uses_count, created_at,
                 last_emailed_at, last_email_error
          FROM beta_invites
-         WHERE COALESCE(recipient_metadata->>'pool', '') NOT IN ('admin', 'member')
+         WHERE COALESCE(recipient_metadata->>'pool', '') NOT IN ('admin', 'member', 'founder')
          ORDER BY created_at DESC
          LIMIT 500`
       );
@@ -943,8 +956,18 @@ router.get('/tracking', requireAdmin, async (req, res) => {
       console.warn('user lineage tracking unavailable:', lineageErr.message);
     }
 
+    let founderCodes = [];
+    try {
+      const adminRow = await loadAdminUser(req);
+      founderCodes = await ensureFounderBetaCodes(db, adminCreatedBy(req, adminRow));
+    } catch (founderErr) {
+      console.warn('founder beta codes unavailable:', founderErr.message);
+    }
+
     return res.json({
       success: true,
+      letters: listLetters(),
+      founderCodes,
       masterCodes: masterCodes.rows,
       targetedInvites: targetedInvites.rows,
       userLineage: userLineage.rows
@@ -1763,9 +1786,9 @@ router.get('/affiliate-tree', requireAuth, async (req, res) => {
     await client.query("SET statement_timeout = '5000'");
 
     // Get all users with affiliate info (including new tree placement fields)
-    const usersResult = await client.query(`
+    const treeSql = `
       SELECT u.id, u.name, u.email, u.referred_by_user_id, u.plan, u.paid_until,
-             u.is_creator, u.promo_code_used, u.created_at,
+             u.is_creator, u.relationship_tag, u.invite_metadata, u.promo_code_used, u.created_at,
              a.id as affiliate_id, a.referral_code, a.status as affiliate_status,
              a.pending_balance_cents, a.approved_balance_cents, a.lifetime_earnings_cents,
              a.affiliate_level, a.parent_affiliate_id, a.placement_method,
@@ -1773,7 +1796,24 @@ router.get('/affiliate-tree', requireAuth, async (req, res) => {
       FROM users u
       LEFT JOIN affiliates a ON a.user_id = u.id
       ORDER BY u.created_at ASC
-    `);
+    `;
+    let usersResult;
+    try {
+      usersResult = await client.query(treeSql);
+    } catch (columnErr) {
+      if (!columnErr || columnErr.code !== '42703') throw columnErr;
+      usersResult = await client.query(`
+        SELECT u.id, u.name, u.email, u.referred_by_user_id, u.plan, u.paid_until,
+               u.is_creator, u.promo_code_used, u.created_at,
+               a.id as affiliate_id, a.referral_code, a.status as affiliate_status,
+               a.pending_balance_cents, a.approved_balance_cents, a.lifetime_earnings_cents,
+               a.affiliate_level, a.parent_affiliate_id, a.placement_method,
+               (u.email LIKE '%@test-affiliate.facts%') as is_test_user
+        FROM users u
+        LEFT JOIN affiliates a ON a.user_id = u.id
+        ORDER BY u.created_at ASC
+      `);
+    }
 
     // Get referral counts per user (how many direct referrals)
     const referralCounts = await client.query(`
@@ -1796,6 +1836,8 @@ router.get('/affiliate-tree', requireAuth, async (req, res) => {
       referred_by_user_id: u.referred_by_user_id,
       plan: u.plan,
       is_creator: u.is_creator,
+      relationship_tag: u.relationship_tag || null,
+      disclosure_badges: disclosureBadges(u),
       is_test_user: u.is_test_user,
       created_at: u.created_at,
       affiliate_id: u.affiliate_id,
@@ -2502,6 +2544,39 @@ router.get('/users/search', requireAuth, async (req, res) => {
   }
 });
 
+// Turn the family / business-partner label on for someone who skipped that box at signup.
+router.post('/users/:id/material-connection', requireAuth, async (req, res) => {
+  try {
+    if (!(await requireAdminOrCreator(req, res))) return;
+    const userId = parseInt(req.params.id, 10);
+    if (isNaN(userId)) return res.status(400).json({ success: false, error: 'Invalid user ID' });
+
+    const requested = normalizeRelationshipTag((req.body && (req.body.role || req.body.relationshipTag)) || 'STANDARD');
+    const tag = requested === 'FAMILY' || requested === 'CLOSE_CONTACT' ? requested : 'STANDARD';
+    const db = getDb(req);
+    const updated = await db.query(
+      `UPDATE users
+       SET relationship_tag = $2, updated_at = NOW()
+       WHERE id = $1
+       RETURNING id, email, name, is_creator, relationship_tag, invite_metadata`,
+      [userId, tag]
+    );
+    if (!updated.rows.length) return res.status(404).json({ success: false, error: 'User not found' });
+    const user = updated.rows[0];
+    return res.json({
+      success: true,
+      relationshipTag: user.relationship_tag,
+      disclosureBadges: disclosureBadges(user)
+    });
+  } catch (err) {
+    console.error('POST /api/admin/users/:id/material-connection error:', err.message);
+    if (err && err.code === '42703') {
+      return res.status(500).json({ success: false, error: 'This database cannot store that label yet.' });
+    }
+    return res.status(500).json({ success: false, error: 'Could not update that label.' });
+  }
+});
+
 // was /api/admin/users/:id/details
 router.get('/users/:id/details', requireAuth, async (req, res) => {
   try {
@@ -2510,7 +2585,7 @@ router.get('/users/:id/details', requireAuth, async (req, res) => {
     if (isNaN(userId)) return res.status(400).json({ success: false, error: 'Invalid user ID' });
 
     const [userRes, txRes, subRes, affiliateRes, childrenRes, affiliateChildrenRes, debtRes, portfolioRes] = await Promise.all([
-      pool.query('SELECT id, email, name, created_at, subscription_status, plan, is_creator, referred_by_user_id, stripe_subscription_id, p2p_lending_visible, mastermind_access, summit_invite FROM users WHERE id = $1', [userId]),
+      pool.query('SELECT id, email, name, created_at, subscription_status, plan, is_creator, relationship_tag, invite_metadata, referred_by_user_id, stripe_subscription_id, p2p_lending_visible, mastermind_access, summit_invite FROM users WHERE id = $1', [userId]),
       pool.query('SELECT COUNT(*) AS count FROM transactions WHERE user_id = $1', [userId]),
       pool.query('SELECT id, plan, status, stripe_customer_id, started_at, expires_at FROM subscriptions WHERE user_id = $1 ORDER BY created_at DESC LIMIT 3', [userId]),
       pool.query('SELECT id, status, affiliate_level, parent_affiliate_id, pending_balance_cents, approved_balance_cents, lifetime_earnings_cents, priority_orphan FROM affiliates WHERE user_id = $1', [userId]),
@@ -2527,6 +2602,7 @@ router.get('/users/:id/details', requireAuth, async (req, res) => {
     if (!userRes.rows.length) return res.status(404).json({ success: false, error: 'User not found' });
 
     const user = userRes.rows[0];
+    user.disclosure_badges = disclosureBadges(user);
     // Fetch the parent user info if they have a referrer
     let referrer = null;
     if (user.referred_by_user_id) {

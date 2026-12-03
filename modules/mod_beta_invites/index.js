@@ -29,7 +29,7 @@ function referralLink(code) {
 
 async function loadMember(db, userId) {
   const result = await db.query(
-    'SELECT id, email, name, is_admin, referral_code FROM users WHERE id = $1',
+    'SELECT id, email, name, is_admin, is_creator, relationship_tag, referral_code FROM users WHERE id = $1',
     [userId]
   );
   const member = result.rows[0];
@@ -97,11 +97,18 @@ router.post('/send', requireAuth, async (req, res) => {
         error: `Your code has already brought in ${info.limit} people this month. You can invite more next month.`
       });
     }
+    const senderTag = String(member.relationship_tag || '').toUpperCase();
+    const letter = (
+      senderTag === 'FAMILY' ||
+      senderTag === 'CLOSE_CONTACT' ||
+      member.is_creator === true
+    ) ? 'material' : 'hundred';
     const result = await sendBetaInviteEmail({
       to: email,
       name: body.name ? String(body.name).trim() : '',
       code: member.referral_code,
-      signupUrl: info.link
+      signupUrl: info.link,
+      letter
     });
     return res.json({
       success: true,

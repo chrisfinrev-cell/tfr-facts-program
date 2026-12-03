@@ -5,7 +5,6 @@ const bcrypt = require('bcrypt');
 const { pool } = require('../db/pool');
 const { parseRecipientMetadata, findInviteCode, redeemInviteCode, INVALID_INVITE_ERROR } = require('../lib/inviteCodes');
 const {
-  DISCLOSURE_BANNER,
   FORCE_EXCLUDED_EMAILS,
   isAffiliateEligible,
   isAffiliateExcluded,
@@ -15,6 +14,7 @@ const {
   resolveInviterRelationshipTag
 } = require('../lib/relationshipTags');
 const { setGateCookies } = require('../lib/gateCookies');
+const { letterCopy, normalizeLetter, readMeta } = require('../lib/disclosureBadges');
 
 function getDb(req) {
   return req.app.get('db') || pool;
@@ -77,12 +77,28 @@ router.get('/api/auth/invite-context', async (req, res) => {
   try {
     const inviterRelationshipTag = await resolveInviterRelationshipTag(db, code);
     const showPersonalContactDisclosure = isPersonalContactTag(inviterRelationshipTag);
+    let letter = showPersonalContactDisclosure ? 'material' : 'hundred';
+    const sharedInvite = await findInviteCode(db, code);
+    if (!sharedInvite) {
+      try {
+        const inviteRes = await db.query(
+          'SELECT recipient_metadata FROM beta_invites WHERE UPPER(code) = $1 LIMIT 1',
+          [code.toUpperCase()]
+        );
+        const storedMeta = readMeta(inviteRes.rows[0] && inviteRes.rows[0].recipient_metadata);
+        const storedLetter = storedMeta.pool === 'founder' ? 'founder' : storedMeta.letter;
+        if (storedLetter === 'material' || storedLetter === 'hundred' || storedLetter === 'founder') letter = storedLetter;
+      } catch (lookupErr) {
+        if (!lookupErr || lookupErr.code !== '42P01') throw lookupErr;
+      }
+    }
     return res.json({
       success: true,
       code: code.toUpperCase(),
+      letter: normalizeLetter(letter),
       inviterRelationshipTag,
       showPersonalContactDisclosure,
-      disclosure: showPersonalContactDisclosure ? DISCLOSURE_BANNER : null,
+      disclosure: letterCopy(letter).disclosure,
       // Explicit payout parity signal for clients
       commissionRates: resolveCommissionRates(inviterRelationshipTag)
     });
@@ -102,7 +118,8 @@ router.post('/api/auth/register-beta', async (req, res) => {
   }
 
   const normalizedCode = String(inviteCode).trim().toUpperCase();
-  const assignedTag = normalizeRelationshipTag(relationshipTag);
+  let assignedTag = normalizeRelationshipTag(relationshipTag);
+  const clientSentTag = relationshipTag != null && String(relationshipTag).trim() !== '';
   const displayNameInput = name || fullName;
 
   try {
@@ -232,6 +249,25 @@ router.post('/api/auth/register-beta', async (req, res) => {
     const storedReferrerId = forceExcluded ? null : referrerId;
     const newUserReferralCode = forceExcluded ? null : generateReferralCode();
 
+    if (sharedInvite) {
+      inviteMetadata = Object.assign({}, readMeta(inviteMetadata), {
+        pool: 'admin',
+        letter: 'hundred'
+      });
+    } else {
+      const stored = readMeta(inviteMetadata);
+      if (stored.pool === 'founder') {
+        stored.letter = 'founder';
+        stored.role = 'founder';
+      } else if (stored.pool === 'admin' && stored.letter !== 'material') stored.letter = 'hundred';
+      if (!clientSentTag && stored.letter === 'material' && assignedTag === 'STANDARD') {
+        assignedTag = String(stored.relationship || '').toUpperCase() === 'FAMILY'
+          ? 'FAMILY'
+          : 'CLOSE_CONTACT';
+      }
+      inviteMetadata = stored;
+    }
+
     const passwordHash = await bcrypt.hash(password, 10);
     const displayName =
       (displayNameInput && String(displayNameInput).trim()) ||
@@ -338,6 +374,8 @@ router.post('/api/auth/register-beta', async (req, res) => {
 
     const showPersonalContactDisclosure =
       !forceExcluded && isPersonalContactTag(inviterRelationshipTag);
+    const activatedLetter = readMeta(inviteMetadata).letter
+      || (showPersonalContactDisclosure ? 'material' : 'hundred');
 
     return res.status(201).json({
       success: true,
@@ -347,10 +385,19 @@ router.post('/api/auth/register-beta', async (req, res) => {
       referredByCode: forceExcluded ? null : newUser.referred_by_code || storedReferredBy,
       affiliateTier: newUser.affiliate_tier || storedAffiliateTier,
       relationshipTag: newUser.relationship_tag || assignedTag,
+      disclosureBadges: [
+        assignedTag === 'FAMILY' || assignedTag === 'CLOSE_CONTACT'
+          ? { key: 'family_partner', label: 'Family / Business Partner' }
+          : null,
+        readMeta(inviteMetadata).pool === 'admin'
+          ? { key: 'hundred', label: 'The 100' }
+          : null
+      ].filter(Boolean),
       affiliateEligible: !forceExcluded,
       inviterRelationshipTag: forceExcluded ? null : inviterRelationshipTag,
       showPersonalContactDisclosure,
-      disclosure: showPersonalContactDisclosure ? DISCLOSURE_BANNER : null,
+      letter: normalizeLetter(activatedLetter),
+      disclosure: letterCopy(activatedLetter).disclosure,
       commissionRates: forceExcluded ? [] : commissionRates,
       requiresNda: !newUser.nda_accepted_at
     });

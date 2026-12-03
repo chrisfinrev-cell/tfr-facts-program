@@ -521,10 +521,19 @@
               <label>Place under affiliate</label>
               <select id="place-parent-select" style="min-width:240px;"></select>
             </div>
+            <div class="form-group">
+              <label>Family / business partner</label>
+              <select id="material-role-select" onchange="setMaterialRole(this.value)" style="min-width:220px;">
+                <option value="STANDARD">Off — not marked</option>
+                <option value="FAMILY">Family member</option>
+                <option value="CLOSE_CONTACT">Business partner</option>
+              </select>
+            </div>
             <button class="btn btn-primary" onclick="placeUser()">Place in Organization</button>
             <button class="btn btn-secondary" onclick="simulatePayment()">💳 Simulate Payment</button>
             <button class="btn btn-danger btn-sm" onclick="detachUser()">Detach from Organization</button>
           </div>
+          <p style="margin:8px 0 0; font-size:0.8rem; color:var(--text-secondary);">Use Family member or Business partner when they forgot that box at signup. The badge is added to their name. Commission rates stay the same.</p>
           <div id="payment-result" style="margin-top:12px; display:none;"></div>
         </div>
 
@@ -960,6 +969,35 @@
       <!-- ═══════ BETA INVITES / FOUNDER TRACKER ═══════ -->
       <div class="panel" id="panel-beta-invites">
         <div class="section">
+          <h2>Beta letters</h2>
+          <p style="font-size:13px;color:#a1a1aa;margin:6px 0 12px;">These are the three letters a code can send. Founder codes use the Founder letter. The shared list of 100 uses The 100 letter. Targeted invites can send the family or business partner letter.</p>
+          <div id="betaLetters" style="display:grid; gap:12px;"></div>
+        </div>
+
+        <div class="section">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; gap:12px; flex-wrap:wrap;">
+            <div>
+              <h2>Founder Beta Codes</h2>
+              <p style="font-size:13px;color:#a1a1aa;margin:6px 0 0;">Ten single-use codes. Each one sends the Founder letter. Activating a code labels that person Founder in the affiliate program.</p>
+            </div>
+            <button class="btn btn-secondary btn-sm" onclick="copyFounderCodes()">Copy All</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Code</th>
+                  <th>Status</th>
+                  <th>Used By</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="founderCodesBody"><tr><td colspan="4">Loading…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="section">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; gap:12px; flex-wrap:wrap;">
             <div>
               <h2>Shared Beta Invite Codes</h2>
@@ -987,6 +1025,7 @@
             </div>
             <button type="submit" class="btn btn-primary" id="poolSendBtn">Email a Code</button>
           </form>
+          <p style="margin-top:8px;font-size:0.8rem;color:var(--text-secondary);">This list sends The 100 letter. That letter says the seat is one of 100 and that a commission may be paid. Family or business partner letters are in Issue Targeted Invite below.</p>
           <p id="poolResult" style="margin-top:12px;font-size:0.9rem;color:#a1a1aa;"></p>
           <div class="table-wrap" style="margin-top:12px;max-height:420px;overflow-y:auto;">
             <table>
@@ -1035,6 +1074,13 @@
             <div class="form-group">
               <label>Count</label>
               <input type="number" id="inviteCount" value="1" min="1" max="100">
+            </div>
+            <div class="form-group">
+              <label>Letter</label>
+              <select id="inviteLetter">
+                <option value="hundred">The 100 — paid beta seat</option>
+                <option value="material">Family / business partner — material connection</option>
+              </select>
             </div>
             <div class="form-group">
               <label>Metadata JSON</label>
@@ -2577,6 +2623,12 @@
       loadBetaPool();
     }
 
+    function copyFounderCodes() {
+      const codes = (window.__FOUNDER_CODES__ || []).map(function (row) { return row.code; }).filter(Boolean);
+      if (!codes.length) return;
+      copyToClipboard(codes.join('\n'));
+    }
+
     function copyAllActiveInviteCodes() {
       const codes = (window.__ACTIVE_INVITE_CODES__ || []).map(function (c) { return c.code; }).filter(Boolean);
       if (!codes.length) {
@@ -2631,6 +2683,28 @@
       if (!data.success) {
         if (masterBody) masterBody.innerHTML = '<tr><td colspan="5" style="color:#fca5a5;">' + escHtml(data.error || 'Failed to load data.') + '</td></tr>';
         return;
+      }
+
+      const lettersEl = document.getElementById('betaLetters');
+      if (lettersEl) {
+        lettersEl.innerHTML = (data.letters || []).map(function (letter) {
+          return '<article style="border:1px solid #3f3f46; border-radius:8px; padding:14px; background:#18181b;">' +
+            '<div style="font-size:12px; letter-spacing:0.04em; text-transform:uppercase; color:#fbbf24;">' + escHtml(letter.title || letter.key) + '</div>' +
+            '<div style="font-weight:650; margin:6px 0;">' + escHtml(letter.subject || '') + '</div>' +
+            '<p style="margin:0; color:#d4d4d8; font-size:13px; line-height:1.5;">' + escHtml(letter.disclosure || '') + '</p>' +
+            '</article>';
+        }).join('');
+      }
+      const founderBody = document.getElementById('founderCodesBody');
+      window.__FOUNDER_CODES__ = data.founderCodes || [];
+      if (founderBody) {
+        founderBody.innerHTML = window.__FOUNDER_CODES__.length
+          ? window.__FOUNDER_CODES__.map(function (code) {
+            return '<tr><td><strong>' + escHtml(code.code) + '</strong></td><td>' + escHtml(code.status || '') +
+              '</td><td>' + escHtml(code.claimed_by_email || '') + '</td><td><button class="btn btn-secondary btn-sm" onclick="copyToClipboard(\'' +
+              escHtml(code.code) + '\')">Copy</button></td></tr>';
+          }).join('')
+          : '<tr><td colspan="4">No Founder codes yet.</td></tr>';
       }
 
       if (masterBody) {
@@ -2753,8 +2827,11 @@
         const email = document.getElementById('inviteSentToEmail').value.trim();
         const count = document.getElementById('inviteCount').value || 1;
         const metaRaw = document.getElementById('inviteMeta').value || '{}';
+        const letterEl = document.getElementById('inviteLetter');
+        const letter = letterEl && letterEl.value === 'material' ? 'material' : 'hundred';
         let meta = {};
         try { meta = JSON.parse(metaRaw); } catch (e) { return alert('Metadata must be valid JSON. Example: {"cohort":"investors"}'); }
+        meta.letter = letter;
         if (!email || email.indexOf('@') === -1) {
           return alert('Enter the recipient email so the code can be stored on that invite.');
         }
@@ -2768,6 +2845,7 @@
             email: email,
             recipientEmail: email,
             count: count,
+            letter: letter,
             meta: meta,
             metadata: meta,
             maxUses: 1
@@ -3251,7 +3329,9 @@
           <div class="node-card ${isSelected ? 'selected' : ''} ${isTest ? 'test-user' : ''}" onclick="selectUser(${node.id})" id="node-${node.id}">
             <div class="avatar ${avatarClass}">${initial}</div>
             <div class="info">
-              <div class="name">${escHtml(label)}</div>
+              <div class="name">${escHtml(label)} ${(node.disclosure_badges || []).map(function (badge) {
+                return '<span class="badge" title="Material connection" style="background:#78350f;color:#fbbf24;border:1px solid #f59e0b;">' + escHtml(badge.label) + '</span>';
+              }).join(' ')}</div>
               <div class="email">${escHtml(node.email || '')}</div>
               <div class="badges">${badges}</div>
             </div>
@@ -3299,6 +3379,11 @@
       const bar = document.getElementById('action-bar');
       bar.classList.add('visible');
       document.getElementById('selected-user-label').textContent = `${user.name || user.email} (ID: ${user.id})`;
+      const roleSelect = document.getElementById('material-role-select');
+      if (roleSelect) {
+        const tag = String(user.relationship_tag || 'STANDARD').toUpperCase();
+        roleSelect.value = tag === 'FAMILY' || tag === 'CLOSE_CONTACT' ? tag : 'STANDARD';
+      }
       document.getElementById('payment-result').style.display = 'none';
 
       // Update parent select (exclude self and descendants)
@@ -3308,6 +3393,39 @@
         .filter(u => u.id !== id && !descendants.has(u.id))
         .map(u => `<option value="${u.id}">${escHtml(u.name || u.email)} (ID: ${u.id})</option>`)
         .join('');
+    }
+
+    async function setMaterialRole(role, userId) {
+      const id = userId || selectedUserId;
+      if (!id) return;
+      const roleSelect = document.getElementById('material-role-select');
+      const data = await adminJson('/api/admin/users/' + id + '/material-connection', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role: role })
+      });
+      if (!data || !data.success) {
+        alert((data && data.error) || 'Could not update that label.');
+        if (userId && document.getElementById('user-detail-content')) loadUserDetails(id);
+        return;
+      }
+      const user = allUsers.find(function (row) { return row.id === id; });
+      if (user) {
+        user.relationship_tag = data.relationshipTag;
+        user.disclosure_badges = data.disclosureBadges || [];
+        renderTree();
+        const nodeEl = document.getElementById('node-' + id);
+        if (nodeEl) nodeEl.classList.add('selected');
+      }
+      if (roleSelect && id === selectedUserId) {
+        const tag = String(data.relationshipTag || 'STANDARD').toUpperCase();
+        roleSelect.value = tag === 'FAMILY' || tag === 'CLOSE_CONTACT' ? tag : 'STANDARD';
+      }
+      if (userId && document.getElementById('user-detail-content')) loadUserDetails(id);
+    }
+
+    function setMaterialRoleForUser(userId, role) {
+      setMaterialRole(role, userId);
     }
 
     function getDescendants(userId) {
@@ -4440,7 +4558,9 @@
       content.innerHTML = `
         <div style="display:grid; gap:10px;">
           <div style="background:#0f172a; border-radius:8px; padding:14px; border:1px solid #1e293b;">
-            <div style="font-size:16px; font-weight:700; margin-bottom:4px;">${esc(user.name || '—')}</div>
+            <div style="font-size:16px; font-weight:700; margin-bottom:4px;">${esc(user.name || '—')} ${(user.disclosure_badges || []).map(function (badge) {
+              return '<span style="display:inline-block;margin-left:6px;background:#78350f;color:#fbbf24;border:1px solid #f59e0b;border-radius:4px;padding:1px 6px;font-size:11px;font-weight:600;">' + esc(badge.label) + '</span>';
+            }).join('')}</div>
             <div style="color:#94a3b8; font-size:13px;">${esc(user.email)}</div>
             <div style="color:#52525b; font-size:12px; margin-top:4px;">
               ID: ${user.id} · Joined ${new Date(user.created_at).toLocaleDateString()}
@@ -4456,6 +4576,13 @@
             <tr><td style="padding:5px 0; color:#52525b;">Direct referrals</td><td>${direct_referral_children}</td></tr>
             <tr><td style="padding:5px 0; color:#52525b;">Affiliate status</td><td>${affiliateHtml}</td></tr>
             <tr><td style="padding:5px 0; color:#52525b;">Org. members</td><td>${affiliate_tree_children}</td></tr>
+            <tr><td style="padding:5px 0; color:#52525b;">Family / partner</td><td>
+              <select onchange="setMaterialRoleForUser(${user.id}, this.value)" style="background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:4px;padding:4px 6px;">
+                <option value="STANDARD" ${String(user.relationship_tag || 'STANDARD').toUpperCase() === 'FAMILY' || String(user.relationship_tag || '').toUpperCase() === 'CLOSE_CONTACT' ? '' : 'selected'}>Off — not marked</option>
+                <option value="FAMILY" ${String(user.relationship_tag || '').toUpperCase() === 'FAMILY' ? 'selected' : ''}>Family member</option>
+                <option value="CLOSE_CONTACT" ${String(user.relationship_tag || '').toUpperCase() === 'CLOSE_CONTACT' ? 'selected' : ''}>Business partner</option>
+              </select>
+            </td></tr>
           </table>
 
           ${direct_referral_children > 0 || affiliate_tree_children > 0 ? `
