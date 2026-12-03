@@ -709,7 +709,8 @@ router.post('/signup', async (req, res) => {
     }
 
     // ─── INVITE CODE: Optional — validate only if provided ───────────────
-    // Shared FIN-REV, promo, Founder/material beta, cohort FND/P100, then member referral.
+    // Admin invites only while betaInviteOnly: FIN-REV, Founder/material/master,
+    // cohort FND/P100, and promo. Member referral links do not create accounts yet.
     let pendingInviteCode = null;
     let pendingBeta = null;
     let pendingCohort = null;
@@ -738,12 +739,18 @@ router.post('/signup', async (req, res) => {
           }
           if (!pendingBeta && !pendingCohort) {
             const referral = await findMemberReferralInvite(pool, suppliedInvite);
-            if (referral && referral.remaining <= 0) {
-              return res.status(400).json({
-                error: `This referral code has already brought in ${referral.limit} people this month. Ask them again next month, or ask for a beta code.`
-              });
-            }
             if (referral) {
+              if (betaInviteOnly) {
+                return res.status(403).json({
+                  code: 'ADMIN_INVITE_REQUIRED',
+                  error: 'Signups are admin-invite only right now. Member referral links are not open yet. Ask an administrator for a beta code, or join the launch list.'
+                });
+              }
+              if (referral.remaining <= 0) {
+                return res.status(400).json({
+                  error: `This referral code has already brought in ${referral.limit} people this month. Ask them again next month, or ask for a beta code.`
+                });
+              }
               pendingBeta = { kind: 'referral', row: referral.user };
               effectiveRefCode = referral.user.referral_code;
             }

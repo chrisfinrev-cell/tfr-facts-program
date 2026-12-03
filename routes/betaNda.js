@@ -245,7 +245,19 @@ router.post('/api/auth/register-beta', async (req, res) => {
         ]);
         affiliateCode = masterCodeRes.rows[0].code;
       } else {
-        // C) User referral code lineage
+        // C) User referral code lineage — closed while beta is admin-invite only.
+        const betaInviteOnly = String(process.env.BETA_INVITE_ONLY || 'true').toLowerCase() !== 'false';
+        if (betaInviteOnly) {
+          const referral = await findMemberReferralInvite(db, normalizedCode);
+          if (referral) {
+            return res.status(403).json({
+              code: 'ADMIN_INVITE_REQUIRED',
+              error: 'Signups are admin-invite only right now. Member referral links are not open yet.'
+            });
+          }
+          return res.status(400).json({ error: INVALID_INVITE_ERROR });
+        }
+
         const userCodeRes = await db.query(
           `SELECT id, email, monthly_invites_remaining, referral_code, relationship_tag,
                   affiliate_tier, is_affiliate_disabled, income_programs_blocked
