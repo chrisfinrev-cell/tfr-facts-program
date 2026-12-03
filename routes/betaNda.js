@@ -16,6 +16,8 @@ const {
 const { setGateCookies } = require('../lib/gateCookies');
 const { letterCopy, normalizeLetter, readMeta } = require('../lib/disclosureBadges');
 const { resolveLetterCopy } = require('../lib/betaLetterCopy');
+const { benefitLetter, listBenefitLetters } = require('../lib/cohortBenefitTerms');
+const { seatFromMeta, hasSigned, signBenefitLetter } = require('../lib/cohortBenefitSign');
 const { isAdminIncomeBlockedUser } = require('../config/adminIncomePolicy');
 
 function getDb(req) {
@@ -556,6 +558,63 @@ router.post('/api/v1/onboarding/complete', async (req, res) => {
   } catch (err) {
     console.error('Onboarding complete error:', err);
     return res.status(500).json({ error: 'Failed to complete onboarding.' });
+  }
+});
+
+function requestIp(req) {
+  const forwarded = req.headers['x-forwarded-for'];
+  return (Array.isArray(forwarded) ? forwarded[0] : forwarded || req.ip || '')
+    .toString()
+    .split(',')[0]
+    .trim() || null;
+}
+
+router.get('/api/cohort-benefits/mine', async (req, res) => {
+  if (!req.session || !req.session.userId) {
+    return res.status(401).json({ error: 'Sign in to read your benefit letter.' });
+  }
+  const db = getDb(req);
+  try {
+    const user = await db.query('SELECT invite_metadata FROM users WHERE id = $1', [req.session.userId]);
+    const seat = seatFromMeta(user.rows[0] && user.rows[0].invite_metadata);
+    if (!seat) {
+      return res.status(403).json({ error: 'This letter is only for a Founder seat or a Prime 100 seat.' });
+    }
+    return res.json({
+      success: true,
+      signed: await hasSigned(db, req.session.userId, seat),
+      letter: benefitLetter(seat)
+    });
+  } catch (err) {
+    console.error('cohort benefit letter error:', err.message);
+    return res.status(500).json({ error: 'Could not load the benefit letter.' });
+  }
+});
+
+router.get('/api/cohort-benefits/letters', (req, res) => {
+  res.json({ success: true, letters: listBenefitLetters() });
+});
+
+router.post('/api/cohort-benefits/sign', async (req, res) => {
+  if (!req.session || !req.session.userId) {
+    return res.status(401).json({ error: 'Sign in before signing the benefit letter.' });
+  }
+  if (!req.body || req.body.agreed !== true) {
+    return res.status(400).json({ error: 'Check the box to agree to the letter and the rules.' });
+  }
+  const db = getDb(req);
+  try {
+    const signed = await signBenefitLetter(db, {
+      userId: req.session.userId,
+      signature: req.body.signature,
+      ipAddress: requestIp(req),
+      userAgent: String(req.headers['user-agent'] || '').slice(0, 500)
+    });
+    return res.json({ success: true, cohort: signed.cohort, redirect: '/phase-zero' });
+  } catch (err) {
+    const status = err && err.status ? err.status : 500;
+    if (status === 500) console.error('cohort benefit sign error:', err.message);
+    return res.status(status).json({ error: err.message || 'Could not record that signature.' });
   }
 });
 
