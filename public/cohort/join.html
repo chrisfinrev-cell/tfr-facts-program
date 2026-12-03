@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cohort join — FACTS Money</title>
+  <script>
+    (function () {
+      var params = new URLSearchParams(window.location.search);
+      var code = params.get('code') || '';
+      var next = '/beta-benefits.html' + (code ? ('?code=' + encodeURIComponent(code)) : '');
+      window.location.replace(next);
+    })();
+  </script>
+</head>
+<body>
+  <p>Opening your welcome letter and agreement…</p>
+</body>
+</html>

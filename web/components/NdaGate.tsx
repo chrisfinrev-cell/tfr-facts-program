@@ -4,12 +4,13 @@ import { useEffect, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '@/hooks/useAuth';
 
-const PUBLIC_PATHS = new Set(['/login', '/register']);
+const PUBLIC_PATHS = new Set(['/login', '/register', '/cohort/join']);
 const WIZARD_PATHS = new Set(['/register']);
 const ONBOARDING_ALLOW = new Set([
   '/initialization',
   '/welcome',
-  '/allocations/customize'
+  '/allocations/customize',
+  '/cohort/join'
 ]);
 const AUTH_WAIT_MS = 12000;
 

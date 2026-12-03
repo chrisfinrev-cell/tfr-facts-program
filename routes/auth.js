@@ -416,13 +416,6 @@ async function completeLogin(req, res, user) {
   // causing requireAuth to see an empty session — especially on mobile
   // where round-trips are fast relative to DB write latency.
   let landing = loginRedirectFor(user);
-  try {
-    const { unsignedBenefitPath } = require('../lib/cohortBenefitSign');
-    const benefitPath = await unsignedBenefitPath(pool, user.id);
-    if (benefitPath) landing = benefitPath;
-  } catch (benefitErr) {
-    console.warn('[auth] benefit letter check skipped:', benefitErr.message);
-  }
   if (landing === '/admin') {
     req.session.adminToolsUntil = Date.now() + (12 * 60 * 60 * 1000);
   } else {
@@ -471,6 +464,15 @@ async function completeLogin(req, res, user) {
         console.error('[auth] phase-zero redirect check skipped:', pzErr.message);
       }
     }
+  }
+  // Cohort letter gate wins over onboarding landing so Founder / Prime 100
+  // seats cannot skip the welcome letter and agreement.
+  try {
+    const { unsignedBenefitPath } = require('../lib/cohortBenefitSign');
+    const benefitPath = await unsignedBenefitPath(pool, user.id);
+    if (benefitPath) landing = benefitPath;
+  } catch (benefitErr) {
+    console.warn('[auth] benefit letter check skipped:', benefitErr.message);
   }
 
   await new Promise((resolve, reject) => {
@@ -793,10 +795,11 @@ router.post('/signup', async (req, res) => {
             meta.pool = 'founder';
             meta.role = 'founder';
             meta.letter = 'founder';
+            meta.cohort = 'FOUNDER';
           } else if (pendingInviteCode) {
             meta.pool = 'admin';
             meta.letter = 'hundred';
-            meta.cohort = 'PRIME_100';
+            meta.cohort = 'PRIME100';
           }
           if (requestedTag === 'FAMILY' || requestedTag === 'CLOSE_CONTACT') {
             if (!founderCode) meta.letter = 'material';
@@ -1090,6 +1093,13 @@ router.post('/signup', async (req, res) => {
         console.error('[Signup] phase-zero redirect check skipped:', pzErr.message);
       }
       if (founderCode || pendingInviteCode) redirect = '/beta-benefits.html';
+      try {
+        const { unsignedBenefitPath } = require('../lib/cohortBenefitSign');
+        const benefitPath = await unsignedBenefitPath(pool, userId);
+        if (benefitPath) redirect = benefitPath;
+      } catch (benefitErr) {
+        console.warn('[Signup] cohort letter redirect skipped:', benefitErr.message);
+      }
 
       // Return JSON so client does a full-page navigation (not fetch-follow redirect)
       res.json({ success: true, redirect, userId });
