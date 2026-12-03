@@ -690,6 +690,7 @@ router.post('/signup', async (req, res) => {
     const {
       findInviteCode,
       findActiveBetaInvite,
+      findActiveCohortInvite,
       findMemberReferralInvite,
       normalizeInviteCodeInput,
       INVALID_INVITE_ERROR
@@ -708,9 +709,10 @@ router.post('/signup', async (req, res) => {
     }
 
     // ─── INVITE CODE: Optional — validate only if provided ───────────────
-    // Shared admin invite_codes first, then promo / targeted / member referral.
+    // Shared FIN-REV, promo, Founder/material beta, cohort FND/P100, then member referral.
     let pendingInviteCode = null;
     let pendingBeta = null;
+    let pendingCohort = null;
     if (suppliedInvite) {
       const sharedInvite = await findInviteCode(pool, suppliedInvite);
       if (sharedInvite) {
@@ -719,14 +721,22 @@ router.post('/signup', async (req, res) => {
         }
         pendingInviteCode = sharedInvite;
       } else {
-        const promoCheck = await pool.query(
-          'SELECT id, status FROM promo_codes WHERE UPPER(code) = UPPER($1)',
-          [suppliedInvite]
-        );
+        let promoCheck = { rows: [] };
+        try {
+          promoCheck = await pool.query(
+            'SELECT id, status FROM promo_codes WHERE UPPER(code) = UPPER($1)',
+            [suppliedInvite]
+          );
+        } catch (promoErr) {
+          if (!promoErr || promoErr.code !== '42P01') throw promoErr;
+        }
 
         if (promoCheck.rows.length === 0) {
           pendingBeta = await findActiveBetaInvite(pool, suppliedInvite);
           if (!pendingBeta) {
+            pendingCohort = await findActiveCohortInvite(pool, suppliedInvite);
+          }
+          if (!pendingBeta && !pendingCohort) {
             const referral = await findMemberReferralInvite(pool, suppliedInvite);
             if (referral && referral.remaining <= 0) {
               return res.status(400).json({
@@ -738,7 +748,7 @@ router.post('/signup', async (req, res) => {
               effectiveRefCode = referral.user.referral_code;
             }
           }
-          if (!pendingBeta) {
+          if (!pendingBeta && !pendingCohort) {
             return res.status(400).json({ error: INVALID_INVITE_ERROR });
           }
         } else if (promoCheck.rows[0].status !== 'active') {
@@ -784,13 +794,23 @@ router.post('/signup', async (req, res) => {
       }
 
       const { normalizeRelationshipTag } = require('../lib/relationshipTags');
-      const { parseMeta } = require('../lib/inviteCodes');
+      const { parseMeta, bindCohortInviteToUser } = require('../lib/inviteCodes');
       const requestedTag = normalizeRelationshipTag(req.body && (req.body.relationshipTag || req.body.relationship_tag));
       const claimedMeta = pendingBeta && pendingBeta.kind === 'invite'
         ? parseMeta(pendingBeta.row && pendingBeta.row.recipient_metadata)
         : {};
-      const founderCode = claimedMeta.pool === 'founder' || claimedMeta.letter === 'founder';
-      if (requestedTag === 'FAMILY' || requestedTag === 'CLOSE_CONTACT' || pendingInviteCode || founderCode) {
+      const cohortType = pendingCohort && pendingCohort.row
+        ? String(pendingCohort.row.cohort_type || '').toUpperCase()
+        : '';
+      const founderCode = claimedMeta.pool === 'founder'
+        || claimedMeta.letter === 'founder'
+        || cohortType === 'FOUNDER';
+      const primeHundredCode = Boolean(pendingInviteCode)
+        || claimedMeta.pool === 'admin'
+        || claimedMeta.letter === 'hundred'
+        || cohortType === 'PRIME100'
+        || cohortType === 'PRIME_100';
+      if (requestedTag === 'FAMILY' || requestedTag === 'CLOSE_CONTACT' || pendingInviteCode || pendingCohort || founderCode || primeHundredCode) {
         await client.query('SAVEPOINT material_connection');
         try {
           const meta = {};
@@ -799,7 +819,7 @@ router.post('/signup', async (req, res) => {
             meta.role = 'founder';
             meta.letter = 'founder';
             meta.cohort = 'FOUNDER';
-          } else if (pendingInviteCode) {
+          } else if (primeHundredCode) {
             meta.pool = 'admin';
             meta.letter = 'hundred';
             meta.cohort = 'PRIME100';
@@ -857,13 +877,43 @@ router.post('/signup', async (req, res) => {
           }
         }
 
+        if (pendingCohort) {
+          const bound = await bindCohortInviteToUser(
+            client,
+            pendingCohort.row.id,
+            userId,
+            normalizedEmail
+          );
+          if (!bound) {
+            const used = new Error(INVALID_INVITE_ERROR);
+            used.status = 400;
+            throw used;
+          }
+          await client.query('SAVEPOINT beta_claim_user');
+          try {
+            await client.query(
+              `UPDATE users SET is_beta_tester = TRUE, updated_at = NOW() WHERE id = $1`,
+              [userId]
+            );
+            await client.query('RELEASE SAVEPOINT beta_claim_user');
+          } catch (betaFlagErr) {
+            await client.query('ROLLBACK TO SAVEPOINT beta_claim_user');
+            console.warn('[Signup] is_beta_tester update skipped:', betaFlagErr.message);
+          }
+        }
+
         // Re-validate code in transaction (double-check it's still active)
-        const promoResult = pendingInviteCode
-          ? { rows: [] }
-          : await client.query(
-          'SELECT id, status FROM promo_codes WHERE UPPER(code) = UPPER($1)',
-          [suppliedInvite]
-        );
+        let promoResult = { rows: [] };
+        if (!pendingInviteCode && !pendingCohort && !pendingBeta) {
+          try {
+            promoResult = await client.query(
+              'SELECT id, status FROM promo_codes WHERE UPPER(code) = UPPER($1)',
+              [suppliedInvite]
+            );
+          } catch (promoErr) {
+            if (!promoErr || promoErr.code !== '42P01') throw promoErr;
+          }
+        }
 
         if (promoResult.rows.length > 0 && promoResult.rows[0].status === 'active') {
           const promoId = promoResult.rows[0].id;

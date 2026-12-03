@@ -6,6 +6,8 @@ const { pool } = require('../db/pool');
 const {
   parseRecipientMetadata,
   findInviteCode,
+  findActiveCohortInvite,
+  bindCohortInviteToUser,
   findMemberReferralInvite,
   redeemInviteCode,
   normalizeInviteCodeInput,
@@ -215,8 +217,23 @@ router.post('/api/auth/register-beta', async (req, res) => {
       inviterRelationshipTag = await resolveInviterRelationshipTag(db, normalizedCode);
     }
 
-    // B) Master beta_codes
+    // A1) Cohort Founder / Prime 100 packet codes (FND-* / P100-*)
+    let claimedCohort = null;
     if (!sharedInvite && !claimedInvite) {
+      claimedCohort = await findActiveCohortInvite(db, normalizedCode);
+      if (claimedCohort) {
+        affiliateCode = claimedCohort.row.code;
+        const ct = String(claimedCohort.row.cohort_type || '').toUpperCase();
+        if (ct === 'FOUNDER') {
+          inviteMetadata = { pool: 'founder', letter: 'founder', role: 'founder', cohort: 'FOUNDER' };
+        } else {
+          inviteMetadata = { pool: 'admin', letter: 'hundred', cohort: 'PRIME100' };
+        }
+      }
+    }
+
+    // B) Master beta_codes
+    if (!sharedInvite && !claimedInvite && !claimedCohort) {
       const masterCodeRes = await db.query(
         'SELECT * FROM beta_codes WHERE UPPER(code) = $1 AND uses_count < max_uses',
         [normalizedCode]
@@ -266,6 +283,7 @@ router.post('/api/auth/register-beta', async (req, res) => {
 
     const adminBetaSeat = !!(
       sharedInvite ||
+      claimedCohort ||
       inviteMetadata.pool === 'founder' ||
       inviteMetadata.pool === 'admin'
     );
@@ -364,6 +382,13 @@ router.post('/api/auth/register-beta', async (req, res) => {
          WHERE id = $1`,
         [claimedInvite.id, newUser.id]
       );
+    }
+
+    if (claimedCohort) {
+      const bound = await bindCohortInviteToUser(db, claimedCohort.row.id, newUser.id, emailLower);
+      if (!bound) {
+        return res.status(400).json({ error: INVALID_INVITE_ERROR });
+      }
     }
 
     try {
