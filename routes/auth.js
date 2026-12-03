@@ -138,8 +138,16 @@ function hasProAccess(userOrId) {
 }
 
 function buildProResponse(user, hasPro) {
+  if (!user) {
+    return { plan: hasPro ? 'paid' : 'free', has_pro: !!hasPro, is_creator: false, paid_until: null };
+  }
   if (typeof runtime.buildProResponse === 'function') return runtime.buildProResponse(user, hasPro);
-  return { plan: hasPro ? 'paid' : 'free', has_pro: !!hasPro, is_creator: !!(user && user.is_creator) };
+  return {
+    plan: hasPro ? 'paid' : 'free',
+    has_pro: !!hasPro,
+    is_creator: !!user.is_creator,
+    paid_until: user.paid_until || null
+  };
 }
 
 function calculatePromoGraceStatus(user) {
@@ -1084,7 +1092,10 @@ router.post('/signup', async (req, res) => {
       }
 
       // ─── Log disclaimer acceptance if provided ────────────────────────
+      // Must use a SAVEPOINT: a failed optional write otherwise aborts the
+      // whole transaction and COMMIT silently rolls the new account back.
       if (disclaimer_accepted) {
+        await client.query('SAVEPOINT signup_disclaimer');
         try {
           await client.query(
             `INSERT INTO disclaimer_acceptances (user_id, acceptance_type, page, ip_address, user_agent)
@@ -1095,7 +1106,9 @@ router.post('/signup', async (req, res) => {
             'UPDATE users SET disclaimer_accepted_at = NOW() WHERE id = $1',
             [userId]
           );
+          await client.query('RELEASE SAVEPOINT signup_disclaimer');
         } catch (disclaimerErr) {
+          await client.query('ROLLBACK TO SAVEPOINT signup_disclaimer');
           console.error('[Signup] Failed to log disclaimer acceptance:', disclaimerErr.message);
           // Non-fatal — don't block signup
         }
@@ -1131,7 +1144,16 @@ router.post('/signup', async (req, res) => {
         'SELECT id, email, name, is_creator, promo_code_used, plan, paid_until, referral_code FROM users WHERE id = $1',
         [userId]
       );
-      const user = userResult.rows[0];
+      const user = userResult.rows[0] || {
+        id: userId,
+        email: normalizedEmail,
+        name: name || null,
+        is_creator: isCreatorEmail,
+        promo_code_used: null,
+        plan: 'free',
+        paid_until: null,
+        referral_code: null
+      };
 
       // Set session — same contract as login so Phase Zero APIs see requireAuth.
       req.session.userId = userId;
