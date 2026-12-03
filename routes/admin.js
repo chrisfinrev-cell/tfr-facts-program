@@ -30,7 +30,8 @@ const {
   findActiveInviteCode
 } = require('../lib/inviteCodes');
 const { sendBetaInviteEmail, signupUrlForCode, appBaseUrl, buildBetaInviteEmail } = require('../lib/betaInviteEmail');
-const { disclosureBadges, letterForInvite, listLetters } = require('../lib/disclosureBadges');
+const { listResolvedLetters, resolveLetterCopy, saveLetterCopy } = require('../lib/betaLetterCopy');
+const { disclosureBadges, letterForInvite } = require('../lib/disclosureBadges');
 const { normalizeRelationshipTag } = require('../lib/relationshipTags');
 const {
   userIsAdminAccount,
@@ -501,12 +502,16 @@ async function deliverInviteRows(db, rows) {
     }
     let result = { sent: false, error: 'Email was not attempted.' };
     try {
+      const letterKey = letterForInvite(invite);
+      const savedLetter = await resolveLetterCopy(db, letterKey);
       result = await sendBetaInviteEmail({
         to: email,
         name: invite.sent_to_name,
         code: invite.code,
         signupUrl: signupUrlForCode(invite.code, base),
-        letter: letterForInvite(invite)
+        letter: letterKey,
+        subject: savedLetter.subject,
+        disclosure: savedLetter.disclosure
       });
     } catch (err) {
       console.error('Beta invite email dispatch failed:', err);
@@ -771,12 +776,15 @@ router.post('/beta-pool/assign', requireAdmin, async (req, res) => {
     if (!invite) {
       return res.status(409).json({ error: `All ${ADMIN_POOL_SIZE} shared beta codes have already been used.` });
     }
+    const savedLetter = await resolveLetterCopy(db, 'hundred');
     const result = await sendBetaInviteEmail({
       to: email,
       name: body.name,
       code: invite.code,
       signupUrl: signupUrlForCode(invite.code, appBaseUrl()),
-      letter: 'hundred'
+      letter: 'hundred',
+      subject: savedLetter.subject,
+      disclosure: savedLetter.disclosure
     });
     return res.json({
       success: true,
@@ -857,12 +865,16 @@ router.post('/beta-codes/send', requireAdmin, async (req, res) => {
       return res.status(400).json({ error: 'That master code has no uses left.' });
     }
 
+    const letterKey = body.letter === 'material' ? 'material' : 'hundred';
+    const savedLetter = await resolveLetterCopy(db, letterKey);
     const result = await sendBetaInviteEmail({
       to: email,
       name,
       code: found.rows[0].code,
       signupUrl: signupUrlForCode(found.rows[0].code, appBaseUrl()),
-      letter: body.letter === 'material' ? 'material' : 'hundred'
+      letter: letterKey,
+      subject: savedLetter.subject,
+      disclosure: savedLetter.disclosure
     });
     if (!result.sent) {
       return res.status(502).json({
@@ -972,19 +984,25 @@ router.get('/tracking', requireAdmin, async (req, res) => {
       console.warn('founder beta codes unavailable:', founderError);
     }
 
-    const letters = listLetters().map((letter) => {
-      const sampleCode = letter.key === 'founder' ? 'FOUNDER-XXXX-XXXX' : 'FIN-REV-XXXX-XXXX';
+    const letters = (await listResolvedLetters(db)).map((letter) => {
+      const sampleCode = letter.key === 'founder'
+        ? 'FOUNDER-XXXX-XXXX'
+        : (letter.key === 'hundred' ? 'FIN-REV-XXXX-XXXX' : 'FACTS-XXXX-XXXX');
       const built = buildBetaInviteEmail({
         to: 'guest@example.com',
         name: 'Friend',
         code: sampleCode,
         signupUrl: signupUrlForCode(sampleCode, 'https://www.factsmoney.com'),
-        letter: letter.key
+        letter: letter.key,
+        subject: letter.subject,
+        disclosure: letter.disclosure
       });
       return {
         key: letter.key,
         title: letter.title,
+        paysAffiliate: letter.paysAffiliate === true,
         subject: built.subject,
+        disclosure: letter.disclosure,
         text: built.text
       };
     });
@@ -1001,6 +1019,140 @@ router.get('/tracking', requireAdmin, async (req, res) => {
   } catch (err) {
     console.error('Error fetching admin tracking data:', err);
     return res.status(500).json({ error: 'Failed to retrieve tracking data.' });
+  }
+});
+
+// Sends one beta invite from the admin page. Founder and The 100 do not pay the admin.
+router.post('/send-beta-invite', requireAdmin, async (req, res) => {
+  const body = req.body || {};
+  const email = String(body.email || '').trim().toLowerCase();
+  const name = body.name ? String(body.name).trim() : '';
+  const letter = body.letter === 'founder' || body.letter === 'material' ? body.letter : 'hundred';
+  if (!email || !email.includes('@')) {
+    return res.status(400).json({ error: 'Enter the email of the person you are inviting.' });
+  }
+
+  const db = getDb(req);
+  try {
+    await ensureBetaInviteTables(db);
+    const adminRow = await loadAdminUser(req);
+
+    if (letter === 'hundred') {
+      await ensureSharedInvitePool(db, adminCreatedBy(req, adminRow));
+      let invite = body.code ? await findActiveInviteCode(db, body.code) : null;
+      if (!invite) {
+        const active = await listActiveInviteCodes(db);
+        invite = active[0] || null;
+      }
+      if (!invite) {
+        return res.status(409).json({ error: 'All 100 shared beta codes have already been used.' });
+      }
+      const savedLetter = await resolveLetterCopy(db, 'hundred');
+      const result = await sendBetaInviteEmail({
+        to: email,
+        name,
+        code: invite.code,
+        signupUrl: signupUrlForCode(invite.code, appBaseUrl()),
+        letter: 'hundred',
+        subject: savedLetter.subject,
+        disclosure: savedLetter.disclosure
+      });
+      return res.json({
+        success: true,
+        code: invite.code,
+        letter: 'hundred',
+        emailSent: !!result.sent,
+        message: result.sent
+          ? `Sent ${invite.code} to ${email} with The 100 letter.`
+          : `Could not email ${invite.code}: ${result.error} Copy the code and send it yourself.`
+      });
+    }
+
+    if (letter === 'founder') {
+      await ensureFounderBetaCodes(db, adminCreatedBy(req, adminRow));
+      const params = [];
+      let codeClause = '';
+      if (body.code) {
+        params.push(String(body.code).trim().toUpperCase());
+        codeClause = `AND UPPER(code) = $${params.length}`;
+      }
+      const found = await db.query(
+        `SELECT id, code, recipient_metadata
+         FROM beta_invites
+         WHERE recipient_metadata->>'pool' = 'founder'
+           AND claimed_by_user_id IS NULL
+           AND uses_count < max_uses
+           ${codeClause}
+         ORDER BY (sent_to_email IS NULL) DESC, id ASC
+         LIMIT 1`,
+        params
+      );
+      if (!found.rows[0]) {
+        return res.status(409).json({
+          error: body.code ? 'That Founder code has already been used.' : 'All 10 Founder codes have been used.'
+        });
+      }
+      const updated = await db.query(
+        `UPDATE beta_invites
+         SET sent_to_name = $2, sent_to_email = $3
+         WHERE id = $1
+         RETURNING id, code, sent_to_name, sent_to_email, recipient_metadata`,
+        [found.rows[0].id, name || null, email]
+      );
+      const deliveries = await deliverInviteRows(db, updated.rows);
+      const delivery = deliveries[0] || {};
+      const code = updated.rows[0].code;
+      return res.json({
+        success: true,
+        code,
+        letter: 'founder',
+        emailSent: !!delivery.sent,
+        message: delivery.sent
+          ? `Sent ${code} to ${email} with the Founder letter.`
+          : `Could not email ${code}: ${delivery.error || 'Send failed.'} Copy the code and send it yourself.`
+      });
+    }
+
+    const created = await createTargetedInvites(db, {
+      count: 1,
+      name,
+      email,
+      meta: { letter: 'material' },
+      maxUses: 1,
+      createdByUserId: req.session.userId,
+      createdBy: adminCreatedBy(req, adminRow)
+    });
+    const deliveries = await deliverInviteRows(db, created);
+    const delivery = deliveries[0] || {};
+    const code = created[0] && created[0].code;
+    return res.json({
+      success: true,
+      code,
+      letter: 'material',
+      emailSent: !!delivery.sent,
+      message: delivery.sent
+        ? `Sent ${code} to ${email} with the family or business partner letter.`
+        : `Could not email ${code}: ${delivery.error || 'Send failed.'} Copy the code and send it yourself.`
+    });
+  } catch (err) {
+    console.error('send-beta-invite failed:', err);
+    return res.status(500).json({ error: err.message || 'Could not send that invite.' });
+  }
+});
+
+// Saves the subject and disclosure for one beta letter. The rest of the email stays the same.
+router.post('/beta-letters', requireAdmin, async (req, res) => {
+  const body = req.body || {};
+  const db = getDb(req);
+  try {
+    const saved = await saveLetterCopy(db, body.key || body.letter, {
+      subject: body.subject,
+      disclosure: body.disclosure
+    });
+    return res.json({ success: true, letter: saved });
+  } catch (err) {
+    const status = err && err.status ? err.status : 500;
+    return res.status(status).json({ error: err.message || 'Could not save that letter.' });
   }
 });
 

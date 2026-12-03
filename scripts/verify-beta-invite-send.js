@@ -37,7 +37,8 @@ async function main() {
     'Beta invitation: one of The 100 — The Financial Revolution'
   );
   assert.ok(payload.text.includes('one of The 100'));
-  assert.ok(payload.text.includes('affiliate commission'));
+  assert.ok(payload.text.includes('does not earn an affiliate commission'));
+  assert.ok(!payload.text.includes('may earn an affiliate commission'));
 
   const material = buildBetaInviteEmail({
     to: 'jane@example.com',
@@ -51,8 +52,20 @@ async function main() {
     'Disclosure: invitation from a family member or business partner'
   );
   assert.ok(material.text.includes('material connection'));
+  assert.ok(material.text.includes('may earn an affiliate commission'));
   assert.ok(material.text.includes('Family / Business Partner'));
   assert.ok(!material.text.includes('one of The 100 private beta places'));
+
+  const member = buildBetaInviteEmail({
+    to: 'jane@example.com',
+    name: 'Jane',
+    code: 'FACTS-7K9P-2M4X',
+    signupUrl,
+    letter: 'member'
+  });
+  assert.strictEqual(member.subject, 'Beta invitation — The Financial Revolution');
+  assert.ok(member.text.includes('may earn an affiliate commission'));
+  assert.ok(!member.text.includes('does not earn an affiliate commission'));
 
   const founder = buildBetaInviteEmail({
     to: 'jane@example.com',
@@ -62,7 +75,8 @@ async function main() {
     letter: 'founder'
   });
   assert.strictEqual(founder.subject, 'Founder beta invitation — The Financial Revolution');
-  assert.ok(founder.text.includes('from a founder'));
+  assert.ok(founder.text.includes('from the admin'));
+  assert.ok(founder.text.includes('does not earn an affiliate commission'));
   assert.strictEqual(payload.from, 'The Financial Revolution <beta@factsmoney.com>');
   assert.strictEqual(payload.replyTo, 'beta@factsmoney.com');
   assert.ok(payload.text.includes('FACTS-7K9P-2M4X'));

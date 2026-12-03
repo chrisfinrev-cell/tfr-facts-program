@@ -15,6 +15,7 @@ const { pool: sharedPool } = require('../../db/pool');
 const { requireAuth } = require('../../routes/auth');
 const { betaInviteOnly, memberReferralUsage } = require('../../lib/inviteCodes');
 const { sendBetaInviteEmail, appBaseUrl } = require('../../lib/betaInviteEmail');
+const { resolveLetterCopy } = require('../../lib/betaLetterCopy');
 
 const router = express.Router();
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -98,17 +99,19 @@ router.post('/send', requireAuth, async (req, res) => {
       });
     }
     const senderTag = String(member.relationship_tag || '').toUpperCase();
-    const letter = (
-      senderTag === 'FAMILY' ||
-      senderTag === 'CLOSE_CONTACT' ||
-      member.is_creator === true
-    ) ? 'material' : 'hundred';
+    const adminSender = member.is_admin === true || member.is_creator === true;
+    const letter = adminSender
+      ? 'hundred'
+      : ((senderTag === 'FAMILY' || senderTag === 'CLOSE_CONTACT') ? 'material' : 'member');
+    const savedLetter = await resolveLetterCopy(db, letter);
     const result = await sendBetaInviteEmail({
       to: email,
       name: body.name ? String(body.name).trim() : '',
       code: member.referral_code,
       signupUrl: info.link,
-      letter
+      letter,
+      subject: savedLetter.subject,
+      disclosure: savedLetter.disclosure
     });
     return res.json({
       success: true,
