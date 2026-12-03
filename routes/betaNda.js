@@ -3,7 +3,16 @@ const router = express.Router();
 const crypto = require('crypto');
 const bcrypt = require('bcrypt');
 const { pool } = require('../db/pool');
-const { parseRecipientMetadata, findInviteCode, findMemberReferralInvite, redeemInviteCode, INVALID_INVITE_ERROR } = require('../lib/inviteCodes');
+const {
+  parseRecipientMetadata,
+  findInviteCode,
+  findActiveCohortInvite,
+  bindCohortInviteToUser,
+  findMemberReferralInvite,
+  redeemInviteCode,
+  normalizeInviteCodeInput,
+  INVALID_INVITE_ERROR
+} = require('../lib/inviteCodes');
 const {
   FORCE_EXCLUDED_EMAILS,
   isAffiliateEligible,
@@ -131,7 +140,7 @@ router.post('/api/auth/register-beta', async (req, res) => {
     return res.status(400).json({ error: 'Email, password, and invite code are required.' });
   }
 
-  const normalizedCode = String(inviteCode).trim().toUpperCase();
+  const normalizedCode = normalizeInviteCodeInput(inviteCode);
   let assignedTag = normalizeRelationshipTag(relationshipTag);
   const clientSentTag = relationshipTag != null && String(relationshipTag).trim() !== '';
   const displayNameInput = name || fullName;
@@ -208,8 +217,23 @@ router.post('/api/auth/register-beta', async (req, res) => {
       inviterRelationshipTag = await resolveInviterRelationshipTag(db, normalizedCode);
     }
 
-    // B) Master beta_codes
+    // A1) Cohort Founder / Prime 100 packet codes (FND-* / P100-*)
+    let claimedCohort = null;
     if (!sharedInvite && !claimedInvite) {
+      claimedCohort = await findActiveCohortInvite(db, normalizedCode);
+      if (claimedCohort) {
+        affiliateCode = claimedCohort.row.code;
+        const ct = String(claimedCohort.row.cohort_type || '').toUpperCase();
+        if (ct === 'FOUNDER') {
+          inviteMetadata = { pool: 'founder', letter: 'founder', role: 'founder', cohort: 'FOUNDER' };
+        } else {
+          inviteMetadata = { pool: 'admin', letter: 'hundred', cohort: 'PRIME100' };
+        }
+      }
+    }
+
+    // B) Master beta_codes
+    if (!sharedInvite && !claimedInvite && !claimedCohort) {
       const masterCodeRes = await db.query(
         'SELECT * FROM beta_codes WHERE UPPER(code) = $1 AND uses_count < max_uses',
         [normalizedCode]
@@ -221,7 +245,19 @@ router.post('/api/auth/register-beta', async (req, res) => {
         ]);
         affiliateCode = masterCodeRes.rows[0].code;
       } else {
-        // C) User referral code lineage
+        // C) User referral code lineage — closed while beta is admin-invite only.
+        const betaInviteOnly = String(process.env.BETA_INVITE_ONLY || 'true').toLowerCase() !== 'false';
+        if (betaInviteOnly) {
+          const referral = await findMemberReferralInvite(db, normalizedCode);
+          if (referral) {
+            return res.status(403).json({
+              code: 'ADMIN_INVITE_REQUIRED',
+              error: 'Signups are admin-invite only right now. Member referral links are not open yet.'
+            });
+          }
+          return res.status(400).json({ error: INVALID_INVITE_ERROR });
+        }
+
         const userCodeRes = await db.query(
           `SELECT id, email, monthly_invites_remaining, referral_code, relationship_tag,
                   affiliate_tier, is_affiliate_disabled, income_programs_blocked
@@ -259,6 +295,7 @@ router.post('/api/auth/register-beta', async (req, res) => {
 
     const adminBetaSeat = !!(
       sharedInvite ||
+      claimedCohort ||
       inviteMetadata.pool === 'founder' ||
       inviteMetadata.pool === 'admin'
     );
@@ -357,6 +394,13 @@ router.post('/api/auth/register-beta', async (req, res) => {
          WHERE id = $1`,
         [claimedInvite.id, newUser.id]
       );
+    }
+
+    if (claimedCohort) {
+      const bound = await bindCohortInviteToUser(db, claimedCohort.row.id, newUser.id, emailLower);
+      if (!bound) {
+        return res.status(400).json({ error: INVALID_INVITE_ERROR });
+      }
     }
 
     try {
