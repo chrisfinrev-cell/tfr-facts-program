@@ -619,9 +619,17 @@ router.post('/generate-invites', requireAdmin, async (req, res) => {
   return respondWithDeliveries(res, created, deliveries);
 });
 
-function inviteCodeSignupShape(row, base) {
+function inviteCodeSignupShape(row, base, userLookup = {}) {
   const used = row.status === INVITE_STATUS.USED;
   const assigned = Boolean(row.assignedEmail);
+  const usedKey = row.usedBy != null ? String(row.usedBy) : '';
+  const usedUser = usedKey && userLookup[usedKey] ? userLookup[usedKey] : null;
+  const usedEmail = usedUser
+    ? usedUser.email
+    : (usedKey.includes('@') ? usedKey : null);
+  const usedName = usedUser ? (usedUser.name || null) : null;
+  const sentEmail = row.assignedEmail || usedEmail || null;
+  const sentName = row.assignedName || usedName || null;
   return {
     id: row.id,
     code: row.code,
@@ -632,17 +640,43 @@ function inviteCodeSignupShape(row, base) {
         : (assigned ? 'assigned' : 'available')),
     inviteStatus: row.status,
     createdBy: row.createdBy,
-    usedBy: row.usedBy,
+    usedBy: usedEmail || row.usedBy,
+    usedById: usedUser ? usedUser.id : (usedKey && /^\d+$/.test(usedKey) ? Number(usedKey) : null),
     createdAt: row.createdAt,
     usedAt: row.usedAt,
-    claimed_by_email: used ? row.usedBy : null,
-    sent_to_email: row.assignedEmail || null,
-    sent_to_name: row.assignedName || null,
+    claimed_by_email: usedEmail || null,
+    claimed_by_name: usedName || null,
+    sent_to_email: sentEmail,
+    sent_to_name: sentName,
     assignedEmail: row.assignedEmail || null,
     assignedName: row.assignedName || null,
     assignedAt: row.assignedAt || null,
     signup_url: signupUrlForCode(row.code, base)
   };
+}
+
+async function lookupInviteCodeUsers(db, codes) {
+  const ids = [];
+  for (const code of codes || []) {
+    const raw = code && code.usedBy != null ? String(code.usedBy).trim() : '';
+    if (/^\d+$/.test(raw)) ids.push(Number(raw));
+  }
+  const unique = [...new Set(ids.filter((id) => Number.isInteger(id) && id > 0))];
+  if (!unique.length) return {};
+  try {
+    const found = await db.query(
+      `SELECT id, email, name FROM users WHERE id = ANY($1::int[])`,
+      [unique]
+    );
+    const map = {};
+    for (const row of found.rows) {
+      map[String(row.id)] = row;
+    }
+    return map;
+  } catch (err) {
+    console.warn('[invite-codes] user lookup skipped:', err.message);
+    return {};
+  }
 }
 
 // Shared list of 100 FIN-REV codes. Every administrator sees and copies the same list.
@@ -654,18 +688,26 @@ router.get('/invite-codes', requireAdmin, async (req, res) => {
     const codes = Array.isArray(result && result.codes) ? result.codes.filter(Boolean) : [];
     const wanted = String((req.query && req.query.status) || '').toUpperCase();
     const base = appBaseUrl();
-    const withLinks = codes.map((code) => ({ ...code, signup_url: signupUrlForCode(code.code, base) }));
-    const filtered = wanted ? withLinks.filter((code) => code.status === wanted) : withLinks;
-    const count = (status) => withLinks.filter((code) => code.status === status).length;
-    const activeCodes = withLinks.filter((code) => code.status === INVITE_STATUS.ACTIVE);
+    const userLookup = await lookupInviteCodeUsers(db, codes);
+    const shaped = codes.map((code) => inviteCodeSignupShape(code, base, userLookup));
+    const filtered = wanted
+      ? shaped.filter((code) => code.inviteStatus === wanted || code.status === wanted.toLowerCase())
+      : shaped;
+    const available = shaped.filter((code) => code.status === 'available').length;
+    const assigned = shaped.filter((code) => code.status === 'assigned').length;
+    const used = shaped.filter((code) => code.status === 'signed_up').length;
+    const revoked = shaped.filter((code) => code.status === 'revoked').length;
+    const activeCodes = shaped.filter((code) => code.inviteStatus === INVITE_STATUS.ACTIVE);
     return res.json({
       success: true,
       size: ADMIN_POOL_SIZE,
       prefix: INVITE_CODE_PREFIX,
       shared: true,
-      active: count(INVITE_STATUS.ACTIVE),
-      used: count(INVITE_STATUS.USED),
-      revoked: count(INVITE_STATUS.REVOKED),
+      active: available + assigned,
+      available,
+      assigned,
+      used,
+      revoked,
       codes: filtered,
       activeCodes
     });
@@ -677,6 +719,8 @@ router.get('/invite-codes', requireAdmin, async (req, res) => {
       codes: [],
       activeCodes: [],
       active: 0,
+      available: 0,
+      assigned: 0,
       used: 0,
       revoked: 0
     });
@@ -741,7 +785,8 @@ router.get('/beta-pool', requireAdmin, async (req, res) => {
     const row = await loadAdminUser(req);
     const { codes } = await ensureSharedInvitePool(db, adminCreatedBy(req, row));
     const base = appBaseUrl();
-    const mapped = codes.map((code) => inviteCodeSignupShape(code, base));
+    const userLookup = await lookupInviteCodeUsers(db, codes);
+    const mapped = codes.map((code) => inviteCodeSignupShape(code, base, userLookup));
     const count = (status) => mapped.filter((row) => row.status === status).length;
     return res.json({
       success: true,
@@ -749,7 +794,7 @@ router.get('/beta-pool', requireAdmin, async (req, res) => {
       prefix: INVITE_CODE_PREFIX,
       shared: true,
       available: count('available'),
-      assigned: 0,
+      assigned: count('assigned'),
       signedUp: count('signed_up'),
       active: mapped.filter((row) => row.inviteStatus === INVITE_STATUS.ACTIVE).length,
       used: mapped.filter((row) => row.inviteStatus === INVITE_STATUS.USED).length,
