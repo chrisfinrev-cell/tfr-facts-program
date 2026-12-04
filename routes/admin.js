@@ -27,7 +27,8 @@ const {
   ensureSharedInvitePool,
   ensureFounderBetaCodes,
   listActiveInviteCodes,
-  findActiveInviteCode
+  findActiveInviteCode,
+  assignInviteCodeRecipient
 } = require('../lib/inviteCodes');
 const { sendBetaInviteEmail, signupUrlForCode, appBaseUrl, buildBetaInviteEmail } = require('../lib/betaInviteEmail');
 const { listResolvedLetters, resolveLetterCopy, saveLetterCopy } = require('../lib/betaLetterCopy');
@@ -619,18 +620,26 @@ router.post('/generate-invites', requireAdmin, async (req, res) => {
 
 function inviteCodeSignupShape(row, base) {
   const used = row.status === INVITE_STATUS.USED;
+  const assigned = Boolean(row.assignedEmail);
   return {
     id: row.id,
     code: row.code,
-    status: used ? 'signed_up' : (row.status === INVITE_STATUS.REVOKED ? 'revoked' : 'available'),
+    status: used
+      ? 'signed_up'
+      : (row.status === INVITE_STATUS.REVOKED
+        ? 'revoked'
+        : (assigned ? 'assigned' : 'available')),
     inviteStatus: row.status,
     createdBy: row.createdBy,
     usedBy: row.usedBy,
     createdAt: row.createdAt,
     usedAt: row.usedAt,
     claimed_by_email: used ? row.usedBy : null,
-    sent_to_email: null,
-    sent_to_name: null,
+    sent_to_email: row.assignedEmail || null,
+    sent_to_name: row.assignedName || null,
+    assignedEmail: row.assignedEmail || null,
+    assignedName: row.assignedName || null,
+    assignedAt: row.assignedAt || null,
     signup_url: signupUrlForCode(row.code, base)
   };
 }
@@ -776,6 +785,10 @@ router.post('/beta-pool/assign', requireAdmin, async (req, res) => {
     if (!invite) {
       return res.status(409).json({ error: `All ${ADMIN_POOL_SIZE} shared beta codes have already been used.` });
     }
+    const assigned = await assignInviteCodeRecipient(db, invite.code, {
+      name: body.name,
+      email
+    });
     const savedLetter = await resolveLetterCopy(db, 'hundred');
     const result = await sendBetaInviteEmail({
       to: email,
@@ -789,10 +802,12 @@ router.post('/beta-pool/assign', requireAdmin, async (req, res) => {
     return res.json({
       success: true,
       code: invite.code,
+      assignedEmail: assigned && assigned.assignedEmail,
+      assignedName: assigned && assigned.assignedName,
       emailSent: !!result.sent,
       message: result.sent
-        ? `Sent ${invite.code} to ${email}. The code stays on the shared list until they sign up.`
-        : `Could not email ${invite.code}: ${result.error} Copy the code and share it yourself.`
+        ? `Assigned and sent ${invite.code} to ${email}. The code stays Active until they sign up.`
+        : `Assigned ${invite.code} to ${email}, but email failed: ${result.error}. Copy the code and share it yourself.`
     });
   } catch (err) {
     console.error('Error assigning admin beta code:', err);
@@ -1047,6 +1062,7 @@ router.post('/send-beta-invite', requireAdmin, async (req, res) => {
       if (!invite) {
         return res.status(409).json({ error: 'All 100 shared beta codes have already been used.' });
       }
+      await assignInviteCodeRecipient(db, invite.code, { name, email });
       const savedLetter = await resolveLetterCopy(db, 'hundred');
       const result = await sendBetaInviteEmail({
         to: email,
@@ -1063,8 +1079,8 @@ router.post('/send-beta-invite', requireAdmin, async (req, res) => {
         letter: 'hundred',
         emailSent: !!result.sent,
         message: result.sent
-          ? `Sent ${invite.code} to ${email} with The Prime 100 letter.`
-          : `Could not email ${invite.code}: ${result.error} Copy the code and send it yourself.`
+          ? `Assigned and sent ${invite.code} to ${email} with The Prime 100 letter.`
+          : `Assigned ${invite.code} to ${email}, but email failed: ${result.error}. Copy the code and send it yourself.`
       });
     }
 
