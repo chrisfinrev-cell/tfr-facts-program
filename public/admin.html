@@ -2593,11 +2593,11 @@
         const activeCodes = Array.isArray(data.activeCodes)
           ? data.activeCodes.filter(Boolean)
           : codes.filter(function (c) { return c && (c.inviteStatus === 'ACTIVE' || c.status === 'ACTIVE' || c.status === 'available' || c.status === 'assigned'); });
-        const availableCount = codes.filter(function (c) {
+        const availableCount = data.available != null ? data.available : codes.filter(function (c) {
           return c && (c.status === 'available' || (c.inviteStatus === 'ACTIVE' && !c.assignedEmail && !c.sent_to_email));
         }).length;
-        const assignedCount = codes.filter(function (c) {
-          return c && (c.status === 'assigned' || (c.inviteStatus === 'ACTIVE' && (c.assignedEmail || c.sent_to_email)));
+        const assignedCount = data.assigned != null ? data.assigned : codes.filter(function (c) {
+          return c && (c.status === 'assigned' || (c.inviteStatus === 'ACTIVE' && (c.assignedEmail || c.sent_to_email) && c.status !== 'signed_up'));
         }).length;
         const activeEl = document.getElementById('pool-available');
         const assignedEl = document.getElementById('pool-assigned');
@@ -2615,16 +2615,22 @@
           if (!c || !c.code) return '';
           const status = c.status || c.inviteStatus || 'ACTIVE';
           const unused = !(status === 'USED' || status === 'REVOKED' || status === 'signed_up' || status === 'revoked');
-          const sentTo = c.sent_to_name || c.assignedName
-            ? escHtml(c.sent_to_name || c.assignedName) + (c.sent_to_email || c.assignedEmail ? '<br><small>' + escHtml(c.sent_to_email || c.assignedEmail) + '</small>' : '')
-            : escHtml(c.sent_to_email || c.assignedEmail || '—');
-          const usedBy = c.claimed_by_email || c.usedBy || '—';
+          const sentEmail = c.sent_to_email || c.assignedEmail || '';
+          const sentName = c.sent_to_name || c.assignedName || '';
+          const sentTo = sentName
+            ? escHtml(sentName) + (sentEmail ? '<br><small>' + escHtml(sentEmail) + '</small>' : '')
+            : escHtml(sentEmail || '—');
+          const usedEmail = c.claimed_by_email || (c.usedBy && String(c.usedBy).includes('@') ? c.usedBy : '');
+          const usedName = c.claimed_by_name || '';
+          const usedBy = usedName
+            ? escHtml(usedName) + (usedEmail ? '<br><small>' + escHtml(usedEmail) + '</small>' : '')
+            : escHtml(usedEmail || '—');
           const actions = unused
             ? '<button class="btn btn-primary btn-sm" onclick="sendPrime100Code(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'))">Email</button> ' +
               '<button class="btn btn-secondary btn-sm" onclick="copyToClipboard(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'))">Copy</button>'
             : '<button class="btn btn-secondary btn-sm" onclick="copyToClipboard(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'))">Copy</button>';
           return '<tr><td><code>' + escHtml(c.code) + '</code></td><td>' + escHtml(POOL_STATUS_LABELS[status] || status) +
-            '</td><td>' + sentTo + '</td><td>' + escHtml(usedBy) +
+            '</td><td>' + sentTo + '</td><td>' + usedBy +
             '</td><td style="white-space:nowrap;">' + actions + '</td></tr>';
         }).join('') || '<tr><td colspan="5">No codes yet. Generate the shared list of 100.</td></tr>';
       } catch (err) {
