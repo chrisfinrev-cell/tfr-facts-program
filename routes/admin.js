@@ -28,6 +28,7 @@ const {
   ensureFounderBetaCodes,
   listActiveInviteCodes,
   findActiveInviteCode,
+  findNextUnassignedInviteCode,
   assignInviteCodeRecipient
 } = require('../lib/inviteCodes');
 const { sendBetaInviteEmail, signupUrlForCode, appBaseUrl, buildBetaInviteEmail } = require('../lib/betaInviteEmail');
@@ -774,21 +775,28 @@ router.post('/beta-pool/assign', requireAdmin, async (req, res) => {
     let invite = null;
     if (body.code) {
       invite = await findActiveInviteCode(db, body.code);
+      if (!invite) {
+        return res.status(409).json({ error: 'That code is not available. It may already be used.' });
+      }
     } else if (body.inviteId) {
       const active = await listActiveInviteCodes(db);
       invite = active.find((code) => Number(code.id) === Number(body.inviteId)) || null;
     }
     if (!invite) {
-      const active = await listActiveInviteCodes(db);
-      invite = active[0] || null;
+      invite = await findNextUnassignedInviteCode(db);
     }
     if (!invite) {
-      return res.status(409).json({ error: `All ${ADMIN_POOL_SIZE} shared beta codes have already been used.` });
+      return res.status(409).json({
+        error: `No unassigned Prime 100 codes are left. Already reserved or used codes were left alone.`
+      });
     }
     const assigned = await assignInviteCodeRecipient(db, invite.code, {
       name: body.name,
       email
     });
+    if (!assigned || !assigned.ok) {
+      return res.status(409).json({ error: (assigned && assigned.error) || 'Could not assign that code.' });
+    }
     const savedLetter = await resolveLetterCopy(db, 'hundred');
     const result = await sendBetaInviteEmail({
       to: email,
@@ -802,8 +810,8 @@ router.post('/beta-pool/assign', requireAdmin, async (req, res) => {
     return res.json({
       success: true,
       code: invite.code,
-      assignedEmail: assigned && assigned.assignedEmail,
-      assignedName: assigned && assigned.assignedName,
+      assignedEmail: assigned.invite && assigned.invite.assignedEmail,
+      assignedName: assigned.invite && assigned.invite.assignedName,
       emailSent: !!result.sent,
       message: result.sent
         ? `Assigned and sent ${invite.code} to ${email}. The code stays Active until they sign up.`
@@ -1055,14 +1063,21 @@ router.post('/send-beta-invite', requireAdmin, async (req, res) => {
     if (letter === 'hundred') {
       await ensureSharedInvitePool(db, adminCreatedBy(req, adminRow));
       let invite = body.code ? await findActiveInviteCode(db, body.code) : null;
-      if (!invite) {
-        const active = await listActiveInviteCodes(db);
-        invite = active[0] || null;
+      if (body.code && !invite) {
+        return res.status(409).json({ error: 'That code is not available. It may already be used.' });
       }
       if (!invite) {
-        return res.status(409).json({ error: 'All 100 shared beta codes have already been used.' });
+        invite = await findNextUnassignedInviteCode(db);
       }
-      await assignInviteCodeRecipient(db, invite.code, { name, email });
+      if (!invite) {
+        return res.status(409).json({
+          error: 'No unassigned Prime 100 codes are left. Already reserved or used codes were left alone.'
+        });
+      }
+      const assigned = await assignInviteCodeRecipient(db, invite.code, { name, email });
+      if (!assigned || !assigned.ok) {
+        return res.status(409).json({ error: (assigned && assigned.error) || 'Could not assign that code.' });
+      }
       const savedLetter = await resolveLetterCopy(db, 'hundred');
       const result = await sendBetaInviteEmail({
         to: email,
