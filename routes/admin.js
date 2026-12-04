@@ -2694,31 +2694,93 @@ router.get('/users/search', requireAuth, async (req, res) => {
       return res.json({ success: true, users: [] });
     }
     const pattern = `%${q.toLowerCase()}%`;
-    const result = await pool.query(`
-      SELECT
-        u.id,
-        u.email,
-        u.name,
-        u.created_at,
-        u.subscription_status,
-        u.plan,
-        u.is_creator,
-        u.referred_by_user_id,
-        (SELECT COUNT(*) FROM transactions t WHERE t.user_id = u.id) AS transaction_count,
-        (SELECT COUNT(*) FROM subscriptions s WHERE s.user_id = u.id AND s.status = 'completed') AS active_subscriptions,
-        a.id AS affiliate_id,
-        a.status AS affiliate_status,
-        a.parent_affiliate_id
-      FROM users u
-      LEFT JOIN affiliates a ON a.user_id = u.id
-      WHERE LOWER(u.email) LIKE $1 OR LOWER(COALESCE(u.name, '')) LIKE $1
-      ORDER BY u.created_at DESC
-      LIMIT 20
-    `, [pattern]);
+    const db = getDb(req);
+
+    // Live DBs may be missing optional columns/tables (referred_by_user_id, subscriptions).
+    // Prefer the full query, then fall back to a minimal users+affiliates search.
+    let result;
+    try {
+      result = await db.query(
+        `SELECT
+           u.id,
+           u.email,
+           u.name,
+           u.created_at,
+           u.subscription_status,
+           u.plan,
+           u.is_creator,
+           u.referred_by_user_id,
+           (SELECT COUNT(*)::int FROM transactions t WHERE t.user_id = u.id) AS transaction_count,
+           (SELECT COUNT(*)::int FROM subscriptions s WHERE s.user_id = u.id AND s.status = 'completed') AS active_subscriptions,
+           a.id AS affiliate_id,
+           a.status AS affiliate_status,
+           a.parent_affiliate_id
+         FROM users u
+         LEFT JOIN affiliates a ON a.user_id = u.id
+         WHERE LOWER(u.email) LIKE $1 OR LOWER(COALESCE(u.name, '')) LIKE $1
+         ORDER BY u.created_at DESC
+         LIMIT 20`,
+        [pattern]
+      );
+    } catch (fullErr) {
+      if (!fullErr || (fullErr.code !== '42703' && fullErr.code !== '42P01')) throw fullErr;
+      result = await db.query(
+        `SELECT
+           u.id,
+           u.email,
+           u.name,
+           u.created_at,
+           u.subscription_status,
+           u.plan,
+           u.is_creator,
+           NULL::int AS referred_by_user_id,
+           0 AS transaction_count,
+           0 AS active_subscriptions,
+           a.id AS affiliate_id,
+           a.status AS affiliate_status,
+           a.parent_affiliate_id
+         FROM users u
+         LEFT JOIN affiliates a ON a.user_id = u.id
+         WHERE LOWER(u.email) LIKE $1 OR LOWER(COALESCE(u.name, '')) LIKE $1
+         ORDER BY u.created_at DESC
+         LIMIT 20`,
+        [pattern]
+      );
+    }
+
     res.json({ success: true, users: result.rows });
   } catch (err) {
     console.error('GET /api/admin/users/search error:', err.message);
-    res.status(500).json({ success: false, error: 'Search failed' });
+    try {
+      const q = (req.query.q || '').trim();
+      const pattern = `%${q.toLowerCase()}%`;
+      const db = getDb(req);
+      const bare = await db.query(
+        `SELECT
+           u.id,
+           u.email,
+           u.name,
+           u.created_at,
+           NULL::text AS subscription_status,
+           u.plan,
+           u.is_creator,
+           NULL::int AS referred_by_user_id,
+           0 AS transaction_count,
+           0 AS active_subscriptions,
+           NULL::int AS affiliate_id,
+           NULL::text AS affiliate_status,
+           NULL::int AS parent_affiliate_id
+         FROM users u
+         WHERE LOWER(u.email) LIKE $1 OR LOWER(COALESCE(u.name, '')) LIKE $1
+         ORDER BY u.created_at DESC
+         LIMIT 20`,
+        [pattern]
+      );
+      return res.json({ success: true, users: bare.rows });
+    } catch (bareErr) {
+      console.error('GET /api/admin/users/search bare fallback error:', bareErr.message);
+      return res.status(500).json({ success: false, error: 'Search failed' });
+    }
   }
 });
 
@@ -3126,7 +3188,8 @@ router.get('/deletion-log', requireAuth, async (req, res) => {
   try {
     if (!(await requireCreator(req, res))) return;
     const limit = Math.min(parseInt(req.query.limit || '50', 10), 200);
-    const result = await pool.query(`
+    const db = getDb(req);
+    const result = await db.query(`
       SELECT
         id,
         deleted_user_id,
@@ -3147,6 +3210,10 @@ router.get('/deletion-log', requireAuth, async (req, res) => {
     res.json({ success: true, log: result.rows });
   } catch (err) {
     console.error('GET /api/admin/deletion-log error:', err.message);
+    if (err && err.code === '42P01') {
+      // Table not migrated yet — empty log is fine.
+      return res.json({ success: true, log: [], message: 'Deletion log is not set up on this database yet.' });
+    }
     res.status(500).json({ success: false, error: 'Failed to load deletion log' });
   }
 });
