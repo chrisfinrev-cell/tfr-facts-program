@@ -1031,8 +1031,8 @@
         <div class="section">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; gap:12px; flex-wrap:wrap;">
             <div>
-              <h2>Shared Beta Invite Codes</h2>
-              <p style="font-size:13px;color:#a1a1aa;margin:6px 0 0;">One list of 100 <code>FIN-REV</code> codes. Every administrator can copy and share these.</p>
+              <h2>Prime 100 Codes</h2>
+              <p style="font-size:13px;color:#a1a1aa;margin:6px 0 0;">One hundred single-use <code>FIN-REV</code> codes. Click Email on a code to assign it to someone, the same way Founder codes work. The admin is not paid.</p>
             </div>
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
               <button class="btn btn-primary btn-sm" onclick="generateSharedInviteCodes()">Generate 100 Codes</button>
@@ -1041,9 +1041,9 @@
             </div>
           </div>
           <div class="stats-row" style="margin-bottom:16px;">
-            <div class="stat-card"><div class="label">Active</div><div class="value green" id="pool-available">—</div></div>
+            <div class="stat-card"><div class="label">Available</div><div class="value green" id="pool-available">—</div></div>
             <div class="stat-card"><div class="label">Used</div><div class="value blue" id="pool-signed-up">—</div></div>
-            <div class="stat-card"><div class="label">Revoked</div><div class="value yellow" id="pool-assigned">—</div></div>
+            <div class="stat-card"><div class="label">Assigned</div><div class="value yellow" id="pool-assigned">—</div></div>
           </div>
           <form class="form-row" onsubmit="assignPoolCode(event)">
             <div class="form-group">
@@ -1054,9 +1054,9 @@
               <label>Email</label>
               <input type="email" id="poolEmail" placeholder="jane@example.com" required>
             </div>
-            <button type="submit" class="btn btn-primary" id="poolSendBtn">Email a Code</button>
+            <button type="submit" class="btn btn-primary" id="poolSendBtn">Email Next Open Code</button>
           </form>
-          <p style="margin-top:8px;font-size:0.8rem;color:var(--text-secondary);">This list sends The Prime 100 letter. It comes from the admin, so the admin is not paid an affiliate commission. Family or business partner letters are in Issue Targeted Invite below.</p>
+          <p style="margin-top:8px;font-size:0.8rem;color:var(--text-secondary);">Or use Email on a specific row below to assign that exact code. Family or business partner letters are under Issue Targeted Invite.</p>
           <p id="poolResult" style="margin-top:12px;font-size:0.9rem;color:#a1a1aa;"></p>
           <div class="table-wrap" style="margin-top:12px;max-height:420px;overflow-y:auto;">
             <table>
@@ -1064,7 +1064,7 @@
                 <tr>
                   <th>Code</th>
                   <th>Status</th>
-                  <th>Created By</th>
+                  <th>Sent To</th>
                   <th>Used By</th>
                   <th></th>
                 </tr>
@@ -2572,7 +2572,7 @@
       }
     }
 
-    const POOL_STATUS_LABELS = { ACTIVE: 'Active', USED: 'Used', REVOKED: 'Revoked', available: 'Active', assigned: 'Sent', signed_up: 'Used' };
+    const POOL_STATUS_LABELS = { ACTIVE: 'Available', USED: 'Used', REVOKED: 'Revoked', available: 'Available', assigned: 'Assigned', signed_up: 'Used', revoked: 'Revoked' };
     window.__ACTIVE_INVITE_CODES__ = [];
 
     async function loadBetaPool() {
@@ -2592,13 +2592,19 @@
         const codes = Array.isArray(data.codes) ? data.codes.filter(Boolean) : [];
         const activeCodes = Array.isArray(data.activeCodes)
           ? data.activeCodes.filter(Boolean)
-          : codes.filter(function (c) { return c && (c.status === 'ACTIVE' || c.status === 'available'); });
+          : codes.filter(function (c) { return c && (c.inviteStatus === 'ACTIVE' || c.status === 'ACTIVE' || c.status === 'available' || c.status === 'assigned'); });
+        const availableCount = codes.filter(function (c) {
+          return c && (c.status === 'available' || (c.inviteStatus === 'ACTIVE' && !c.assignedEmail && !c.sent_to_email));
+        }).length;
+        const assignedCount = codes.filter(function (c) {
+          return c && (c.status === 'assigned' || (c.inviteStatus === 'ACTIVE' && (c.assignedEmail || c.sent_to_email)));
+        }).length;
         const activeEl = document.getElementById('pool-available');
-        const revokedEl = document.getElementById('pool-assigned');
+        const assignedEl = document.getElementById('pool-assigned');
         const usedEl = document.getElementById('pool-signed-up');
-        if (activeEl) activeEl.textContent = data.active != null ? data.active : activeCodes.length;
-        if (revokedEl) revokedEl.textContent = data.revoked != null ? data.revoked : 0;
-        if (usedEl) usedEl.textContent = data.used != null ? data.used : 0;
+        if (activeEl) activeEl.textContent = availableCount;
+        if (assignedEl) assignedEl.textContent = assignedCount;
+        if (usedEl) usedEl.textContent = data.used != null ? data.used : codes.filter(function (c) { return c && (c.status === 'signed_up' || c.inviteStatus === 'USED'); }).length;
         window.__ACTIVE_INVITE_CODES__ = activeCodes;
         if (!body) return;
         if (!codes.length) {
@@ -2608,18 +2614,43 @@
         body.innerHTML = codes.map(function (c) {
           if (!c || !c.code) return '';
           const status = c.status || c.inviteStatus || 'ACTIVE';
-          const copy = status === 'USED' || status === 'REVOKED' || status === 'signed_up'
-            ? ''
-            : '<button class="btn btn-secondary btn-sm" onclick="copyToClipboard(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'))">Copy Code</button> ' +
-              '<button class="btn btn-secondary btn-sm" onclick="copyToClipboard(decodeURIComponent(\'' + encodeURIComponent(c.signup_url || ('/signup.html?code=' + encodeURIComponent(c.code))) + '\'))">Copy Link</button>';
+          const unused = !(status === 'USED' || status === 'REVOKED' || status === 'signed_up' || status === 'revoked');
+          const sentTo = c.sent_to_name || c.assignedName
+            ? escHtml(c.sent_to_name || c.assignedName) + (c.sent_to_email || c.assignedEmail ? '<br><small>' + escHtml(c.sent_to_email || c.assignedEmail) + '</small>' : '')
+            : escHtml(c.sent_to_email || c.assignedEmail || '—');
+          const usedBy = c.claimed_by_email || c.usedBy || '—';
+          const actions = unused
+            ? '<button class="btn btn-primary btn-sm" onclick="sendPrime100Code(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'))">Email</button> ' +
+              '<button class="btn btn-secondary btn-sm" onclick="copyToClipboard(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'))">Copy</button>'
+            : '<button class="btn btn-secondary btn-sm" onclick="copyToClipboard(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'))">Copy</button>';
           return '<tr><td><code>' + escHtml(c.code) + '</code></td><td>' + escHtml(POOL_STATUS_LABELS[status] || status) +
-            '</td><td>' + escHtml(c.createdBy || '—') + '</td><td>' + escHtml(c.usedBy || '—') +
-            '</td><td style="white-space:nowrap;">' + copy + '</td></tr>';
+            '</td><td>' + sentTo + '</td><td>' + escHtml(usedBy) +
+            '</td><td style="white-space:nowrap;">' + actions + '</td></tr>';
         }).join('') || '<tr><td colspan="5">No codes yet. Generate the shared list of 100.</td></tr>';
       } catch (err) {
         window.__ACTIVE_INVITE_CODES__ = [];
         if (body) body.innerHTML = '<tr><td colspan="5" style="color:#fca5a5;">Could not load beta codes. ' + escHtml(err.message || '') + '</td></tr>';
       }
+    }
+
+    async function sendPrime100Code(code) {
+      const email = window.prompt('Email Prime 100 code ' + code + ' to:');
+      if (!email || !email.trim()) return;
+      const name = window.prompt('Their name (optional):') || '';
+      const data = await adminJson('/api/admin/send-beta-invite', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ letter: 'hundred', code: code, email: email.trim(), name: name.trim() })
+      });
+      if (!data) return;
+      const resultEl = document.getElementById('poolResult');
+      if (resultEl) {
+        resultEl.style.color = data.emailSent ? '#6ee7b7' : (data.success ? '#fbbf24' : '#fca5a5');
+        resultEl.textContent = data.message || data.error || 'Could not send that Prime 100 code.';
+      }
+      alert(data.message || data.error || 'Could not send that Prime 100 code.');
+      loadBetaPool();
+      loadBetaInviteTracking();
     }
 
     async function generateSharedInviteCodes() {
