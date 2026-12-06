@@ -547,11 +547,19 @@
         var submitBtn = document.getElementById('submit-btn');
         var errorMessage = document.getElementById('error-message');
 
-        // ── Referral code handling ──
+        // ── Referral / invite code handling ──
+        // Prefill from ?code= / ?invite= / ?ref=, hash, or a pending sessionStorage value
+        // so emailed invite links land with the code already in the form.
         var urlParams = new URLSearchParams(window.location.search);
-        var refCode = urlParams.get('ref') || '';
+        var hashParams = new URLSearchParams((window.location.hash || '').replace(/^#/, ''));
+        var refCode = urlParams.get('ref') || hashParams.get('ref') || '';
         var funnelSessionId = urlParams.get('session') || '';
-        var inviteParam = (urlParams.get('code') || urlParams.get('invite') || '').trim();
+        var inviteParam = (
+            urlParams.get('code') || urlParams.get('invite') ||
+            hashParams.get('code') || hashParams.get('invite') ||
+            sessionStorage.getItem('facts_pending_invite') ||
+            ''
+        ).trim();
 
         function showInviteFields() {
             var inviteFields = document.getElementById('invite-code-fields');
@@ -561,11 +569,21 @@
         }
 
         if (inviteParam) {
+            try { sessionStorage.setItem('facts_pending_invite', inviteParam); } catch (e) {}
             var inviteInput = document.getElementById('invite-code');
             if (inviteInput) inviteInput.value = inviteParam;
             showInviteFields();
             var betaNotice = document.getElementById('beta-invite-notice');
             if (betaNotice) betaNotice.style.display = 'block';
+            // Existing accounts should apply the code, not create a duplicate signup.
+            fetch('/api/auth/me', { credentials: 'same-origin' })
+                .then(function (r) { return r.json(); })
+                .then(function (me) {
+                    if (me && me.authenticated === true) {
+                        window.location.replace('/apply-invite.html?code=' + encodeURIComponent(inviteParam));
+                    }
+                })
+                .catch(function () {});
         }
 
         var noticeCode = inviteParam || refCode;

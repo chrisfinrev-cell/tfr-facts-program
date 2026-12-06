@@ -537,7 +537,9 @@
                     if (!result) return; // redirect already followed
                     // JSON success — server confirmed login, session saved to DB
                     if (result.data && result.data.success && result.data.redirect) {
-                        window.location.href = result.data.redirect;
+                        var nextUrl = new URLSearchParams(window.location.search).get('next') || '';
+                        var safeNext = (nextUrl.charAt(0) === '/' && nextUrl.indexOf('//') !== 0) ? nextUrl : '';
+                        window.location.href = safeNext || result.data.redirect;
                         return;
                     }
                     if (result.data && result.data.requires_2fa) {
@@ -606,7 +608,9 @@
                 .then(function(r) { return r.json().then(function(d) { return { ok: r.ok, data: d }; }); })
                 .then(function(result) {
                     if (result.ok) {
-                        window.location.href = (result.data && result.data.redirect) || '/app';
+                        var nextUrl = new URLSearchParams(window.location.search).get('next') || '';
+                        var safeNext = (nextUrl.charAt(0) === '/' && nextUrl.indexOf('//') !== 0) ? nextUrl : '';
+                        window.location.href = safeNext || (result.data && result.data.redirect) || '/app';
                         return;
                     }
                     throw new Error(result.data.error || 'Verification failed. Please try again.');
