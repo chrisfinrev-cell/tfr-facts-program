@@ -450,7 +450,7 @@
                 </button>
                 <div id="invite-code-fields" style="display:block;margin-top:10px;">
                     <label for="invite-code" style="font-size:0.78rem;">Beta invite code</label>
-                    <input type="text" class="form-input" id="invite-code" name="invite-code" placeholder="FIN-REV-XXXX-XXXX" autocomplete="off" style="margin-top:6px;">
+                    <input type="text" class="form-input" id="invite-code" name="invite-code" placeholder="FOUNDER-XXXX-XXXX or FIN-REV-XXXX-XXXX" autocomplete="off" spellcheck="false" autocapitalize="characters" style="margin-top:6px;">
                     <div style="margin-top: 6px; font-size: 0.78rem; color: var(--text-muted); line-height: 1.4;">
                         An administrator invite code is required right now. Without one, you can join the launch list.
                     </div>
@@ -745,7 +745,16 @@
             var confirmPassword = confirmInput.value;
             var name = document.getElementById('name').value.trim();
             var userId = document.getElementById('user-id').value.trim();
-            var inviteCode = document.getElementById('invite-code').value.trim();
+            var inviteCode = document.getElementById('invite-code').value
+                .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+                .replace(/[\u2010-\u2015\u2212]/g, '-')
+                .trim()
+                .toUpperCase()
+                .replace(/[\s_]+/g, '-')
+                .replace(/[^A-Z0-9-]/g, '')
+                .replace(/-+/g, '-')
+                .replace(/^-|-$/g, '');
+            document.getElementById('invite-code').value = inviteCode;
 
             if (!inviteCode) {
                 if (!email) {

@@ -34,7 +34,7 @@
     <p>Already have a FACTS account? Paste the Founder or Prime 100 code from your invite email to attach the seat without creating a second account.</p>
     <form id="apply-form">
       <label for="invite-code">Invite code</label>
-      <input id="invite-code" name="invite-code" autocomplete="off" placeholder="FOUNDER-XXXX-XXXX" required>
+      <input id="invite-code" name="invite-code" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="FOUNDER-XXXX-XXXX or FIN-REV-XXXX-XXXX" required>
       <button type="submit" id="submit-btn">Apply code</button>
     </form>
     <div id="status" class="msg" hidden></div>
@@ -42,16 +42,34 @@
   </div>
   <script>
     (function () {
+      function cleanInviteCode(value) {
+        return String(value || '')
+          .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+          .replace(/[\u2010-\u2015\u2212]/g, '-')
+          .trim()
+          .toUpperCase()
+          .replace(/[\s_]+/g, '-')
+          .replace(/[^A-Z0-9-]/g, '')
+          .replace(/-+/g, '-')
+          .replace(/^-|-$/g, '');
+      }
       var params = new URLSearchParams(window.location.search);
-      var code = (params.get('code') || params.get('invite') || sessionStorage.getItem('facts_pending_invite') || '').trim();
+      var code = cleanInviteCode(params.get('code') || params.get('invite') || sessionStorage.getItem('facts_pending_invite') || '');
       var input = document.getElementById('invite-code');
       if (code) input.value = code;
+      input.addEventListener('paste', function () {
+        setTimeout(function () { input.value = cleanInviteCode(input.value); }, 0);
+      });
+      input.addEventListener('blur', function () {
+        input.value = cleanInviteCode(input.value);
+      });
 
       document.getElementById('apply-form').addEventListener('submit', async function (e) {
         e.preventDefault();
         var status = document.getElementById('status');
         var btn = document.getElementById('submit-btn');
-        var inviteCode = input.value.trim();
+        var inviteCode = cleanInviteCode(input.value);
+        input.value = inviteCode;
         if (!inviteCode) return;
         btn.disabled = true;
         status.hidden = false;
