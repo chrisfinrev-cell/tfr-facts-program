@@ -32,6 +32,7 @@ const express = require('express');
 const crypto = require('crypto');
 const { Pool } = require('pg');
 const { asyncRoute } = require('../../module-error-boundary');
+const { resolvePlaidEntitlement } = require('./entitlements');
 
 // Read-only educational bank data only.
 // Do NOT request auth (routing/account numbers), transfer, payment_initiation,
@@ -109,10 +110,11 @@ function decrypt(payload) {
 }
 
 // ─── Tier helpers ─────────────────────────────────────────────────────────────
-// Plaid entitlements:
+// Plaid entitlements (resolved by ./entitlements.js — trial, promo, family, paid_until aware):
 //   free                         → none (no bank link)
 //   individual / family          → manual (link + Sync Now; NO auto-dump into ledger)
 //   elite / business / sovereign → auto (link + webhook sync + dump into FACTS ledger)
+// userTier() below only maps users.pricing_tier ids to local tier names for the adapter.
 const PLAID_MANUAL_TIERS = ['individual', 'family', 'pro'];
 const PLAID_AUTO_TIERS = ['elite', 'business', 'sovereignty', 'sovereign'];
 const PLAID_ALLOWED_TIERS = [...PLAID_MANUAL_TIERS, ...PLAID_AUTO_TIERS];
@@ -130,13 +132,16 @@ function userTier(user) {
   if (pricing === 'sovereign_executive' || pricing === 'sovereign') return SOVEREIGNTY_TIER;
   if (pricing === 'tfr_elite' || pricing === 'elite') return 'elite';
   if (pricing === 'business_core' || pricing === 'business_bundle' || pricing === 'business') return 'business';
-  if (pricing === 'family' || pricing === 'family_pro' || pricing === 'tfr_family') return 'family';
+  // tfr_pro is the Family plan per mod_subscription TIER_HIERARCHY / TIER_DISPLAY_NAMES.
   if (
     pricing === 'tfr_pro' ||
-    pricing === 'individual_pro' ||
-    pricing === 'individual' ||
-    pricing === 'pro'
+    pricing === 'family' ||
+    pricing === 'family_pro' ||
+    pricing === 'tfr_family'
   ) {
+    return 'family';
+  }
+  if (pricing === 'individual_pro' || pricing === 'individual' || pricing === 'pro') {
     return 'individual';
   }
 
@@ -149,20 +154,87 @@ function userTier(user) {
   return 'free';
 }
 
+// ─── Entitlement adapter (./entitlements.js is the source of truth) ───────────
+// users.pricing_tier holds Stripe-style ids (individual_pro, tfr_pro, tfr_elite, …) and
+// promo/trial state lives in promo_code_used / promo_grace_expired / trial_*; the resolver
+// expects its own field names, so build its input row from the real user row here.
+// No DB columns are invented — fields the resolver reads that this schema lacks stay undefined.
+const RESOLVER_TIER_BY_LOCAL = {
+  free: 'FREE',
+  individual: 'INDIVIDUAL',
+  family: 'FAMILY',
+  elite: 'ELITE',
+  business: 'BUSINESS',
+  [SOVEREIGNTY_TIER]: 'SOVEREIGN',
+};
+
+function isOwnerAccount(user) {
+  if (!user) return false;
+  if (user.is_creator) return true;
+  const email = String(user.email || '').toLowerCase();
+  return Boolean(email && OWNER_EMAILS.includes(email));
+}
+
+function entitlementRowFromUser(user) {
+  if (!user) return {};
+  const row = {
+    ...user,
+    subscription_tier: RESOLVER_TIER_BY_LOCAL[userTier(user)] || 'FREE',
+    promo_code_active: Boolean(user.promo_code_used) && !user.promo_grace_expired,
+    trial_ends_at: user.trial_expires_at || null,
+    trial_tier: user.trial_plan_type || null,
+  };
+  // Creator / owner accounts have permanent access in this codebase (see hasProAccess in server.js).
+  if (isOwnerAccount(user)) row.subscription_waived = true;
+  return row;
+}
+
+// Same household lookup hasProAccess() uses, minus the owner.plan/paid_until filter —
+// the resolver decides whether the family owner's subscription is active.
+async function loadFamilySourceRow(pool, userId) {
+  if (!userId) return null;
+  try {
+    const r = await pool.query(
+      `SELECT owner.*
+       FROM household_members hm
+       JOIN households h ON h.id = hm.household_id
+       JOIN users owner ON owner.id = h.owner_id
+       WHERE hm.user_id = $1
+         AND hm.status = 'active'
+         AND hm.broke_away_at IS NULL
+         AND h.is_incubator = false
+         AND owner.id != $1
+       LIMIT 1`,
+      [userId]
+    );
+    return r.rows[0] || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+// Resolver sync modes → this module's modes. ON_OPEN and CUSTOM both mean the
+// module may pull + dump into the FACTS ledger without a manual Sync Now.
+const SYNC_MODE_TO_PLAID_MODE = { NONE: 'none', MANUAL: 'manual', ON_OPEN: 'auto', CUSTOM: 'auto' };
+
 /** @returns {'none'|'manual'|'auto'} */
-function plaidMode(user) {
-  const tier = userTier(user);
-  if (PLAID_AUTO_TIERS.includes(tier)) return 'auto';
-  if (PLAID_MANUAL_TIERS.includes(tier)) return 'manual';
-  return 'none';
+function plaidModeFromEntitlement(entitlement) {
+  if (!entitlement || !entitlement.canConnectPlaid) return 'none';
+  const key = String(entitlement.plaidSyncMode || '').toUpperCase();
+  return SYNC_MODE_TO_PLAID_MODE[key] || 'manual';
 }
 
-function canAccessPlaid(user) {
-  return plaidMode(user) !== 'none';
-}
-
-function canAutoDumpPlaid(user) {
-  return plaidMode(user) === 'auto';
+async function resolveUserPlaid(pool, user) {
+  const familySource = await loadFamilySourceRow(pool, user?.id);
+  const entitlement = resolvePlaidEntitlement(
+    entitlementRowFromUser(user),
+    familySource ? entitlementRowFromUser(familySource) : null
+  );
+  return {
+    entitlement,
+    mode: plaidModeFromEntitlement(entitlement),
+    tier: String(entitlement.subscriptionTier || 'FREE').toLowerCase(),
+  };
 }
 
 function requireAuth(req, res, next) {
@@ -198,18 +270,19 @@ function plaidRequired(req, res, next) {
 }
 
 function requirePlaidTier(req, res, next) {
-  const user = req.plaidUser;
-  if (!canAccessPlaid(user)) {
+  const entitlement = req.plaidEntitlement;
+  if (!entitlement || !entitlement.canConnectPlaid) {
     return res.status(403).json({
       error: 'Tier required',
       message:
         'Plaid bank link is not included on Free. Upgrade to Individual/Family (manual sync) or Elite/Business/Sovereign (auto sync).',
-      tier: userTier(user),
+      tier: req.plaidTier || 'free',
+      subscriptionTier: entitlement?.subscriptionTier || 'FREE',
       plaid_mode: 'none',
       required_tiers: PLAID_ALLOWED_TIERS,
+      upgradeUrl: entitlement?.upgradeUrl || null,
     });
   }
-  req.plaidMode = plaidMode(user);
   next();
 }
 
@@ -218,6 +291,10 @@ async function loadUserMiddleware(req, res, next) {
   const user = await loadUser(pool, req.session.userId);
   if (!user) return res.status(401).json({ error: 'User not found' });
   req.plaidUser = user;
+  const resolved = await resolveUserPlaid(pool, user);
+  req.plaidEntitlement = resolved.entitlement;
+  req.plaidMode = resolved.mode;
+  req.plaidTier = resolved.tier;
   next();
 }
 
@@ -573,7 +650,7 @@ async function handleExchangePublicToken(req, res) {
 
   let accountsSynced = 0;
   let transactionsSynced = 0;
-  const mode = plaidMode(user);
+  const mode = req.plaidMode;
   try {
     accountsSynced = await syncBalancesForItem(client, pool, userItem, accessToken);
     await pool.query(`UPDATE users SET bank_linked = true WHERE id = $1`, [user.id]).catch(() => {});
@@ -641,11 +718,12 @@ async function handlePlaidWebhook(req, res) {
 
       const owner = await loadUser(pool, userItem.user_id);
       // Individual/Family: no webhook auto-dump. Elite/Business/Sovereign only.
-      if (!canAutoDumpPlaid(owner)) {
+      const ownerPlaid = await resolveUserPlaid(pool, owner);
+      if (ownerPlaid.mode !== 'auto') {
         console.log('[mod_plaid] webhook skipped (manual-mode tier)', {
           itemId,
           userId: userItem.user_id,
-          mode: plaidMode(owner),
+          mode: ownerPlaid.mode,
         });
         return;
       }
@@ -690,7 +768,7 @@ async function handleSyncTransactions(req, res) {
 
   let totalSynced = 0;
   let totalBalances = 0;
-  const mode = plaidMode(user);
+  const mode = req.plaidMode;
   // Manual Sync Now: pull into Plaid tables only (no ledger dump).
   // Auto tiers: dump into FACTS ledger.
   const dumpToLedger = mode === 'auto';
@@ -1033,8 +1111,7 @@ async function handlePlaidStatus(req, res) {
   const user = await loadUser(pool, req.session.userId);
   if (!user) return res.status(401).json({ error: 'User not found' });
 
-  const tier = userTier(user);
-  const mode = plaidMode(user);
+  const { entitlement, mode, tier } = await resolveUserPlaid(pool, user);
   const canAccess = mode !== 'none';
   const configured = !!getPlaidClient();
 
@@ -1075,8 +1152,18 @@ async function handlePlaidStatus(req, res) {
     last_sync_at: lastSyncAt,
     is_stale: isStale,
     integrity_multiplier: integrityMultiplier,
-    is_sovereignty: tier === SOVEREIGNTY_TIER,
+    is_sovereignty: entitlement.subscriptionTier === 'SOVEREIGN',
     is_elite_or_above: mode === 'auto',
+    // Entitlement fields for the Connect Bank buttons (see ./entitlements.js)
+    subscriptionTier: entitlement.subscriptionTier,
+    canConnectPlaid: entitlement.canConnectPlaid,
+    plaidSyncMode: entitlement.plaidSyncMode,
+    plaidAccessLevel: entitlement.plaidAccessLevel,
+    plaidMaxItems: entitlement.plaidMaxItems,
+    plaidDailySyncLimit: entitlement.plaidDailySyncLimit,
+    plaidAddonActive: entitlement.plaidAddonActive,
+    accessSource: entitlement.accessSource,
+    upgradeUrl: entitlement.upgradeUrl,
   });
 }
 
@@ -1120,6 +1207,10 @@ module.exports = {
   routes: router,
   aliasRouter,
   healthCheck,
+  // Exposed for tests / other modules that need the same Plaid entitlement answer.
+  entitlementRowFromUser,
+  plaidModeFromEntitlement,
+  resolveUserPlaid,
   metadata: {
     name: 'Plaid Foundation',
     version: '1.1.0',
