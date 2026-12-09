@@ -21,12 +21,7 @@
 const express = require('express');
 const { Pool } = require('pg');
 const { asyncRoute } = require('../../module-error-boundary');
-
-// ─── Admin emails (testing accounts with tier override privilege) ────────────
-const ADMIN_TEST_EMAILS = [
-  'chris.finrev@gmail.com',
-  'ecci2760@gmail.com',
-];
+const { userCanOpenAdmin } = require('../../config/adminAccess');
 
 // ─── Canonical tier hierarchy ─────────────────────────────────────────────────
 // pricing_tier values stored in users.pricing_tier
@@ -191,12 +186,12 @@ async function requireAdminTest(req, res, next) {
   req.userId = req.session.userId;
   try {
     const pool = getPool();
-    const r = await pool.query('SELECT email FROM users WHERE id = $1', [req.session.userId]);
-    const email = (r.rows[0]?.email || '').toLowerCase();
-    if (!ADMIN_TEST_EMAILS.includes(email)) {
+    const allowed = await userCanOpenAdmin(pool, req.session.userId);
+    if (!allowed) {
       return res.status(403).json({ error: 'Admin testing access required' });
     }
-    req.userEmail = email;
+    const r = await pool.query('SELECT email FROM users WHERE id = $1', [req.session.userId]);
+    req.userEmail = (r.rows[0]?.email || '').toLowerCase();
     next();
   } catch (e) {
     res.status(500).json({ error: 'Auth check failed' });
@@ -218,13 +213,20 @@ function isDowngrade(fromTier, toTier) {
 }
 
 function normalizeTier(tier) {
-  // Accept legacy tier names and normalize to canonical
+  // Accept legacy / UI-friendly tier names and normalize to canonical pricing_tier
+  const raw = String(tier || '').trim().toLowerCase();
   const legacyMap = {
     pro:           'individual_pro',
+    individual:    'individual_pro',
     household_pro: 'tfr_pro',
+    household:     'tfr_pro',
+    family:        'tfr_pro',
+    elite:         'tfr_elite',
+    business:      'business_bundle',
+    sovereign:     'sovereign_executive',
     none:          'free',
   };
-  return legacyMap[tier] || tier;
+  return legacyMap[raw] || raw;
 }
 
 // ─── Get current tier for user ────────────────────────────────────────────────
@@ -428,15 +430,22 @@ router.post('/change-tier', requireAuth, asyncRoute(async (req, res) => {
 
 /**
  * POST /api/mod_subscription/admin/set-tier
- * Admin-only (chris.finrev@gmail.com, ecci2760@gmail.com).
- * Sets tier for ANY user, bypasses payment, adds "TESTING" marker.
- * Body: { target_email, tier }
+ * Admin-only (allowlisted / is_admin). Sets tier for a user, bypasses payment.
+ * Body: { tier, target_email? } — target_email defaults to the admin's own email.
  */
 router.post('/admin/set-tier', requireAdminTest, asyncRoute(async (req, res) => {
-  const { target_email, tier } = req.body;
+  const site = String(req.get('sec-fetch-site') || '').toLowerCase();
+  if (site && site !== 'same-origin' && site !== 'none') {
+    return res.status(403).json({ error: 'Cross-site tier changes are not allowed.' });
+  }
+
+  const { tier } = req.body || {};
+  const target_email = String(
+    (req.body && req.body.target_email) || req.userEmail || ''
+  ).trim();
 
   if (!target_email || !tier) {
-    return res.status(400).json({ error: 'target_email and tier required' });
+    return res.status(400).json({ error: 'tier required (target_email defaults to your account)' });
   }
 
   const normalizedTier = normalizeTier(tier);

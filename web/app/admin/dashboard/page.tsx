@@ -43,6 +43,12 @@ type UserRow = {
   nda_accepted_at?: string | null;
   is_admin?: boolean;
   is_creator?: boolean;
+  is_beta_tester?: boolean;
+  pricing_tier?: string | null;
+  cohort?: string | null;
+  cohort_authorized_tier?: 'NONE' | 'ELITE' | 'BUSINESS' | string | null;
+  cohort_tier_approved_by?: string | null;
+  cohort_tier_approved_at?: string | null;
 };
 
 function relationshipBadgeClass(tag?: string | null) {
@@ -236,6 +242,34 @@ export default function AdminDashboard() {
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Affiliate status update failed');
+      await loadData();
+    }
+  }
+
+  async function handleBetaUpgrade(userId: number, tier: 'ELITE' | 'BUSINESS') {
+    try {
+      const res = await adminFetch<{
+        success: boolean;
+        user: UserRow;
+        message?: string;
+      }>(`/api/admin/dashboard/users/${userId}/upgrade`, {
+        method: 'POST',
+        body: JSON.stringify({ tier })
+      });
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === userId
+            ? {
+                ...u,
+                ...res.user,
+                cohort_authorized_tier: res.user.cohort_authorized_tier || tier,
+                pricing_tier: res.user.pricing_tier || u.pricing_tier
+              }
+            : u
+        )
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Beta upgrade failed');
       await loadData();
     }
   }
@@ -471,6 +505,7 @@ export default function AdminDashboard() {
                   <th className="p-3">Affiliate Code</th>
                   <th className="p-3">Referred By</th>
                   <th className="p-3">Tier</th>
+                  <th className="p-3">Beta Upgrade</th>
                   <th className="p-3">Affiliate Status</th>
                   <th className="p-3">Relationship Tag</th>
                   <th className="p-3">Roles</th>
@@ -487,6 +522,36 @@ export default function AdminDashboard() {
                     <td className="p-3 font-mono text-sky-400">{u.affiliate_code || u.referral_code || '—'}</td>
                     <td className="p-3 font-mono text-slate-400">{u.referred_by_code || 'Root'}</td>
                     <td className="p-3 font-semibold text-amber-400">{u.affiliate_tier || 'STANDARD'}</td>
+                    <td className="p-3">
+                      {u.is_beta_tester ? (
+                        <div className="flex flex-col gap-1.5">
+                          <div className="text-[11px] text-sky-300">
+                            Auth: {(u.cohort_authorized_tier || 'NONE').toUpperCase()}
+                            {u.pricing_tier ? ` · ${u.pricing_tier}` : ''}
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            <button
+                              type="button"
+                              disabled={(u.cohort_authorized_tier || '').toUpperCase() === 'ELITE'}
+                              onClick={() => void handleBetaUpgrade(u.id, 'ELITE')}
+                              className="rounded border border-sky-500/40 bg-sky-950/40 px-2 py-1 text-[11px] font-semibold text-sky-200 disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                              Elite
+                            </button>
+                            <button
+                              type="button"
+                              disabled={(u.cohort_authorized_tier || '').toUpperCase() === 'BUSINESS'}
+                              onClick={() => void handleBetaUpgrade(u.id, 'BUSINESS')}
+                              className="rounded border border-cyan-500/40 bg-cyan-950/40 px-2 py-1 text-[11px] font-semibold text-cyan-200 disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                              Business
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-slate-500">Not beta</span>
+                      )}
+                    </td>
                     <td className="p-3">
                       <select
                         value={

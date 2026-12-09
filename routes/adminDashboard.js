@@ -15,9 +15,22 @@ const {
   ensureFeedbackTable,
   listFeedback
 } = require('./betaFeedback');
+const {
+  upgradeBetaTesterTier,
+  normalizeAuthorizedTier
+} = require('../lib/cohortTierUpgrade');
 
 function getDb(req) {
   return req.app.get('db') || pool;
+}
+
+function refuseCrossSiteWrite(req, res) {
+  const site = String(req.get('sec-fetch-site') || '').toLowerCase();
+  if (site && site !== 'same-origin' && site !== 'none') {
+    res.status(403).json({ error: 'Cross-site writes are not allowed.' });
+    return true;
+  }
+  return false;
 }
 
 // Apply admin guard across all dashboard routes
@@ -110,34 +123,72 @@ router.get('/users', async (req, res) => {
         OR LOWER(COALESCE(referral_code, '')) LIKE $1`;
     }
 
-    const users = await db.query(
-      `
-      SELECT
-        id,
-        email,
-        name AS full_name,
-        affiliate_code,
-        referral_code,
-        referred_by_code,
-        affiliate_tier,
-        is_affiliate_disabled,
-        relationship_tag,
-        invite_metadata,
-        is_admin,
-        is_creator,
-        is_beta_tester,
-        nda_accepted_at,
-        nda_version,
-        created_at
-      FROM users
-      ${where}
-      ORDER BY created_at DESC NULLS LAST
-      LIMIT 1000
-      `,
-      params
-    );
+    let users;
+    try {
+      users = await db.query(
+        `
+        SELECT
+          id,
+          email,
+          name AS full_name,
+          affiliate_code,
+          referral_code,
+          referred_by_code,
+          affiliate_tier,
+          is_affiliate_disabled,
+          relationship_tag,
+          invite_metadata,
+          is_admin,
+          is_creator,
+          is_beta_tester,
+          pricing_tier,
+          COALESCE(cohort, 'STANDARD') AS cohort,
+          COALESCE(cohort_authorized_tier, 'NONE') AS cohort_authorized_tier,
+          cohort_tier_approved_by,
+          cohort_tier_approved_at,
+          nda_accepted_at,
+          nda_version,
+          created_at
+        FROM users
+        ${where}
+        ORDER BY created_at DESC NULLS LAST
+        LIMIT 1000
+        `,
+        params
+      );
+    } catch (colErr) {
+      if (!/cohort|pricing_tier|is_beta/i.test(colErr.message)) throw colErr;
+      users = await db.query(
+        `
+        SELECT
+          id,
+          email,
+          name AS full_name,
+          affiliate_code,
+          referral_code,
+          referred_by_code,
+          affiliate_tier,
+          is_affiliate_disabled,
+          relationship_tag,
+          invite_metadata,
+          is_admin,
+          is_creator,
+          is_beta_tester,
+          nda_accepted_at,
+          nda_version,
+          created_at
+        FROM users
+        ${where}
+        ORDER BY created_at DESC NULLS LAST
+        LIMIT 1000
+        `,
+        params
+      );
+    }
     const enriched = users.rows.map((u) => ({
       ...u,
+      cohort: u.cohort || 'STANDARD',
+      cohort_authorized_tier: u.cohort_authorized_tier || 'NONE',
       affiliate_status: isAffiliateExcluded(u) ? 'EXCLUDED' : 'ACTIVE'
     }));
     return res.json({ success: true, users: enriched, relationshipTags: RELATIONSHIP_TAGS });
@@ -254,10 +305,64 @@ router.get('/invites.csv', async (req, res) => {
 });
 
 /**
+ * 6b. Beta Elite / Business upgrade
+ * POST /api/admin/dashboard/users/:id/upgrade
+ * Body: { tier: 'ELITE' | 'BUSINESS' }
+ */
+router.post('/users/:id/upgrade', async (req, res) => {
+  if (refuseCrossSiteWrite(req, res)) return;
+
+  const db = getDb(req);
+  const targetId = parseInt(req.params.id, 10);
+  const tier = normalizeAuthorizedTier(
+    (req.body && (req.body.tier || req.body.authorized_tier || req.body.cohort_authorized_tier)) || ''
+  );
+
+  if (!targetId) {
+    return res.status(400).json({ error: 'Valid user id is required.' });
+  }
+  if (!tier || tier === 'NONE') {
+    return res.status(400).json({ error: 'tier must be ELITE or BUSINESS.' });
+  }
+
+  try {
+    let approvedBy = 'admin';
+    try {
+      const adminRes = await db.query('SELECT email FROM users WHERE id = $1', [req.session.userId]);
+      approvedBy = (adminRes.rows[0] && adminRes.rows[0].email) || approvedBy;
+    } catch (_) {
+      // keep fallback approver label
+    }
+
+    const result = await upgradeBetaTesterTier(db, {
+      userId: targetId,
+      tier,
+      approvedBy
+    });
+
+    if (!result.ok) {
+      return res.status(result.status || 400).json({ error: result.error });
+    }
+
+    return res.json({
+      success: true,
+      user: result.user,
+      previous: result.previous,
+      message: `Beta tester upgraded to ${tier}.`
+    });
+  } catch (error) {
+    console.error('[adminDashboard/upgrade]', error.message);
+    return res.status(500).json({ error: 'Failed to upgrade beta tester.' });
+  }
+});
+
+/**
  * 7. Role toggling (is_admin / is_creator)
  * PATCH /api/admin/dashboard/users/:id/roles
  */
 router.patch('/users/:id/roles', async (req, res) => {
+  if (refuseCrossSiteWrite(req, res)) return;
+
   const db = getDb(req);
   const targetId = parseInt(req.params.id, 10);
   const body = req.body || {};
@@ -312,6 +417,8 @@ router.patch('/users/:id/roles', async (req, res) => {
  * PATCH /api/admin/dashboard/users/:id/relationship-tag
  */
 router.patch('/users/:id/relationship-tag', async (req, res) => {
+  if (refuseCrossSiteWrite(req, res)) return;
+
   const db = getDb(req);
   const targetId = parseInt(req.params.id, 10);
   const formattedTag = normalizeRelationshipTag(
@@ -362,6 +469,8 @@ router.patch('/users/:id/relationship-tag', async (req, res) => {
  * PATCH /api/admin/dashboard/users/:id/affiliate-status
  */
 router.patch('/users/:id/affiliate-status', async (req, res) => {
+  if (refuseCrossSiteWrite(req, res)) return;
+
   const db = getDb(req);
   const targetId = parseInt(req.params.id, 10);
   const raw = String(

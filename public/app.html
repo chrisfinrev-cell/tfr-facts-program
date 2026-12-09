@@ -7491,12 +7491,23 @@
 
     window.switchToTier = async function(tierKey) {
         closeTierSwitcher();
+        const canonical = {
+            free: 'free',
+            individual: 'individual_pro',
+            family: 'tfr_pro',
+            elite: 'tfr_elite',
+            business: 'business_bundle',
+            sovereign: 'sovereign_executive'
+        }[tierKey] || tierKey;
         try {
             const res = await fetch('/api/mod_subscription/admin/set-tier', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 credentials: 'same-origin',
-                body: JSON.stringify({ tier: tierKey })
+                body: JSON.stringify({
+                    tier: canonical,
+                    target_email: (currentUser && currentUser.email) || undefined
+                })
             });
             const data = await res.json();
             if (data.success) {

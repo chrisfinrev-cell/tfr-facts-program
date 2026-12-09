@@ -3203,23 +3203,55 @@
 
     function normalizeTierName(tier) {
       if (!tier) return 'free';
-      const map = { 'tfr_pro': 'elite', 'tfr_elite': 'elite', 'pro': 'elite', 'premium': 'elite',
-        'household': 'family', 'individual': 'individual', 'family': 'family', 'free': 'free',
-        'business': 'business', 'sovereign': 'sovereign' };
-      const lower = tier.toLowerCase().replace(/[^a-z_]/g, '');
+      const map = {
+        tfr_pro: 'family',
+        tfr_elite: 'elite',
+        individual_pro: 'individual',
+        business_core: 'business',
+        business_bundle: 'business',
+        sovereign_executive: 'sovereign',
+        pro: 'individual',
+        premium: 'elite',
+        household: 'family',
+        household_pro: 'family',
+        individual: 'individual',
+        family: 'family',
+        free: 'free',
+        business: 'business',
+        elite: 'elite',
+        sovereign: 'sovereign'
+      };
+      const lower = String(tier).toLowerCase().replace(/[^a-z_]/g, '');
       return map[lower] || lower;
+    }
+
+    function canonicalPricingTier(tierKey) {
+      const map = {
+        free: 'free',
+        individual: 'individual_pro',
+        family: 'tfr_pro',
+        elite: 'tfr_elite',
+        business: 'business_bundle',
+        sovereign: 'sovereign_executive'
+      };
+      return map[tierKey] || tierKey;
     }
 
     async function switchToTier(tierKey) {
       try {
+        const adminEmail = (window.__ADMIN_USER__ && window.__ADMIN_USER__.email) || '';
         const res = await fetch('/api/mod_subscription/admin/set-tier', {
           method: 'POST',
+          credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ tier: tierKey })
+          body: JSON.stringify({
+            tier: canonicalPricingTier(tierKey),
+            target_email: adminEmail || undefined
+          })
         });
-        const data = await res.json();
+        const data = await res.json().catch(function () { return {}; });
         if (data.success) {
-          toast('Testing tier set to ' + tierKey + ' — reloading...');
+          toast('Testing tier set to ' + (data.display_name || tierKey) + ' — reloading...');
           setTimeout(() => window.location.reload(), 1200);
         } else {
           toast('Failed: ' + (data.error || 'Unknown error'), true);
@@ -3228,6 +3260,26 @@
         toast('Switch failed: ' + err.message, true);
       }
     }
+
+    async function upgradeBetaUser(userId, tier) {
+      try {
+        const res = await fetch('/api/admin/dashboard/users/' + userId + '/upgrade', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tier: tier })
+        });
+        const data = await res.json().catch(function () { return {}; });
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || 'Upgrade failed');
+        }
+        toast('✓ Upgraded to ' + tier);
+        await loadUserDetails(userId);
+      } catch (err) {
+        toast('Upgrade failed: ' + err.message, true);
+      }
+    }
+    window.upgradeBetaUser = upgradeBetaUser;
 
     function initTierSwitcher() {
       // Show banner if user has testing_override (from /api/auth/me response stored in window.__ADMIN_USER__)
@@ -4747,10 +4799,51 @@
       const deleteDisabled = isCreator;
       const deleteTitle = isCreator ? 'Cannot delete the creator account' : 'Permanently delete this account';
 
+      const authorizedTier = String(user.cohort_authorized_tier || 'NONE').toUpperCase();
+      const pricingLabel = user.pricing_tier
+        ? esc(String(user.pricing_tier))
+        : '<span style="color:#52525b;">none</span>';
+      const betaBadge = user.is_beta_tester
+        ? '<span style="background:#0ea5e922; color:#38bdf8; padding:2px 7px; border-radius:4px; font-size:11px; margin-left:6px;">Beta</span>'
+        : '';
+      const authorizedBadge = authorizedTier !== 'NONE'
+        ? '<span style="background:#10b98122; color:#34d399; padding:2px 7px; border-radius:4px; font-size:11px; margin-left:6px;">' + esc(authorizedTier) + '</span>'
+        : '';
+      const upgradePanel = user.is_beta_tester
+        ? `
+          <div style="background:#082f49; border:1px solid #0ea5e9; border-radius:8px; padding:12px;">
+            <div style="font-size:13px; font-weight:600; color:#e0f2fe; margin-bottom:6px;">Beta Elite / Business upgrade</div>
+            <div style="font-size:12px; color:#7dd3fc; margin-bottom:10px;">
+              Authorized: <strong>${esc(authorizedTier)}</strong>
+              · Pricing: <strong>${pricingLabel}</strong>
+              ${user.cohort_tier_approved_by ? ' · by ' + esc(user.cohort_tier_approved_by) : ''}
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button class="btn btn-sm" type="button"
+                style="background:${authorizedTier === 'ELITE' ? '#334155' : '#0284c7'}; color:#fff; border:none;"
+                ${authorizedTier === 'ELITE' ? 'disabled' : ''}
+                onclick="upgradeBetaUser(${user.id}, 'ELITE')">
+                ${authorizedTier === 'ELITE' ? '✓ Elite authorized' : 'Upgrade to Elite'}
+              </button>
+              <button class="btn btn-sm" type="button"
+                style="background:${authorizedTier === 'BUSINESS' ? '#334155' : '#0369a1'}; color:#fff; border:none;"
+                ${authorizedTier === 'BUSINESS' ? 'disabled' : ''}
+                onclick="upgradeBetaUser(${user.id}, 'BUSINESS')">
+                ${authorizedTier === 'BUSINESS' ? '✓ Business authorized' : 'Upgrade to Business'}
+              </button>
+            </div>
+          </div>
+        `
+        : `
+          <div style="background:#1e293b; border:1px solid #334155; border-radius:8px; padding:10px 12px; font-size:12px; color:#94a3b8;">
+            Not marked as a beta tester — Elite/Business beta upgrade is unavailable.
+          </div>
+        `;
+
       content.innerHTML = `
         <div style="display:grid; gap:10px;">
           <div style="background:#0f172a; border-radius:8px; padding:14px; border:1px solid #1e293b;">
-            <div style="font-size:16px; font-weight:700; margin-bottom:4px;">${esc(user.name || '—')} ${(user.disclosure_badges || []).map(function (badge) {
+            <div style="font-size:16px; font-weight:700; margin-bottom:4px;">${esc(user.name || '—')} ${betaBadge}${authorizedBadge}${(user.disclosure_badges || []).map(function (badge) {
               return '<span style="display:inline-block;margin-left:6px;background:#78350f;color:#fbbf24;border:1px solid #f59e0b;border-radius:4px;padding:1px 6px;font-size:11px;font-weight:600;">' + esc(badge.label) + '</span>';
             }).join('')}</div>
             <div style="color:#94a3b8; font-size:13px;">${esc(user.email)}</div>
@@ -4759,8 +4852,12 @@
             </div>
           </div>
 
+          ${upgradePanel}
+
           <table style="width:100%; border-collapse:collapse; font-size:13px;">
             <tr><td style="padding:5px 0; color:#52525b; width:48%;">Subscription</td><td>${subInfo}</td></tr>
+            <tr><td style="padding:5px 0; color:#52525b;">Pricing tier</td><td>${pricingLabel}</td></tr>
+            <tr><td style="padding:5px 0; color:#52525b;">Cohort</td><td>${esc(user.cohort || 'STANDARD')}</td></tr>
             <tr><td style="padding:5px 0; color:#52525b;">Transactions</td><td>${transaction_count}</td></tr>
             <tr><td style="padding:5px 0; color:#52525b;">Debts</td><td>${debt_count}</td></tr>
             <tr><td style="padding:5px 0; color:#52525b;">Portfolio accts</td><td>${portfolio_count}</td></tr>

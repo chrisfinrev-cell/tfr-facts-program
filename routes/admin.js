@@ -2851,12 +2851,41 @@ router.post('/users/:id/material-connection', requireAuth, async (req, res) => {
 // was /api/admin/users/:id/details
 router.get('/users/:id/details', requireAuth, async (req, res) => {
   try {
-    if (!(await requireCreator(req, res))) return;
+    if (!(await requireAdminOrCreator(req, res))) return;
     const userId = parseInt(req.params.id, 10);
     if (isNaN(userId)) return res.status(400).json({ success: false, error: 'Invalid user ID' });
 
+    async function loadUserDetailRow(targetId) {
+      try {
+        return await pool.query(
+          `SELECT
+             id, email, name, created_at, subscription_status, plan, is_creator, is_admin,
+             is_beta_tester, pricing_tier, relationship_tag, invite_metadata, referred_by_user_id,
+             stripe_subscription_id, p2p_lending_visible, mastermind_access, summit_invite,
+             COALESCE(cohort, 'STANDARD') AS cohort,
+             COALESCE(cohort_authorized_tier, 'NONE') AS cohort_authorized_tier,
+             cohort_tier_approved_by, cohort_tier_approved_at,
+             subscription_waived, ledger_strikes, auto_mode_enabled, auto_mode_fee_cents
+           FROM users WHERE id = $1`,
+          [targetId]
+        );
+      } catch (colErr) {
+        if (!/cohort|pricing_tier|is_beta|subscription_waived|ledger_strikes|auto_mode/i.test(colErr.message)) {
+          throw colErr;
+        }
+        return pool.query(
+          `SELECT
+             id, email, name, created_at, subscription_status, plan, is_creator, is_admin,
+             is_beta_tester, pricing_tier, relationship_tag, invite_metadata, referred_by_user_id,
+             stripe_subscription_id, p2p_lending_visible, mastermind_access, summit_invite
+           FROM users WHERE id = $1`,
+          [targetId]
+        );
+      }
+    }
+
     const [userRes, txRes, subRes, affiliateRes, childrenRes, affiliateChildrenRes, debtRes, portfolioRes] = await Promise.all([
-      pool.query('SELECT id, email, name, created_at, subscription_status, plan, is_creator, relationship_tag, invite_metadata, referred_by_user_id, stripe_subscription_id, p2p_lending_visible, mastermind_access, summit_invite FROM users WHERE id = $1', [userId]),
+      loadUserDetailRow(userId),
       pool.query('SELECT COUNT(*) AS count FROM transactions WHERE user_id = $1', [userId]),
       pool.query('SELECT id, plan, status, stripe_customer_id, started_at, expires_at FROM subscriptions WHERE user_id = $1 ORDER BY created_at DESC LIMIT 3', [userId]),
       pool.query('SELECT id, status, affiliate_level, parent_affiliate_id, pending_balance_cents, approved_balance_cents, lifetime_earnings_cents, priority_orphan FROM affiliates WHERE user_id = $1', [userId]),
