@@ -1,0 +1,67 @@
+/* public/css/mobile-touch-targets.css */
+@media (pointer: coarse), (max-width: 1024px) {
+  html,
+  body {
+    max-width: 100%;
+    overflow-x: hidden;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  /* Ensure buttons, tabs, and action controls have >= 44px touch area */
+  button,
+  [role="button"],
+  [role="tab"],
+  a.btn,
+  a[class*="button"],
+  input[type="button"],
+  input[type="submit"],
+  input[type="reset"] {
+    min-height: 44px;
+    min-width: 44px;
+    touch-action: manipulation;
+  }
+
+  /* Expand tap surface across checkbox and radio labels */
+  label:has(input[type="checkbox"]),
+  label:has(input[type="radio"]) {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    padding-top: 8px;
+    padding-bottom: 8px;
+    touch-action: manipulation;
+    cursor: pointer;
+  }
+
+  input[type="checkbox"],
+  input[type="radio"] {
+    min-width: 22px;
+    min-height: 22px;
+    touch-action: manipulation;
+    cursor: pointer;
+  }
+
+  /* Prevent accidental iOS zoom on form fields and keep tap height generous */
+  input[type="text"],
+  input[type="email"],
+  input[type="number"],
+  input[type="password"],
+  input[type="search"],
+  input[type="tel"],
+  input[type="url"],
+  select,
+  textarea {
+    min-height: 44px;
+    font-size: 16px;
+    touch-action: manipulation;
+  }
+
+  /* Spacing between adjacent controls so adjacent taps don't collide */
+  .button-group,
+  .action-row,
+  [data-touch-group] {
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+}
