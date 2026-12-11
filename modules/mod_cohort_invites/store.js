@@ -13,14 +13,47 @@ function schemaSql() {
 
 async function ensureTables(db) {
   if (tablesReady) return;
-  const statements = schemaSql()
-    .split(';')
-    .map((part) => part.replace(/--[^\n]*/g, '').trim())
-    .filter(Boolean);
-  for (const statement of statements) {
-    await db.query(statement);
+  try {
+    // Neon poolers are unreliable with multi-statement queries; run one DDL at a time.
+    const statements = schemaSql()
+      .split(';')
+      .map((part) => part.replace(/--[^\n]*/g, '').trim())
+      .filter(Boolean);
+    for (const statement of statements) {
+      await db.query(statement);
+    }
+    // Idempotent column backfill if an older partial table already exists.
+    await db.query(`
+      ALTER TABLE cohort_agreements_signed
+        ADD COLUMN IF NOT EXISTS full_legal_name VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS signer_email VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS matrix_or_wallet_ref VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS agreement_version VARCHAR(32),
+        ADD COLUMN IF NOT EXISTS agreement_text TEXT,
+        ADD COLUMN IF NOT EXISTS signature_text VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS accepted_terms BOOLEAN NOT NULL DEFAULT TRUE,
+        ADD COLUMN IF NOT EXISTS accepted_audit_forfeiture BOOLEAN NOT NULL DEFAULT TRUE,
+        ADD COLUMN IF NOT EXISTS accepted_team_retention BOOLEAN NOT NULL DEFAULT TRUE,
+        ADD COLUMN IF NOT EXISTS accepted_automode_fee_carveout BOOLEAN NOT NULL DEFAULT TRUE,
+        ADD COLUMN IF NOT EXISTS ip_address VARCHAR(64),
+        ADD COLUMN IF NOT EXISTS user_agent TEXT,
+        ADD COLUMN IF NOT EXISTS owner_copy_sent_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS signer_copy_sent_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS signed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    `);
+    await db.query(`
+      ALTER TABLE cohort_invites
+        ADD COLUMN IF NOT EXISTS welcome_letter_version VARCHAR(32) NOT NULL DEFAULT '2026-12-v4',
+        ADD COLUMN IF NOT EXISTS agreement_version VARCHAR(32) NOT NULL DEFAULT '2026-12-v4',
+        ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        ADD COLUMN IF NOT EXISTS signed_at TIMESTAMPTZ
+    `);
+    tablesReady = true;
+  } catch (err) {
+    tablesReady = false;
+    throw err;
   }
-  tablesReady = true;
 }
 
 function normalizeCohort(value) {
