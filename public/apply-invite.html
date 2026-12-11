@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Apply Invite Code — FACTS</title>
+  <link rel="stylesheet" href="/styles.css">
+  <style>
+    body { background: #0b0b0f; color: #e4e4e7; font-family: Georgia, "Times New Roman", serif; margin: 0; }
+    .wrap { max-width: 480px; margin: 64px auto; padding: 0 20px; }
+    h1 { font-size: 1.6rem; margin: 0 0 8px; color: #fafafa; }
+    p { color: #a1a1aa; line-height: 1.5; }
+    label { display: block; font-size: 0.85rem; color: #a1a1aa; margin-bottom: 6px; }
+    input {
+      width: 100%; box-sizing: border-box; padding: 12px 14px; border-radius: 10px;
+      border: 1px solid #3f3f46; background: #18181b; color: #fafafa; font-size: 1rem;
+      margin-bottom: 14px;
+    }
+    button {
+      width: 100%; padding: 12px 16px; border: none; border-radius: 10px;
+      background: linear-gradient(135deg, #b8860b, #8b6914); color: #fff;
+      font-weight: 700; font-size: 0.95rem; cursor: pointer;
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .msg { margin-top: 14px; font-size: 0.9rem; }
+    .msg.err { color: #fca5a5; }
+    .msg.ok { color: #6ee7b7; }
+    a { color: #fbbf24; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Apply your invite code</h1>
+    <p>Already have a FACTS account? Paste the Founder or Prime 100 code from your invite email to attach the seat without creating a second account.</p>
+    <form id="apply-form">
+      <label for="invite-code">Invite code</label>
+      <input id="invite-code" name="invite-code" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="FOUNDER-XXXX-XXXX or FIN-REV-XXXX-XXXX" required>
+      <button type="submit" id="submit-btn">Apply code</button>
+    </form>
+    <div id="status" class="msg" hidden></div>
+    <p style="margin-top:24px;font-size:0.85rem;">Need a new account instead? <a href="/signup.html">Sign up</a></p>
+  </div>
+  <script>
+    (function () {
+      function cleanInviteCode(value) {
+        return String(value || '')
+          .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+          .replace(/[\u2010-\u2015\u2212]/g, '-')
+          .trim()
+          .toUpperCase()
+          .replace(/[\s_]+/g, '-')
+          .replace(/[^A-Z0-9-]/g, '')
+          .replace(/-+/g, '-')
+          .replace(/^-|-$/g, '');
+      }
+      var params = new URLSearchParams(window.location.search);
+      var code = cleanInviteCode(params.get('code') || params.get('invite') || sessionStorage.getItem('facts_pending_invite') || '');
+      var input = document.getElementById('invite-code');
+      if (code) input.value = code;
+      input.addEventListener('paste', function () {
+        setTimeout(function () { input.value = cleanInviteCode(input.value); }, 0);
+      });
+      input.addEventListener('blur', function () {
+        input.value = cleanInviteCode(input.value);
+      });
+
+      document.getElementById('apply-form').addEventListener('submit', async function (e) {
+        e.preventDefault();
+        var status = document.getElementById('status');
+        var btn = document.getElementById('submit-btn');
+        var inviteCode = cleanInviteCode(input.value);
+        input.value = inviteCode;
+        if (!inviteCode) return;
+        btn.disabled = true;
+        status.hidden = false;
+        status.className = 'msg';
+        status.textContent = 'Applying…';
+        try {
+          var me = await fetch('/api/auth/me', { credentials: 'same-origin' }).then(function (r) { return r.json(); });
+          if (!me || me.authenticated === false) {
+            sessionStorage.setItem('facts_pending_invite', inviteCode);
+            window.location.href = '/login.html?next=' + encodeURIComponent('/apply-invite.html?code=' + encodeURIComponent(inviteCode));
+            return;
+          }
+          var res = await fetch('/api/auth/apply-invite', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ invite_code: inviteCode })
+          });
+          var data = await res.json().catch(function () { return {}; });
+          if (!res.ok) throw new Error(data.error || 'Could not apply that code.');
+          sessionStorage.removeItem('facts_pending_invite');
+          status.className = 'msg ok';
+          status.textContent = data.message || 'Invite applied.';
+          setTimeout(function () {
+            window.location.href = data.redirect || '/beta-benefits.html';
+          }, 900);
+        } catch (err) {
+          status.className = 'msg err';
+          status.textContent = err.message || 'Could not apply that code.';
+          btn.disabled = false;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

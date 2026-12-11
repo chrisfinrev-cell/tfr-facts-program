@@ -701,8 +701,10 @@ router.post('/signup', async (req, res) => {
       findActiveCohortInvite,
       findMemberReferralInvite,
       normalizeInviteCodeInput,
+      ensureUsersInviteMetadata,
       INVALID_INVITE_ERROR
     } = require('../lib/inviteCodes');
+    await ensureUsersInviteMetadata(pool);
     const suppliedInvite = normalizeInviteCodeInput(
       (invite_code && String(invite_code).trim())
         || (betaInviteOnly && ref_code && String(ref_code).trim())
@@ -1641,6 +1643,50 @@ router.post('/reset-password', async (req, res) => {
   } catch (err) {
     console.error('POST /api/auth/reset-password error:', err.message);
     res.status(500).json({ error: 'Something went wrong. Please try again.' });
+  }
+});
+
+/**
+ * Apply a Founder / Prime 100 / FIN-REV code to an existing account.
+ * Covers free signup → later invite, and re-attaches seat metadata if redeem
+ * succeeded earlier but invite_metadata was missing on the DB.
+ */
+router.post('/apply-invite', requireAuth, async (req, res) => {
+  try {
+    const rawCode = (req.body && (req.body.invite_code || req.body.inviteCode || req.body.code)) || '';
+    const userRes = await pool.query('SELECT id, email FROM users WHERE id = $1', [req.userId]);
+    if (!userRes.rows[0]) {
+      return res.status(401).json({ error: 'Not authenticated' });
+    }
+    const { applyInviteSeatToUser } = require('../lib/applyInviteSeat');
+    const result = await applyInviteSeatToUser(
+      pool,
+      userRes.rows[0].id,
+      rawCode,
+      userRes.rows[0].email
+    );
+    if (!result.ok) {
+      return res.status(result.status || 400).json({
+        error: result.error || 'Could not apply invite code.',
+        code: result.code || undefined
+      });
+    }
+    const next = result.seat === 'FOUNDER' || result.seat === 'PRIME100'
+      ? '/beta-benefits.html'
+      : '/app';
+    return res.json({
+      success: true,
+      seat: result.seat,
+      code: result.code,
+      alreadyOwned: !!result.alreadyOwned,
+      redirect: next,
+      message: result.alreadyOwned
+        ? 'This seat was already on your account. Founder / Prime benefits are attached now.'
+        : 'Invite applied. Continue with your welcome letter if prompted.'
+    });
+  } catch (err) {
+    console.error('POST /api/auth/apply-invite error:', err.message);
+    return res.status(500).json({ error: 'Could not apply invite code. Please try again.' });
   }
 });
 

@@ -14572,30 +14572,28 @@ function normalizeCalendarDateKey(value) {
 // ── OFX / QFX parser ─────────────────────────────────────────
 // OFX is an SGML/XML hybrid. Strip SGML headers and regex-extract transactions.
 function parseOFX(fileContent) {
-  const text = fileContent.toString('utf-8');
-  const xmlStart = text.indexOf('<OFX>');
-  if (xmlStart === -1) throw new Error('Not a valid OFX/QFX file — missing <OFX> tag');
-  const xmlBody = text.slice(xmlStart);
+  // Strip UTF-8 BOM and normalize newlines — bank OFX 1.x is often SGML, not XML.
+  let text = fileContent.toString('utf-8').replace(/^\uFEFF/, '');
+  const ofxTag = text.search(/<OFX>/i);
+  if (ofxTag === -1) throw new Error('Not a valid OFX/QFX file — missing <OFX> tag');
+  const xmlBody = text.slice(ofxTag);
 
   const transactions = [];
-  const stmtTrnRegex = /<STMTTRN>([\s\S]*?)<\/STMTTRN>/gi;
-  let match;
-  while ((match = stmtTrnRegex.exec(xmlBody)) !== null) {
-    const block = match[1];
+  const pushBlock = (block) => {
     const get = (tag) => {
-      const m = new RegExp('<' + tag + '>([^<]*)', 'i').exec(block);
+      const m = new RegExp('<' + tag + '>([^<\\r\\n]*)', 'i').exec(block);
       return m ? m[1].trim() : '';
     };
     const dtPosted = get('DTPOSTED');
-    const trnAmt   = get('TRNAMT');
-    const memo     = get('MEMO') || get('NAME') || 'OFX Transaction';
-    const trnType  = get('TRNTYPE');
-    if (!dtPosted || !trnAmt) continue;
+    const trnAmt = get('TRNAMT');
+    const memo = get('MEMO') || get('NAME') || 'OFX Transaction';
+    const trnType = get('TRNTYPE');
+    if (!dtPosted || !trnAmt) return;
     const dateStr = dtPosted.slice(0, 8); // YYYYMMDD
-    if (dateStr.length < 8) continue;
+    if (dateStr.length < 8) return;
     const txDate = dateStr.slice(0, 4) + '-' + dateStr.slice(4, 6) + '-' + dateStr.slice(6, 8);
     const amountRaw = parseFloat(trnAmt.replace(/[^0-9.\-]/g, ''));
-    if (isNaN(amountRaw)) continue;
+    if (isNaN(amountRaw)) return;
     transactions.push({
       date: txDate,
       description: memo.substring(0, 500),
@@ -14603,7 +14601,23 @@ function parseOFX(fileContent) {
       type: amountRaw >= 0 ? 'income' : 'expense',
       ofx_trntype: trnType || null,
     });
+  };
+
+  // Prefer closed XML-style blocks when present.
+  const closedRegex = /<(STMTTRN|CCSTMTTRN)>([\s\S]*?)<\/\1>/gi;
+  let match;
+  let closedCount = 0;
+  while ((match = closedRegex.exec(xmlBody)) !== null) {
+    closedCount += 1;
+    pushBlock(match[2]);
   }
+
+  // OFX 1.x / SGML often omits closing tags — split on open tags instead.
+  if (closedCount === 0) {
+    const parts = xmlBody.split(/<(?:STMTTRN|CCSTMTTRN)>/i);
+    for (let i = 1; i < parts.length; i += 1) pushBlock(parts[i]);
+  }
+
   return transactions;
 }
 
@@ -14911,11 +14925,14 @@ app.post('/api/import/csv', requireAuth, upload.single('file'), async (req, res)
       merchantRules[row.merchant_key] = row.category_id;
     }
 
-    // Category id → name map (updated for FACTS Core bucket renames)
-    const catNames = {
-      1: 'Necessities', 2: 'Legacy', 3: 'Legacy',
-      4: 'The Reserve', 5: 'Lifestyle', 6: 'Growth', 7: 'Velocity'
-    };
+    // Category id → name map — prefer live category cache, fall back to FACTS 6-bucket IDs
+    const catNames = { 1: 'Necessities', 2: 'Reserve', 3: 'Velocity', 4: 'Growth', 5: 'Lifestyle', 6: 'Legacy' };
+    if (_catIdCache && _catIdCache.loaded && _catIdCache.bySlug) {
+      for (const slug of Object.keys(_catIdCache.bySlug)) {
+        const row = _catIdCache.bySlug[slug];
+        if (row && row.id != null) catNames[row.id] = row.name;
+      }
+    }
 
     // Apply categorization: merchant rules first, then keyword engine
     function categorizeTx(description) {
@@ -14996,8 +15013,8 @@ app.post('/api/import/csv', requireAuth, upload.single('file'), async (req, res)
       }
     }
 
-    // Parse CSV
-    const csvContent = req.file.buffer.toString('utf-8');
+    // Parse CSV — strip BOM so Excel "CSV UTF-8" headers still match
+    const csvContent = req.file.buffer.toString('utf-8').replace(/^\uFEFF/, '');
     let records;
 
     try {
@@ -15005,7 +15022,8 @@ app.post('/api/import/csv', requireAuth, upload.single('file'), async (req, res)
         columns: true,
         skip_empty_lines: true,
         trim: true,
-        relax_column_count: true
+        relax_column_count: true,
+        bom: true
       });
     } catch (parseErr) {
       return res.status(400).json({
@@ -15272,17 +15290,24 @@ app.post('/api/import/csv/save', requireAuth, async (req, res) => {
       validatedBankAccountId = parseInt(bank_account_id);
     }
 
-    // Validate brokerage account ownership if provided
+    // Validate brokerage account ownership if provided (table may not exist on lean installs)
     let validatedBrokerageAccountId = null;
     if (brokerage_account_id) {
-      const brokerageCheck = await client.query(
-        'SELECT id FROM brokerage_accounts WHERE id = $1 AND user_id = $2',
-        [parseInt(brokerage_account_id), req.userId]
-      );
-      if (brokerageCheck.rows.length === 0) {
-        return res.status(400).json({ error: 'Invalid or inaccessible brokerage account' });
+      try {
+        const brokerageCheck = await client.query(
+          'SELECT id FROM brokerage_accounts WHERE id = $1 AND user_id = $2',
+          [parseInt(brokerage_account_id), req.userId]
+        );
+        if (brokerageCheck.rows.length === 0) {
+          return res.status(400).json({ error: 'Invalid or inaccessible brokerage account' });
+        }
+        validatedBrokerageAccountId = parseInt(brokerage_account_id);
+      } catch (brokerageErr) {
+        if (brokerageErr && brokerageErr.code === '42P01') {
+          return res.status(400).json({ error: 'Brokerage accounts are not available on this install yet' });
+        }
+        throw brokerageErr;
       }
-      validatedBrokerageAccountId = parseInt(brokerage_account_id);
     }
 
     await client.query('BEGIN');
@@ -15313,6 +15338,7 @@ app.post('/api/import/csv/save', requireAuth, async (req, res) => {
 
     for (let i = 0; i < transactions.length; i++) {
       const tx = transactions[i];
+      const savepoint = `tx_row_${i}`;
 
       try {
         // Validate required fields
@@ -15340,33 +15366,40 @@ app.post('/api/import/csv/save', requireAuth, async (req, res) => {
           errors.push(`Transaction ${i + 1}: Date is required`);
           continue;
         }
+
+        await client.query(`SAVEPOINT ${savepoint}`);
+
         const dupCheck = await client.query(
           `SELECT 1 FROM transactions
            WHERE user_id = $1
              AND transaction_date::date = $2::date
-             AND ROUND(amount::numeric, 2) = ROUND($3::numeric, 2)
+             AND ROUND(COALESCE(amount, amount_cents / 100.0)::numeric, 2) = ROUND($3::numeric, 2)
              AND LOWER(TRIM(description)) = LOWER(TRIM($4))
            LIMIT 1`,
           [req.userId, txDate, parseFloat(tx.amount), txDescription]
         );
         if (dupCheck.rows.length > 0) {
+          await client.query(`RELEASE SAVEPOINT ${savepoint}`);
           console.log(`[CSV SAVE] Skipping duplicate: ${txDate}|${tx.amount}|${txDescription}`);
           duplicatesSkipped++;
           continue;
         }
 
-        // Insert transaction
+        const amountNum = parseFloat(tx.amount);
+        const amountCents = Math.round(amountNum * 100);
+        // Live Neon requires amount_cents + occurred_at; amount/transaction_date are optional companions.
         const result = await client.query(
           `INSERT INTO transactions (
-            user_id, type, amount, description, category_id, subcategory,
-            transaction_date, bank_account_id, brokerage_account_id, source, import_batch_id, created_at, updated_at
+            user_id, type, amount, amount_cents, description, category_id, subcategory,
+            transaction_date, occurred_at, bank_account_id, brokerage_account_id, source, import_batch_id, created_at
           )
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'import', $10, NOW(), NOW())
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, ($8::date + TIME '12:00') AT TIME ZONE 'UTC', $9, $10, 'import', $11, NOW())
           RETURNING id`,
           [
             req.userId,
             tx.type,
-            parseFloat(tx.amount),
+            amountNum,
+            amountCents,
             txDescription,
             tx.category_id || null,
             tx.subcategory || null,
@@ -15377,10 +15410,11 @@ app.post('/api/import/csv/save', requireAuth, async (req, res) => {
           ]
         );
 
+        await client.query(`RELEASE SAVEPOINT ${savepoint}`);
+
         // Track balance delta for account update
         if (validatedBankAccountId || validatedBrokerageAccountId) {
-          const amt = parseFloat(tx.amount);
-          balanceDelta += tx.type === 'income' ? amt : -amt;
+          balanceDelta += tx.type === 'income' ? amountNum : -amountNum;
         }
 
         savedTransactions.push({
@@ -15388,6 +15422,7 @@ app.post('/api/import/csv/save', requireAuth, async (req, res) => {
           ...tx
         });
       } catch (err) {
+        try { await client.query(`ROLLBACK TO SAVEPOINT ${savepoint}`); } catch (_spErr) { /* ignore */ }
         errors.push(`Transaction ${i + 1}: ${err.message}`);
       }
     }
@@ -15402,10 +15437,14 @@ app.post('/api/import/csv/save', requireAuth, async (req, res) => {
 
     // Update brokerage account balance if one was selected
     if (validatedBrokerageAccountId && balanceDelta !== 0) {
-      await client.query(
-        'UPDATE brokerage_accounts SET current_balance = current_balance + $1 WHERE id = $2',
-        [balanceDelta, validatedBrokerageAccountId]
-      );
+      try {
+        await client.query(
+          'UPDATE brokerage_accounts SET current_balance = current_balance + $1 WHERE id = $2',
+          [balanceDelta, validatedBrokerageAccountId]
+        );
+      } catch (brokerageBalErr) {
+        if (!brokerageBalErr || brokerageBalErr.code !== '42P01') throw brokerageBalErr;
+      }
     }
 
     // Update batch record count to actual imported count
@@ -30009,10 +30048,55 @@ const supportUpload = multer({
   }
 });
 
+async function ensureSupportTicketsTable(db) {
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS support_tickets (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER,
+      subject TEXT,
+      description TEXT,
+      screenshot_url TEXT,
+      page_url TEXT,
+      status VARCHAR(32) DEFAULT 'open',
+      admin_notes TEXT,
+      operating_system VARCHAR(64),
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW(),
+      resolved_at TIMESTAMPTZ
+    )
+  `);
+  await db.query(`ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS operating_system VARCHAR(64)`);
+}
+
+// POST /api/issues — Report Issue widget (public/report-issue.js)
+app.post('/api/issues', optionalAuth, async (req, res) => {
+  try {
+    await ensureSupportTicketsTable(pool);
+    const summary = String((req.body && (req.body.summary || req.body.description)) || '').trim();
+    const operatingSystem = String((req.body && (req.body.operating_system || req.body.os)) || '').trim().slice(0, 64);
+    const pageUrl = String((req.body && (req.body.page_url || req.body.url)) || '').trim().slice(0, 2000);
+    if (!summary) return res.status(400).json({ error: 'Please enter a brief description of the issue.' });
+    if (summary.length > 4000) return res.status(400).json({ error: 'Summary too long (max 4,000 chars)' });
+
+    const subject = summary.length > 120 ? `${summary.slice(0, 117)}...` : summary;
+    const result = await pool.query(
+      `INSERT INTO support_tickets (user_id, subject, description, page_url, operating_system, status, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, 'open', NOW(), NOW())
+       RETURNING id, subject, status, created_at`,
+      [req.userId || null, subject, summary, pageUrl || null, operatingSystem || null]
+    );
+    return res.json({ success: true, ticket: result.rows[0] });
+  } catch (err) {
+    console.error('[Issues] submit error:', err.message);
+    return res.status(500).json({ error: 'Failed to submit issue report' });
+  }
+});
+
 // POST /api/support/tickets — submit a support ticket (authenticated or anonymous)
 // optionalAuth: anonymous users can report issues from public routes (e.g. /credit-analysis); user_id nullable in DB
 app.post('/api/support/tickets', optionalAuth, supportUpload.single('screenshot'), async (req, res) => {
   try {
+    await ensureSupportTicketsTable(pool);
     const { subject, description, page_url } = req.body;
     if (!subject || !description) {
       return res.status(400).json({ error: 'Subject and description are required' });
