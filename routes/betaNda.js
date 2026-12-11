@@ -678,8 +678,16 @@ router.post('/api/cohort-benefits/sign', async (req, res) => {
     return res.json({ success: true, cohort: signed.cohort, redirect: '/phase-zero' });
   } catch (err) {
     const status = err && err.status ? err.status : 500;
-    if (status === 500) console.error('cohort benefit sign error:', err.message);
-    return res.status(status).json({ error: err.message || 'Could not record that signature.' });
+    console.error('cohort benefit sign error', {
+      code: err && err.code,
+      detail: err && err.detail,
+      message: err && err.message,
+      status
+    });
+    const message = err && err.message
+      ? err.message
+      : 'Could not record that signature.';
+    return res.status(status).json({ error: message });
   }
 });
 

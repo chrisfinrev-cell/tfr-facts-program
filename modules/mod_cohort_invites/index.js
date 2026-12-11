@@ -131,13 +131,65 @@ router.post('/:code/sign', async (req, res) => {
     }
     return res.status(result.status).json(result.json);
   } catch (err) {
-    console.error('[cohort-invites] sign failed');
-    return res.status(500).json({ error: 'Could not save the signature.' });
+    console.error('[cohort-invites] sign failed', {
+      code: err && err.code,
+      detail: err && err.detail,
+      message: err && err.message,
+      constraint: err && err.constraint,
+      table: err && err.table
+    });
+    const friendly = mapSignError(err);
+    return res.status(friendly.status).json({ error: friendly.error });
   }
 });
 
-async function healthCheck() {
-  return { status: 'ok', version: '1.0.0', lastMigration: '20261203070000' };
+function mapSignError(err) {
+  const code = err && err.code;
+  if (code === '42P01') {
+    return {
+      status: 503,
+      error: 'Signature storage is still setting up. Wait a moment and try again.'
+    };
+  }
+  if (code === '42703') {
+    return {
+      status: 503,
+      error: 'Signature storage is missing a required field. Please try again in a moment.'
+    };
+  }
+  if (code === '23505') {
+    return {
+      status: 409,
+      error: 'This seat signature was already recorded.'
+    };
+  }
+  if (code === '23503') {
+    return {
+      status: 400,
+      error: 'That invite or account could not be linked for signing.'
+    };
+  }
+  if (err && err.status && err.message) {
+    return { status: err.status, error: err.message };
+  }
+  return { status: 500, error: 'Could not save the signature.' };
+}
+
+async function healthCheck(pool) {
+  try {
+    if (pool) {
+      const { ensureTables } = require('./store');
+      await ensureTables(pool);
+    }
+    return { status: 'ok', version: '1.0.1', lastMigration: '20261211184500' };
+  } catch (err) {
+    return {
+      status: 'error',
+      version: '1.0.1',
+      lastMigration: '20261211184500',
+      error: err && err.message
+    };
+  }
 }
 
 module.exports = {
@@ -149,7 +201,7 @@ module.exports = {
   aliasRouter: router,
   metadata: {
     name: 'Cohort Invites',
-    version: '1.0.0',
+    version: '1.0.1',
     requiredCoreVersion: '1.0.0',
     defaultEnabled: true
   }

@@ -368,8 +368,12 @@ async function handleSignCohortInvite(pool, req) {
       try {
         const { grantWaiver } = require('../../lib/cohortBenefitSign');
         await grantWaiver(pool, userId, cohortType === 'FOUNDER' ? 'founder' : 'prime_100', packet.version);
-      } catch (_waiverErr) {
-        console.error('[cohort-invites] waiver record skipped');
+      } catch (waiverErr) {
+        console.error('[cohort-invites] waiver record skipped', {
+          code: waiverErr && waiverErr.code,
+          detail: waiverErr && waiverErr.detail,
+          message: waiverErr && waiverErr.message
+        });
       }
     }
 
