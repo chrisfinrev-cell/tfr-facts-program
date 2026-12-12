@@ -8,17 +8,30 @@
 
 const { Pool, types } = require('pg');
 
-// Normalize PostgreSQL timestamps to ISO UTC for JS
+// Normalize PostgreSQL timestamps to ISO UTC for JS.
+// Neon/pg often returns timestamptz like "2026-12-12 18:01:49.883551+00".
+// Blindly appending "Z" produced "...+00Z", which throws "Invalid time value".
 const TIMESTAMP_OID = 1114;
 const TIMESTAMPTZ_OID = 1184;
-const toISO = (val) => {
-  if (!val) return null;
-  let r = val.replace(' ', 'T').replace(/\/(\u0000)*$/, '');
-  r = r.replace(/\u0000/g, '');
-  r = r.replace(/\/\/?$/, '');
-  r = r.replace(/\u0000/g, '');
-  return r.endsWith('Z') ? r : r + 'Z';
-};
+function toISO(val) {
+  if (val == null || val === '') return null;
+  if (val instanceof Date) {
+    return Number.isNaN(val.getTime()) ? null : val.toISOString();
+  }
+  let r = String(val).trim().replace(' ', 'T').replace(/\u0000/g, '');
+  // Undo legacy bad form "...+00Z" / "...+00:00Z".
+  r = r.replace(/([+-]\d{2}(?::\d{2})?)Z$/i, '$1');
+  // Expand bare ±HH offsets to ±HH:00 (Neon common form).
+  r = r.replace(/([+-]\d{2})$/, '$1:00');
+  // Expand ±HHMM to ±HH:MM.
+  r = r.replace(/([+-])(\d{2})(\d{2})$/, '$1$2:$3');
+  if (!/(Z|[+-]\d{2}:\d{2})$/i.test(r)) {
+    r += 'Z';
+  }
+  const parsed = new Date(r);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toISOString();
+}
 types.setTypeParser(TIMESTAMP_OID, toISO);
 types.setTypeParser(TIMESTAMPTZ_OID, toISO);
 

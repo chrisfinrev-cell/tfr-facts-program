@@ -145,6 +145,7 @@ router.post('/:code/sign', async (req, res) => {
 
 function mapSignError(err) {
   const code = err && err.code;
+  const message = String((err && err.message) || '');
   if (code === '42P01') {
     return {
       status: 503,
@@ -169,10 +170,21 @@ function mapSignError(err) {
       error: 'That invite or account could not be linked for signing.'
     };
   }
+  if (/invalid time value/i.test(message)) {
+    return {
+      status: 500,
+      error: 'Signature timestamp could not be recorded. Please try again.'
+    };
+  }
   if (err && err.status && err.message) {
     return { status: err.status, error: err.message };
   }
-  return { status: 500, error: 'Could not save the signature.' };
+  return {
+    status: 500,
+    error: message && message.length < 180
+      ? `Could not save the signature (${message}).`
+      : 'Could not save the signature.'
+  };
 }
 
 async function healthCheck(pool) {
