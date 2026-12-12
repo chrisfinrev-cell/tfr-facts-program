@@ -253,10 +253,21 @@ export async function handleSignCohortInvite(pool: Pool, req: {
       ]
     );
     const signedRow = insertRes.rows[0];
-    const signedAtIso = new Date(signedRow.signed_at).toISOString();
+    const signedAtRaw = signedRow.signed_at;
+    let signedAtIso: string;
+    if (signedAtRaw instanceof Date && !Number.isNaN(signedAtRaw.getTime())) {
+      signedAtIso = signedAtRaw.toISOString();
+    } else if (typeof signedAtRaw === 'string' && signedAtRaw.trim()) {
+      let normalized = signedAtRaw.trim().replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00');
+      if (!/(Z|[+-]\d{2}:\d{2})$/i.test(normalized)) normalized += 'Z';
+      const parsed = new Date(normalized);
+      signedAtIso = Number.isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString();
+    } else {
+      signedAtIso = new Date().toISOString();
+    }
     await client.query(
       `UPDATE cohort_invites SET status = 'SIGNED', signed_at = $2 WHERE id = $1`,
-      [invite.id, signedRow.signed_at]
+      [invite.id, signedAtIso]
     );
     await client.query('COMMIT');
     await dispatchSignedAgreementCopies({

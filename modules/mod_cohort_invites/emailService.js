@@ -133,7 +133,17 @@ async function sendSignedCopies(copy) {
     fullLegalName: copy.signer_name,
     signerEmail: copy.signer_email,
     signatureText: copy.typed_signature,
-    signedAtIso: copy.signed_at ? new Date(copy.signed_at).toISOString() : new Date().toISOString(),
+    signedAtIso: (() => {
+      if (!copy.signed_at) return new Date().toISOString();
+      if (copy.signed_at instanceof Date && !Number.isNaN(copy.signed_at.getTime())) {
+        return copy.signed_at.toISOString();
+      }
+      let normalized = String(copy.signed_at).trim().replace(' ', 'T');
+      normalized = normalized.replace(/([+-]\d{2})$/, '$1:00');
+      if (!/(Z|[+-]\d{2}:\d{2})$/i.test(normalized)) normalized += 'Z';
+      const parsed = new Date(normalized);
+      return Number.isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString();
+    })(),
     agreementVersion: copy.terms_version,
     agreementText: copy.agreement_text
   });

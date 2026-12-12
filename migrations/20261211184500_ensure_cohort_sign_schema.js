@@ -9,6 +9,34 @@ module.exports = {
     await ensureTables(client);
 
     await client.query(`
+      DO $$
+      BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'cohort_tier') THEN
+          CREATE TYPE cohort_tier AS ENUM ('forger', 'prime_100', 'family_waived', 'standard');
+        END IF;
+      END $$
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS user_governance_profiles (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        is_company_root BOOLEAN NOT NULL DEFAULT FALSE,
+        cohort cohort_tier NOT NULL DEFAULT 'standard',
+        has_subscription_waiver BOOLEAN NOT NULL DEFAULT FALSE,
+        waiver_revoked_permanently BOOLEAN NOT NULL DEFAULT FALSE,
+        waiver_revoked_at_utc TIMESTAMPTZ,
+        strike_count INTEGER NOT NULL DEFAULT 0 CHECK (strike_count >= 0),
+        subscription_active BOOLEAN NOT NULL DEFAULT FALSE,
+        cancel_at_month_end BOOLEAN NOT NULL DEFAULT FALSE,
+        access_expires_at_utc TIMESTAMPTZ,
+        terms_accepted_version TEXT,
+        terms_accepted_at_utc TIMESTAMPTZ,
+        created_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+
+    await client.query(`
       ALTER TABLE user_governance_profiles
         ADD COLUMN IF NOT EXISTS cohort_code TEXT,
         ADD COLUMN IF NOT EXISTS waiver_is_lifetime BOOLEAN NOT NULL DEFAULT FALSE,

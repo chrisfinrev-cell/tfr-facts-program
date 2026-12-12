@@ -8,6 +8,24 @@ const {
 } = require('./emailService');
 const { ensureTables } = require('./store');
 
+function toSignedAtIso(value) {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return value.toISOString();
+  }
+  if (typeof value === 'string' && value.trim()) {
+    let normalized = value.trim().replace(' ', 'T');
+    normalized = normalized.replace(/([+-]\d{2})$/, '$1:00');
+    if (!/(Z|[+-]\d{2}:\d{2})$/i.test(normalized)) normalized += 'Z';
+    const parsed = new Date(normalized);
+    if (!Number.isNaN(parsed.getTime())) return parsed.toISOString();
+  }
+  if (value != null) {
+    const parsed = new Date(value);
+    if (!Number.isNaN(parsed.getTime())) return parsed.toISOString();
+  }
+  return new Date().toISOString();
+}
+
 function generateInviteCode(cohortType) {
   const prefix = cohortType === 'FOUNDER' ? 'FND' : 'P100';
   const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
@@ -320,10 +338,10 @@ async function handleSignCohortInvite(pool, req) {
       ]
     );
     const signedRow = insertRes.rows[0];
-    const signedAtIso = new Date(signedRow.signed_at).toISOString();
+    const signedAtIso = toSignedAtIso(signedRow.signed_at);
     await client.query(
       `UPDATE cohort_invites SET status = 'SIGNED', signed_at = $2 WHERE id = $1`,
-      [invite.id, signedRow.signed_at]
+      [invite.id, signedAtIso]
     );
     if (userId) {
       await client.query(
