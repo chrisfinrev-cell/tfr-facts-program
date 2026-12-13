@@ -17,6 +17,7 @@ const {
 } = require('./betaFeedback');
 const {
   upgradeBetaTesterTier,
+  clearBetaTesterTier,
   normalizeAuthorizedTier
 } = require('../lib/cohortTierUpgrade');
 
@@ -305,24 +306,26 @@ router.get('/invites.csv', async (req, res) => {
 });
 
 /**
- * 6b. Beta Elite / Business upgrade
+ * 6b. Beta Elite / Business upgrade (or clear)
  * POST /api/admin/dashboard/users/:id/upgrade
- * Body: { tier: 'ELITE' | 'BUSINESS' }
+ * Body: { tier: 'ELITE' | 'BUSINESS' | 'NONE' }
+ * NONE clears cohort_authorized_tier and resets pricing to free.
  */
 router.post('/users/:id/upgrade', async (req, res) => {
   if (refuseCrossSiteWrite(req, res)) return;
 
   const db = getDb(req);
   const targetId = parseInt(req.params.id, 10);
-  const tier = normalizeAuthorizedTier(
-    (req.body && (req.body.tier || req.body.authorized_tier || req.body.cohort_authorized_tier)) || ''
-  );
+  const rawTier = (req.body && (req.body.tier || req.body.authorized_tier || req.body.cohort_authorized_tier)) || '';
+  const clearRequested = String(rawTier || '').trim().toUpperCase() === 'CLEAR'
+    || String(rawTier || '').trim().toLowerCase() === 'remove';
+  const tier = clearRequested ? 'NONE' : normalizeAuthorizedTier(rawTier);
 
   if (!targetId) {
     return res.status(400).json({ error: 'Valid user id is required.' });
   }
-  if (!tier || tier === 'NONE') {
-    return res.status(400).json({ error: 'tier must be ELITE or BUSINESS.' });
+  if (!tier) {
+    return res.status(400).json({ error: 'tier must be ELITE, BUSINESS, or NONE (clear).' });
   }
 
   try {
@@ -334,11 +337,13 @@ router.post('/users/:id/upgrade', async (req, res) => {
       // keep fallback approver label
     }
 
-    const result = await upgradeBetaTesterTier(db, {
-      userId: targetId,
-      tier,
-      approvedBy
-    });
+    const result = tier === 'NONE'
+      ? await clearBetaTesterTier(db, { userId: targetId, approvedBy })
+      : await upgradeBetaTesterTier(db, {
+        userId: targetId,
+        tier,
+        approvedBy
+      });
 
     if (!result.ok) {
       return res.status(result.status || 400).json({ error: result.error });
@@ -348,11 +353,18 @@ router.post('/users/:id/upgrade', async (req, res) => {
       success: true,
       user: result.user,
       previous: result.previous,
-      message: `Beta tester upgraded to ${tier}.`
+      cleared: tier === 'NONE',
+      message: tier === 'NONE'
+        ? 'Beta Elite/Business upgrade cleared; pricing set to free.'
+        : `Beta tester upgraded to ${tier}.`
     });
   } catch (error) {
     console.error('[adminDashboard/upgrade]', error.message);
-    return res.status(500).json({ error: 'Failed to upgrade beta tester.' });
+    return res.status(500).json({
+      error: tier === 'NONE'
+        ? 'Failed to clear beta upgrade.'
+        : 'Failed to upgrade beta tester.'
+    });
   }
 });
 
