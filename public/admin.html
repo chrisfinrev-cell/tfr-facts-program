@@ -1036,10 +1036,11 @@
                   <th>Code</th>
                   <th>Status</th>
                   <th>Used By</th>
+                  <th>Account type</th>
                   <th></th>
                 </tr>
               </thead>
-              <tbody id="founderCodesBody"><tr><td colspan="4">Loading…</td></tr></tbody>
+              <tbody id="founderCodesBody"><tr><td colspan="5">Loading…</td></tr></tbody>
             </table>
           </div>
         </div>
@@ -1082,10 +1083,11 @@
                   <th>Status</th>
                   <th>Sent To</th>
                   <th>Used By</th>
+                  <th>Account type</th>
                   <th></th>
                 </tr>
               </thead>
-              <tbody id="poolCodesBody"><tr><td colspan="5">Loading…</td></tr></tbody>
+              <tbody id="poolCodesBody"><tr><td colspan="6">Loading…</td></tr></tbody>
             </table>
           </div>
         </div>
@@ -2593,15 +2595,15 @@
 
     async function loadBetaPool() {
       const body = document.getElementById('poolCodesBody');
-      if (body) body.innerHTML = '<tr><td colspan="5">Loading…</td></tr>';
+      if (body) body.innerHTML = '<tr><td colspan="6">Loading…</td></tr>';
       try {
         const data = await adminJson('/api/admin/invite-codes');
         if (!data) {
-          if (body) body.innerHTML = '<tr><td colspan="5">Unlock admin tools to view invite codes.</td></tr>';
+          if (body) body.innerHTML = '<tr><td colspan="6">Unlock admin tools to view invite codes.</td></tr>';
           return;
         }
         if (!data.success) {
-          if (body) body.innerHTML = '<tr><td colspan="5" style="color:#fca5a5;">' + escHtml(data.error || 'Could not load beta codes.') + '</td></tr>';
+          if (body) body.innerHTML = '<tr><td colspan="6" style="color:#fca5a5;">' + escHtml(data.error || 'Could not load beta codes.') + '</td></tr>';
           window.__ACTIVE_INVITE_CODES__ = [];
           return;
         }
@@ -2624,7 +2626,7 @@
         window.__ACTIVE_INVITE_CODES__ = activeCodes;
         if (!body) return;
         if (!codes.length) {
-          body.innerHTML = '<tr><td colspan="5">No codes yet. Generate the shared list of 100.</td></tr>';
+          body.innerHTML = '<tr><td colspan="6">No codes yet. Generate the shared list of 100.</td></tr>';
           return;
         }
         body.innerHTML = codes.map(function (c) {
@@ -2642,6 +2644,7 @@
           const upgradeEmail = c.claimed_by_email || sentEmail ||
             (c.usedBy && String(c.usedBy).indexOf('@') !== -1 ? c.usedBy : '');
           const upgradeBtns = codeRowEliteBusinessButtons(upgradeUserId, upgradeEmail);
+          const accountType = formatCodeAccountType(c.account_type, c.is_beta_tester);
           const actions = (unused
             ? '<button class="btn btn-primary btn-sm" onclick="sendPrime100Code(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'))">Email</button> ' +
               '<button class="btn btn-secondary btn-sm" onclick="copyToClipboard(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'))">Copy</button>'
@@ -2649,11 +2652,12 @@
             (upgradeBtns ? ' ' + upgradeBtns : '');
           return '<tr><td><code>' + escHtml(c.code) + '</code></td><td>' + escHtml(POOL_STATUS_LABELS[status] || status) +
             '</td><td>' + sentTo + '</td><td>' + escHtml(usedBy) +
+            '</td><td>' + accountType +
             '</td><td style="white-space:nowrap;">' + actions + '</td></tr>';
-        }).join('') || '<tr><td colspan="5">No codes yet. Generate the shared list of 100.</td></tr>';
+        }).join('') || '<tr><td colspan="6">No codes yet. Generate the shared list of 100.</td></tr>';
       } catch (err) {
         window.__ACTIVE_INVITE_CODES__ = [];
-        if (body) body.innerHTML = '<tr><td colspan="5" style="color:#fca5a5;">Could not load beta codes. ' + escHtml(err.message || '') + '</td></tr>';
+        if (body) body.innerHTML = '<tr><td colspan="6" style="color:#fca5a5;">Could not load beta codes. ' + escHtml(err.message || '') + '</td></tr>';
       }
     }
 
@@ -2913,9 +2917,14 @@
           ? window.__FOUNDER_CODES__.map(function (code) {
             const unused = code.status !== 'signed_up';
             const usedEmail = code.claimed_by_email || code.sent_to_email || '';
-            const upgradeBtns = codeRowEliteBusinessButtons(code.claimed_by_user_id, usedEmail);
+            const upgradeBtns = codeRowEliteBusinessButtons(
+              code.claimed_by_user_id || code.resolved_user_id,
+              usedEmail
+            );
+            const accountType = formatCodeAccountType(code.account_type, code.is_beta_tester);
             return '<tr><td><strong>' + escHtml(code.code) + '</strong></td><td>' + escHtml(code.status || '') +
-              '</td><td>' + escHtml(usedEmail) + '</td><td style="white-space:nowrap;">' +
+              '</td><td>' + escHtml(usedEmail) + '</td><td>' + accountType +
+              '</td><td style="white-space:nowrap;">' +
               (unused
                 ? '<button class="btn btn-primary btn-sm" onclick="sendFounderCode(\'' + escHtml(code.code) + '\')">Email</button> '
                 : '') +
@@ -2924,7 +2933,7 @@
               (upgradeBtns ? ' ' + upgradeBtns : '') +
               '</td></tr>';
           }).join('')
-          : '<tr><td colspan="4" style="color:#fca5a5;">' + escHtml(data.founderError || 'No Founder codes yet.') + '</td></tr>';
+          : '<tr><td colspan="5" style="color:#fca5a5;">' + escHtml(data.founderError || 'No Founder codes yet.') + '</td></tr>';
       }
 
       if (masterBody) {
@@ -3310,6 +3319,15 @@
       }
     }
     window.upgradeBetaUser = upgradeBetaUser;
+
+    /** Account type cell: Beta | ongoing | — (no resolved user). */
+    function formatCodeAccountType(accountType, isBetaTester) {
+      if (accountType === 'Beta' || accountType === 'ongoing') return escHtml(accountType);
+      if (isBetaTester === true) return 'Beta';
+      if (isBetaTester === false) return 'ongoing';
+      return '—';
+    }
+    window.formatCodeAccountType = formatCodeAccountType;
 
     /** True when the row has a numeric user id or an email we can try to resolve. */
     function codeRowHasResolvableUser(userId, email) {
