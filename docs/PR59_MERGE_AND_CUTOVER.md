@@ -16,8 +16,12 @@ FACTS notes: JS migrations via `DATABASE_URL=… node migrate.js`; Suspense N/A 
 
 ## Stage 3: Production Migration & Live Smoke Checks
 
+**Executable block (operators only):** `docs/PR59_PRODUCTION_CUTOVER_BLOCK.md` — backup → baseline → `node migrate.js` → counts + `run_all_sql_audits.sh` → 60s smoke.  
+**Do not run that block from the agent; do not point it at production without explicit permission.**
+
 - [ ] Apply migrations 012 through 016 on the production Neon database (`node migrate.js` with production `DATABASE_URL`).
-- [ ] Run `./scripts/verify_migration_counts.sh "prod_post_migration"` and `scripts/verify_bucket_configs.sql` to verify zero unlinked rows (`null_workspace_entries = 0`), intact totals, and valid 5-bucket vs. 6-bucket configs.
+- [ ] Run `./scripts/verify_migration_counts.sh "prod_post_migration"` and `./scripts/run_all_sql_audits.sh` to verify zero unlinked rows (`null_workspace_entries = 0`), intact totals, and valid 5-bucket vs. 6-bucket configs.
 - [ ] Sign in to app.factsmoney.com and smoke-test `GET /api/workspaces`, workspace switching, Owner's Draw flow, and Stripe Billing Portal access.
 
-Related: `docs/RUNBOOK_COMMANDS.md`, `docs/POST_PUSH_VERIFICATION.md`.
+Related: `docs/RUNBOOK_COMMANDS.md`, `docs/POST_PUSH_VERIFICATION.md`, `docs/PR59_RELEASE_SIGNOFF.md`, `docs/PR59_PRODUCTION_CUTOVER_BLOCK.md`.
+
