@@ -4602,15 +4602,26 @@
       wrap.innerHTML = '<div class="loading-center"><div class="loader"></div></div>';
 
       try {
-        const res = await fetch('/api/admin/nda-status');
-        if (!res.ok) throw new Error('Failed to load NDA status');
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || 'Failed');
+        const res = await fetch('/api/admin/nda-status', { credentials: 'same-origin' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false || data.success === false) {
+          const bits = [data.code, data.detail, data.message || data.error]
+            .filter(Boolean)
+            .map(String);
+          throw new Error(bits.length ? bits.join(' · ') : 'Failed to load NDA status');
+        }
 
-        ndaData = data.users;
+        ndaData = Array.isArray(data.rows) ? data.rows
+          : (Array.isArray(data.users) ? data.users : []);
 
-        // Stats row
-        const s = data.stats;
+        // Stats row (compute when API returns ok/rows only)
+        const s = data.stats || {
+          total_users: ndaData.length,
+          nda_accepted: ndaData.filter(u => u.nda_accepted).length,
+          nda_pending: ndaData.filter(u => !u.nda_accepted && !u.is_creator).length,
+          creator_exempt: ndaData.filter(u => u.is_creator).length,
+          total_referrals: ndaData.reduce((sum, u) => sum + parseInt(u.referral_count || 0, 10), 0)
+        };
         statsRow.innerHTML = `
           <div class="stat-card"><div class="label">Total Users</div><div class="value">${s.total_users}</div></div>
           <div class="stat-card"><div class="label">NDA Accepted</div><div class="value green">${s.nda_accepted}</div></div>
@@ -4621,8 +4632,9 @@
 
         renderNdaTable();
       } catch (err) {
-        wrap.innerHTML = `<div class="empty-state"><p style="color:#f87171;">Error: ${err.message}</p></div>`;
-        toast('Failed to load NDA status', true);
+        const msg = String(err && err.message || 'Failed to load NDA status');
+        wrap.innerHTML = `<div class="empty-state"><p style="color:#f87171;">Error: ${msg.replace(/</g,'&lt;')}</p></div>`;
+        toast(msg.length < 120 ? msg : 'Failed to load NDA status', true);
       }
     }
 

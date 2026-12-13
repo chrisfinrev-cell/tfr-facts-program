@@ -139,23 +139,35 @@ router.post('/:code/sign', async (req, res) => {
       table: err && err.table
     });
     const friendly = mapSignError(err);
-    return res.status(friendly.status).json({ error: friendly.error });
+    return res.status(friendly.status).json({
+      ok: false,
+      error: friendly.error,
+      code: err && err.code || null,
+      detail: err && err.detail || null,
+      message: err && err.message || null
+    });
   }
 });
 
 function mapSignError(err) {
   const code = err && err.code;
+  const detail = err && err.detail ? String(err.detail) : '';
   const message = String((err && err.message) || '');
+  const diag = [code, detail].filter(Boolean).join(' · ');
   if (code === '42P01') {
     return {
       status: 503,
-      error: 'Signature storage is still setting up. Wait a moment and try again.'
+      error: diag
+        ? `Signature storage is still setting up (${diag}). Wait a moment and try again.`
+        : 'Signature storage is still setting up. Wait a moment and try again.'
     };
   }
   if (code === '42703') {
     return {
       status: 503,
-      error: 'Signature storage is missing a required field. Please try again in a moment.'
+      error: diag
+        ? `Signature storage is missing a required field (${diag}). Please try again in a moment.`
+        : 'Signature storage is missing a required field. Please try again in a moment.'
     };
   }
   if (code === '23505') {
@@ -167,7 +179,9 @@ function mapSignError(err) {
   if (code === '23503') {
     return {
       status: 400,
-      error: 'That invite or account could not be linked for signing.'
+      error: diag
+        ? `That invite or account could not be linked for signing (${diag}).`
+        : 'That invite or account could not be linked for signing.'
     };
   }
   if (/invalid time value/i.test(message)) {
@@ -182,7 +196,7 @@ function mapSignError(err) {
   return {
     status: 500,
     error: message && message.length < 180
-      ? `Could not save the signature (${message}).`
+      ? `Could not save the signature (${diag ? diag + ': ' : ''}${message}).`
       : 'Could not save the signature.'
   };
 }
