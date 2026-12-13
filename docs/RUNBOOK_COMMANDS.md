@@ -23,12 +23,10 @@ DATABASE_URL="$STAGING_DATABASE_URL" node migrate.js
 
 # Or apply one file at a time with your loader — do not feed .js to psql.
 
-# 3. Verify post-migration row counts, zero NULL workspace_ids, and bucket config health
+# 3. Verify post-migration row counts + all read-only SQL audits
 ./scripts/verify_migration_counts.sh "staging_post_migration"
-psql "$STAGING_DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/verify_bucket_configs.sql
-psql "$STAGING_DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/verify_workspace_tiers_and_links.sql
-psql "$STAGING_DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/verify_owner_draw_parity.sql
-psql "$STAGING_DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/verify_owner_draw_personal_allocations.sql
+DATABASE_URL="$STAGING_DATABASE_URL" ./scripts/run_all_sql_audits.sh
+# (includes bucket configs, tiers/links, owner-draw parity + allocations, stripe events)
 
 # 4. Run all three integration test suites sequentially against staging
 NODE_ENV=test \
