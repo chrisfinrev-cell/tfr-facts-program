@@ -353,6 +353,8 @@ router.post('/users/:id/upgrade', async (req, res) => {
       success: true,
       user: result.user,
       previous: result.previous,
+      workspaces: result.workspaces || null,
+      workspaceCancel: result.workspaceCancel || null,
       cleared: tier === 'NONE',
       message: tier === 'NONE'
         ? 'Beta Elite/Business upgrade cleared; pricing set to free.'

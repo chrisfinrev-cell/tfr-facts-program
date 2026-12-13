@@ -41,12 +41,34 @@ async function checkModuleAccess(user, moduleId, pool) {
   const pricingTier = user.pricing_tier || user.subscription_tier || user.plan || '';
   const tier = normalizeTier(pricingTier);
 
-  // Business / Sovereignty → always included
+  // Elite personal-workspace features (Turbo / Sovereign Lending Desk) are NOT
+  // included with Business alone — require paid personal Elite + Level 7+.
+  const personalEliteModules = new Set(['lending_desk', 'legacy_lens', 'turbo_mode']);
+  if (personalEliteModules.has(String(moduleId || ''))) {
+    try {
+      const { assertPersonalEliteAccess } = require('../../middleware/requireEliteTier');
+      const gate = await assertPersonalEliteAccess(user.id);
+      if (gate.allowed) {
+        return { allowed: true, tier: 'elite', reason: 'personal_elite' };
+      }
+      return {
+        allowed: false,
+        tier,
+        reason: gate.code || 'elite_upgrade_required',
+        price_cents: 2900,
+        current_level: gate.current_level
+      };
+    } catch (_) {
+      return { allowed: false, tier, reason: 'elite_upgrade_required', price_cents: 2900 };
+    }
+  }
+
+  // Business / Sovereignty → included for non-personal-Elite modules
   if (tierRank(tier) >= tierRank('business')) {
     return { allowed: true, tier, reason: 'included' };
   }
 
-  // Elite → check per-user add-on flag
+  // Elite pricing_tier → check per-user add-on flag (legacy path)
   if (tier === 'elite') {
     const { rows } = await pool.query(
       `SELECT status FROM core.module_flags
