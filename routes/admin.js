@@ -73,6 +73,7 @@ const pageRouter = express.Router();
 const vaultRouter = express.Router();
 
 const ADMIN_UNLOCK_MS = 12 * 60 * 60 * 1000;
+const NDA_VERSION = 'v1';
 const CREATOR_EMAIL = String(process.env.CREATOR_EMAIL || 'owner@example.com').toLowerCase();
 const OWNER_EMAILS = String(process.env.OWNER_EMAILS || process.env.FUTURE_GEN_EMAILS || 'ecci2760@gmail.com,ecci2760f@gmail.com,dianes3cps@gmail.com')
   .split(',').map(function (e) { return e.trim().toLowerCase(); }).filter(Boolean);
@@ -2680,9 +2681,21 @@ router.delete('/shop/links/:id', requireAuth, async (req, res) => {
 // was /api/admin/nda-status
 router.get('/nda-status', requireAuth, async (req, res) => {
   try {
-    if (!(await requireCreator(req, res))) return;
+    if (!(await requireAdminOrCreator(req, res))) return;
 
-    const result = await pool.query(`
+    const db = getDb(req) || pool;
+    try {
+      const { ensureNdaAgreementSchema } = require('../lib/ensureNdaAgreementSchema');
+      await ensureNdaAgreementSchema(db);
+    } catch (ensureErr) {
+      console.warn('GET /api/admin/nda-status schema ensure:', {
+        code: ensureErr && ensureErr.code,
+        detail: ensureErr && ensureErr.detail,
+        message: ensureErr && ensureErr.message
+      });
+    }
+
+    const result = await db.query(`
       SELECT
         u.id,
         u.email,
@@ -2701,18 +2714,42 @@ router.get('/nda-status', requireAuth, async (req, res) => {
       ORDER BY u.created_at DESC
     `, [NDA_VERSION]);
 
+    const rows = result.rows || [];
     const stats = {
-      total_users: result.rows.length,
-      nda_accepted: result.rows.filter(u => u.nda_accepted).length,
-      nda_pending: result.rows.filter(u => !u.nda_accepted && !u.is_creator).length,
-      creator_exempt: result.rows.filter(u => u.is_creator).length,
-      total_referrals: result.rows.reduce((sum, u) => sum + parseInt(u.referral_count), 0)
+      total_users: rows.length,
+      nda_accepted: rows.filter(u => u.nda_accepted).length,
+      nda_pending: rows.filter(u => !u.nda_accepted && !u.is_creator).length,
+      creator_exempt: rows.filter(u => u.is_creator).length,
+      total_referrals: rows.reduce((sum, u) => sum + parseInt(u.referral_count || 0, 10), 0)
     };
 
-    res.json({ success: true, stats, users: result.rows });
+    // ok/rows is the contract for admin verify; success/users kept for admin.html.
+    res.json({ ok: true, rows, success: true, stats, users: rows, nda_version: NDA_VERSION });
   } catch (err) {
-    console.error('GET /api/admin/nda-status error:', err.message);
-    res.status(500).json({ error: 'Failed to get NDA status' });
+    console.error('GET /api/admin/nda-status error:', {
+      code: err && err.code,
+      detail: err && err.detail,
+      message: err && err.message,
+      constraint: err && err.constraint,
+      table: err && err.table,
+      column: err && err.column
+    });
+    const detailBits = [err && err.code, err && err.column || err && err.table, err && err.detail]
+      .filter(Boolean)
+      .join(' · ');
+    const message = err && err.message ? String(err.message) : 'Failed to get NDA status';
+    res.status(500).json({
+      ok: false,
+      success: false,
+      rows: [],
+      users: [],
+      error: detailBits
+        ? `Failed to load NDA status (${detailBits}: ${message})`
+        : `Failed to load NDA status (${message})`,
+      code: err && err.code || null,
+      detail: err && err.detail || null,
+      message
+    });
   }
 });
 
