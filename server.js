@@ -580,9 +580,14 @@ const {
   tryAutoCompleteChallenge
 } = require('./routes/gamification');
 app.use('/api/business-pro', businessRouter);
-// Linked Personal Elite Checkout (after express.json + session; webhook is before json)
+// Linked Personal Elite Checkout + Customer Portal (after express.json + session; webhook is before json)
 const billingEliteUpgradeRouter = require('./routes/billingEliteUpgrade');
+const billingPortalRouter = require('./routes/billingPortal');
 app.use('/api/billing', billingEliteUpgradeRouter);
+app.use('/api/billing', billingPortalRouter);
+// GET /api/workspaces (owner list + bucket configs) — full path on router
+const workspacesListRouter = require('./routes/workspaces');
+app.use(workspacesListRouter);
 app.use('/api/households', householdsRouter);
 app.use('/api/family-invite', familyInviteRouter);
 app.use('/api/goals', goalsRouter);
@@ -30584,7 +30589,15 @@ module.exports = app;
       }
     }
 
-    if (!process.env.VERCEL) {
+    // Under node --test / NODE_ENV=test: export app without listen (webhook suite boots the app).
+    const underNodeTest =
+      process.env.NODE_ENV === 'test' ||
+      process.env.FACTS_DISABLE_LISTEN === '1' ||
+      process.execArgv.some(function (arg) {
+        return arg === '--test' || arg.indexOf('--test=') === 0 || arg === '--test-reporter';
+      });
+
+    if (!process.env.VERCEL && !underNodeTest) {
       app.listen(port, () => {
         console.log(`Financial Revolution (FACTS) running on port ${port}`);
         console.log('[PWA] Icons verified — install prompt criteria met');
@@ -30594,6 +30607,11 @@ module.exports = app;
           console.warn('[Modules] Architecture initialization had issues, but server is running');
         }
       });
+    } else if (underNodeTest) {
+      console.log('[boot] test mode — app exported without listen()');
+      if (modulesReady) {
+        console.log('[Modules] Architecture initialized successfully');
+      }
     } else if (modulesReady) {
       console.log('[Modules] Architecture initialized successfully');
     } else {

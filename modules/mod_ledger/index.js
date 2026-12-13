@@ -7,19 +7,26 @@
  * Does not move bank funds.
  *
  * Routes (mounted at /api/mod_ledger when enabled):
- *   GET /health
- *   GET /accounts — list active ledger accounts for session user
+ *   GET  /health
+ *   GET  /accounts — list active ledger accounts for session user
+ *   GET  /workspaces/:workspaceId/transactions — workspace-scoped ledger (ownership gated)
+ *   POST /workspaces/:workspaceId/transactions — create entry (5 vs 6 bucket rules)
  */
 
 const express = require('express');
 const { pool } = require('../../db/pool');
 const { asyncRoute } = require('../../module-error-boundary');
 const { ensureLedgerSchema, BUCKETS, ACCOUNT_BUCKETS } = require('./schema');
+const { requireWorkspaceOwnership } = require('../../middleware/requireWorkspaceOwnership');
+const {
+  validateLedgerEntryPayload
+} = require('../../validators/ledgerBucketValidator');
 
 const router = express.Router();
 
 function resolveUserId(req) {
   if (req.session?.userId) return Number(req.session.userId) || null;
+  if (req.userId) return Number(req.userId) || null;
 
   const authHeader = String(req.headers.authorization || '');
   if (!authHeader.startsWith('Bearer ') || !process.env.JWT_SECRET) return null;
@@ -30,6 +37,13 @@ function resolveUserId(req) {
   } catch (_) {
     return null;
   }
+}
+
+function attachUserId(req, res, next) {
+  const userId = resolveUserId(req);
+  if (!userId) return res.status(401).json({ error: 'Authentication required.' });
+  req.userId = userId;
+  return next();
 }
 
 router.get('/health', asyncRoute(async (_req, res) => {
@@ -54,7 +68,7 @@ router.get('/accounts', asyncRoute(async (req, res) => {
   await ensureLedgerSchema(pool);
   const { rows } = await pool.query(
     `SELECT account_id, account_name, account_type, bucket_category,
-            current_balance, is_active, created_timestamp
+            current_balance, is_active, created_timestamp, workspace_id
      FROM user_accounts
      WHERE user_id = $1 AND is_active = TRUE
      ORDER BY
@@ -73,6 +87,108 @@ router.get('/accounts', asyncRoute(async (req, res) => {
   );
   return res.json({ accounts: rows });
 }));
+
+/**
+ * Example ownership-gated ledger list.
+ * GET /api/mod_ledger/workspaces/:workspaceId/transactions
+ */
+router.get(
+  '/workspaces/:workspaceId/transactions',
+  attachUserId,
+  requireWorkspaceOwnership,
+  asyncRoute(async (req, res) => {
+    await ensureLedgerSchema(pool);
+    const { rows } = await pool.query(
+      `SELECT transaction_id, user_id, amount, allocation_bucket, transaction_type,
+              status, metadata, workspace_id, transaction_timestamp
+       FROM ledger_transactions
+       WHERE user_id = $1 AND workspace_id = $2
+       ORDER BY transaction_timestamp DESC
+       LIMIT 100`,
+      [req.userId, req.activeWorkspaceId]
+    );
+    return res.json({
+      workspace: {
+        id: req.workspace.id,
+        kind: req.workspace.kind,
+        tier_code: req.workspace.tier_code
+      },
+      transactions: rows
+    });
+  })
+);
+
+/**
+ * Create a workspace-scoped ledger entry.
+ * BUSINESS rejects LEG; PERSONAL allows 6 buckets. Amount required for single-bucket posts.
+ * POST /api/mod_ledger/workspaces/:workspaceId/transactions
+ */
+router.post(
+  '/workspaces/:workspaceId/transactions',
+  attachUserId,
+  requireWorkspaceOwnership,
+  asyncRoute(async (req, res) => {
+    await ensureLedgerSchema(pool);
+
+    const validated = validateLedgerEntryPayload(req.workspace, req.body);
+    if (!validated.ok) {
+      return res.status(validated.status || 400).json({
+        error: validated.error,
+        code: validated.code || undefined
+      });
+    }
+
+    const transactionType = String(
+      (req.body && (req.body.transaction_type || req.body.transactionType)) || 'MANUAL'
+    ).slice(0, 50);
+
+    if (validated.normalized) {
+      // Percent map → one educational meta row (no fund movement)
+      const { rows } = await pool.query(
+        `INSERT INTO ledger_transactions (
+           user_id, amount, allocation_bucket, transaction_type, status, metadata, workspace_id
+         ) VALUES ($1, $2, $3, $4, 'COMPLETED', $5::jsonb, $6)
+         RETURNING transaction_id, user_id, amount, allocation_bucket, transaction_type,
+                   status, metadata, workspace_id, transaction_timestamp`,
+        [
+          req.userId,
+          0,
+          req.workspace.kind === 'BUSINESS' ? 'NEC' : 'NEC',
+          transactionType,
+          JSON.stringify({
+            allocations: validated.normalized,
+            memo: req.body && req.body.memo ? String(req.body.memo).slice(0, 500) : null
+          }),
+          req.activeWorkspaceId
+        ]
+      );
+      return res.status(201).json({ transaction: rows[0], workspaceId: req.activeWorkspaceId });
+    }
+
+    const { rows } = await pool.query(
+      `INSERT INTO ledger_transactions (
+         user_id, amount, allocation_bucket, transaction_type, status, metadata, workspace_id
+       ) VALUES ($1, $2, $3, $4, 'COMPLETED', $5::jsonb, $6)
+       RETURNING transaction_id, user_id, amount, allocation_bucket, transaction_type,
+                 status, metadata, workspace_id, transaction_timestamp`,
+      [
+        req.userId,
+        Number(validated.amount).toFixed(2),
+        validated.bucket,
+        transactionType,
+        JSON.stringify({
+          memo: req.body && req.body.memo ? String(req.body.memo).slice(0, 500) : null
+        }),
+        req.activeWorkspaceId
+      ]
+    );
+
+    return res.status(201).json({
+      transaction: rows[0],
+      workspaceId: req.activeWorkspaceId
+    });
+  })
+);
 
 async function healthCheck() {
   try {

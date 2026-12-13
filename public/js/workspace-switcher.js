@@ -2,10 +2,13 @@
  * Workspace Switcher — Business (5-Bucket) / Personal (6-Bucket)
  * Vanilla JS equivalent of WorkspaceSwitcher.tsx for FACTS public/.
  *
- * Mount: <div id="facts-workspace-switcher"></div> + this script.
- * APIs: GET /api/workspaces, POST /api/workspaces/switch,
- *       POST /api/workspaces/owner-draw,
- *       POST /api/billing/workspaces/:id/elite-checkout
+ * Behaviors:
+ * 1. Unlock Elite → POST elite-checkout → window.location.assign(checkoutUrl)
+ * 2. ?elite_upgraded=1 → success banner + refresh + switch to workspace + strip query
+ * 3. ?elite_canceled=1 → error banner + strip query
+ * 4. Owner's Draw → POST /api/workspaces/owner-draw
+ * 5. Personal badge: Elite vs Individual • Included
+ * 6. min-height 44px touch targets
  */
 (function () {
   'use strict';
@@ -17,12 +20,11 @@
     loading: false,
     drawOpen: false,
     amountCents: 10000,
-    memo: ''
+    memo: '',
+    banner: null, // { type: 'success'|'error', text: string }
+    unlocking: false,
+    portalLoading: false
   };
-
-  function $(sel, el) {
-    return (el || document).querySelector(sel);
-  }
 
   function api(path, opts) {
     opts = opts || {};
@@ -36,7 +38,7 @@
       ),
       body: opts.body ? JSON.stringify(opts.body) : undefined
     }).then(function (res) {
-      return res.json().then(function (data) {
+      return res.json().catch(function () { return {}; }).then(function (data) {
         if (!res.ok) {
           var err = new Error((data && (data.error || data.message)) || res.statusText);
           err.status = res.status;
@@ -70,13 +72,43 @@
     return 'Personal · Free';
   }
 
+  function personalSegmentLabel(personal) {
+    if (!personal) return 'Personal';
+    return personal.eliteUnlocked ? 'Elite' : 'Individual · Included';
+  }
+
+  function stripEliteQueryParams() {
+    try {
+      var url = new URL(window.location.href);
+      var changed = false;
+      ['elite_upgraded', 'elite_canceled', 'portal_return', 'session_id'].forEach(function (key) {
+        if (url.searchParams.has(key)) {
+          url.searchParams.delete(key);
+          changed = true;
+        }
+      });
+      // Keep workspace= for deep-link, or strip after switch — keep workspace id in state only
+      if (changed) {
+        window.history.replaceState({}, '', url.pathname + (url.search ? url.search : '') + url.hash);
+      }
+    } catch (_) { /* ignore */ }
+  }
+
+  function dispatchWorkspaceChanged(workspaceId) {
+    try {
+      window.dispatchEvent(
+        new CustomEvent('facts:workspace-changed', { detail: { workspaceId: workspaceId } })
+      );
+    } catch (_) { /* ignore */ }
+  }
+
   function render() {
     var root = document.getElementById(ROOT_ID);
     if (!root) return;
 
     var biz = findByKind('BUSINESS');
     var personal = findByKind('PERSONAL');
-    if (!biz && !personal) {
+    if (!biz && !personal && !state.banner) {
       root.innerHTML = '';
       root.hidden = true;
       return;
@@ -85,60 +117,87 @@
 
     var active = activeWorkspace();
     var html = '';
-    html += '<div class="fws-bar" role="group" aria-label="Workspace switcher">';
-    html += '<div class="fws-segments">';
 
-    if (biz) {
+    if (state.banner) {
       html +=
-        '<button type="button" class="fws-seg' +
-        (active && active.id === biz.id ? ' is-active' : '') +
-        '" data-ws-id="' +
-        biz.id +
-        '">Business <span class="fws-badge">5-Bucket</span></button>';
+        '<div class="fws-banner fws-banner-' +
+        state.banner.type +
+        '" role="status">' +
+        String(state.banner.text || '') +
+        ' <button type="button" class="fws-banner-dismiss" data-action="dismiss-banner" aria-label="Dismiss">×</button>' +
+        '</div>';
     }
-    if (personal) {
-      html +=
-        '<button type="button" class="fws-seg' +
-        (active && active.id === personal.id ? ' is-active' : '') +
-        '" data-ws-id="' +
-        personal.id +
-        '">Personal <span class="fws-badge">' +
-        (personal.eliteUnlocked ? 'Elite' : 'Individual · Included') +
-        '</span></button>';
-    }
-    html += '</div>';
 
-    html += '<div class="fws-meta">' + badge(active) + '</div>';
+    if (biz || personal) {
+      html += '<div class="fws-bar" role="group" aria-label="Workspace switcher">';
+      html += '<div class="fws-segments">';
 
-    html += '<div class="fws-actions">';
-    if (biz && personal) {
-      html +=
-        '<button type="button" class="fws-btn" data-action="owner-draw">Owner\'s Draw</button>';
-    }
-    if (personal && !personal.eliteUnlocked && active && active.kind === 'PERSONAL') {
-      html +=
-        '<button type="button" class="fws-btn fws-btn-elite" data-action="unlock-elite">Unlock Elite Tier</button>';
-    }
-    html += '</div>';
+      if (biz) {
+        html +=
+          '<button type="button" class="fws-seg' +
+          (active && active.id === biz.id ? ' is-active' : '') +
+          '" data-ws-id="' +
+          biz.id +
+          '">Business <span class="fws-badge">5-Bucket</span></button>';
+      }
+      if (personal) {
+        html +=
+          '<button type="button" class="fws-seg' +
+          (active && active.id === personal.id ? ' is-active' : '') +
+          '" data-ws-id="' +
+          personal.id +
+          '">Personal <span class="fws-badge">' +
+          personalSegmentLabel(personal) +
+          '</span></button>';
+      }
+      html += '</div>';
 
-    if (state.drawOpen && biz && personal) {
-      html += '<div class="fws-draw">';
-      html +=
-        '<label>Amount (USD) <input type="number" min="1" step="1" id="fws-amount" value="' +
-        (state.amountCents / 100).toFixed(0) +
-        '"></label>';
-      html +=
-        '<label>Memo <input type="text" id="fws-memo" maxlength="200" value="' +
-        String(state.memo || '').replace(/"/g, '&quot;') +
-        '"></label>';
-      html +=
-        '<button type="button" class="fws-btn" data-action="confirm-draw">Transfer LIF → Personal</button>';
-      html +=
-        '<button type="button" class="fws-btn fws-btn-quiet" data-action="cancel-draw">Cancel</button>';
+      html += '<div class="fws-meta">' + badge(active) + '</div>';
+
+      html += '<div class="fws-actions">';
+      if (biz && personal) {
+        html +=
+          '<button type="button" class="fws-btn" data-action="owner-draw">Owner\'s Draw</button>';
+      }
+      if (personal && active && active.kind === 'PERSONAL') {
+        if (!personal.eliteUnlocked) {
+          html +=
+            '<button type="button" class="fws-btn fws-btn-elite" data-action="unlock-elite"' +
+            (state.unlocking ? ' disabled' : '') +
+            '>' +
+            (state.unlocking ? 'Starting checkout…' : 'Unlock Elite Tier') +
+            '</button>';
+        } else {
+          html +=
+            '<button type="button" class="fws-btn fws-btn-quiet" data-action="manage-elite"' +
+            (state.portalLoading ? ' disabled' : '') +
+            '>' +
+            (state.portalLoading ? 'Opening Billing…' : 'Manage Elite Billing') +
+            '</button>';
+        }
+      }
+      html += '</div>';
+
+      if (state.drawOpen && biz && personal) {
+        html += '<div class="fws-draw">';
+        html +=
+          '<label>Amount (USD) <input type="number" min="1" step="1" id="fws-amount" value="' +
+          (state.amountCents / 100).toFixed(0) +
+          '"></label>';
+        html +=
+          '<label>Memo <input type="text" id="fws-memo" maxlength="200" value="' +
+          String(state.memo || '').replace(/"/g, '&quot;') +
+          '"></label>';
+        html +=
+          '<button type="button" class="fws-btn" data-action="confirm-draw">Transfer LIF → Personal</button>';
+        html +=
+          '<button type="button" class="fws-btn fws-btn-quiet" data-action="cancel-draw">Cancel</button>';
+        html += '</div>';
+      }
+
       html += '</div>';
     }
 
-    html += '</div>';
     root.innerHTML = html;
   }
 
@@ -150,6 +209,12 @@
       '#' +
       ROOT_ID +
       '{font-family:Georgia,"Times New Roman",serif;margin:0.75rem 0}' +
+      '.fws-banner{display:flex;align-items:center;justify-content:space-between;gap:0.75rem;' +
+      'padding:0.65rem 0.85rem;margin-bottom:0.5rem;min-height:44px}' +
+      '.fws-banner-success{background:rgba(16,185,129,0.15);border:1px solid rgba(16,185,129,0.45);color:#d1fae5}' +
+      '.fws-banner-error{background:rgba(239,68,68,0.15);border:1px solid rgba(239,68,68,0.45);color:#fecaca}' +
+      '.fws-banner-dismiss{appearance:none;border:0;background:transparent;color:inherit;font-size:1.25rem;' +
+      'cursor:pointer;min-width:44px;min-height:44px}' +
       '.fws-bar{display:flex;flex-wrap:wrap;gap:0.75rem;align-items:center;' +
       'padding:0.65rem 0.85rem;background:linear-gradient(135deg,#1a2332,#0f1724);' +
       'color:#e8eef6;border:1px solid rgba(212,175,55,0.25)}' +
@@ -164,12 +229,13 @@
       '.fws-actions{display:flex;gap:0.4rem;flex-wrap:wrap}' +
       '.fws-btn{appearance:none;border:1px solid #d4af37;background:#d4af37;color:#111;' +
       'padding:0.4rem 0.7rem;cursor:pointer;min-height:44px;font-weight:600}' +
+      '.fws-btn:disabled{opacity:0.6;cursor:wait}' +
       '.fws-btn-elite{background:transparent;color:#d4af37}' +
       '.fws-btn-quiet{background:transparent;border-color:rgba(255,255,255,0.25);color:#ccc}' +
       '.fws-draw{width:100%;display:flex;flex-wrap:wrap;gap:0.5rem;align-items:end;' +
       'padding-top:0.5rem;border-top:1px solid rgba(255,255,255,0.12)}' +
       '.fws-draw label{display:flex;flex-direction:column;gap:0.2rem;font-size:0.75rem}' +
-      '.fws-draw input{min-height:40px;padding:0.35rem 0.5rem;background:#0b1220;color:#fff;' +
+      '.fws-draw input{min-height:44px;padding:0.35rem 0.5rem;background:#0b1220;color:#fff;' +
       'border:1px solid rgba(255,255,255,0.2)}';
     document.head.appendChild(style);
   }
@@ -181,12 +247,79 @@
       })
       .then(function (data) {
         state.workspaces = (data && data.workspaces) || [];
-        state.activeId = (data && data.activeWorkspaceId) || (state.workspaces[0] && state.workspaces[0].id);
+        if (!state.activeId) {
+          state.activeId =
+            (data && data.activeWorkspaceId) ||
+            (state.workspaces[0] && state.workspaces[0].id);
+        }
         render();
+        return data;
       })
       .catch(function () {
         /* not logged in / module unavailable */
       });
+  }
+
+  function switchTo(workspaceId) {
+    return api('/api/workspaces/switch', { method: 'POST', body: { workspaceId: workspaceId } })
+      .catch(function () {
+        return api('/api/mod_workspaces/switch', {
+          method: 'POST',
+          body: { workspaceId: workspaceId }
+        });
+      })
+      .then(function () {
+        state.activeId = workspaceId;
+        state.drawOpen = false;
+        render();
+        dispatchWorkspaceChanged(workspaceId);
+      });
+  }
+
+  function handleReturnQueryFlags() {
+    var params;
+    try {
+      params = new URLSearchParams(window.location.search);
+    } catch (_) {
+      return Promise.resolve();
+    }
+
+    var upgraded = params.get('elite_upgraded') === '1';
+    var canceled = params.get('elite_canceled') === '1';
+    var portalReturn = params.get('portal_return') === '1';
+    var workspaceParam = params.get('workspace');
+
+    if (!upgraded && !canceled && !portalReturn) return Promise.resolve();
+
+    return load().then(function () {
+      if (upgraded) {
+        state.banner = {
+          type: 'success',
+          text: 'Elite Tier unlocked on your Personal workspace. Turbo Mode and advanced tools unlock at Level 7.'
+        };
+        var personal = findByKind('PERSONAL');
+        var targetId = workspaceParam || (personal && personal.id);
+        if (targetId) {
+          return switchTo(targetId).then(function () {
+            stripEliteQueryParams();
+            render();
+          });
+        }
+      } else if (canceled) {
+        state.banner = {
+          type: 'error',
+          text: 'Elite checkout was canceled. Your Personal seat remains Individual · Included with Business.'
+        };
+      } else if (portalReturn) {
+        state.banner = {
+          type: 'success',
+          text: 'Returned from Stripe billing portal. Elite subscription status will refresh shortly.'
+        };
+        if (workspaceParam) state.activeId = workspaceParam;
+      }
+      stripEliteQueryParams();
+      render();
+    });
   }
 
   function onClick(e) {
@@ -194,28 +327,18 @@
     if (!btn) return;
 
     if (btn.getAttribute('data-ws-id')) {
-      var id = btn.getAttribute('data-ws-id');
-      api('/api/workspaces/switch', { method: 'POST', body: { workspaceId: id } })
-        .catch(function () {
-          return api('/api/mod_workspaces/switch', { method: 'POST', body: { workspaceId: id } });
-        })
-        .then(function () {
-          state.activeId = id;
-          state.drawOpen = false;
-          render();
-          try {
-            window.dispatchEvent(
-              new CustomEvent('facts:workspace-changed', { detail: { workspaceId: id } })
-            );
-          } catch (_) {}
-        })
-        .catch(function (err) {
-          window.alert(err.message || 'Could not switch workspace');
-        });
+      switchTo(btn.getAttribute('data-ws-id')).catch(function (err) {
+        window.alert(err.message || 'Could not switch workspace');
+      });
       return;
     }
 
     var action = btn.getAttribute('data-action');
+    if (action === 'dismiss-banner') {
+      state.banner = null;
+      render();
+      return;
+    }
     if (action === 'owner-draw') {
       state.drawOpen = true;
       render();
@@ -251,8 +374,12 @@
         .then(function (data) {
           state.activeId = personal.id;
           state.drawOpen = false;
+          state.banner = {
+            type: 'success',
+            text: (data && data.message) || 'Owner\'s Draw recorded. Viewing Personal workspace.'
+          };
           render();
-          window.alert((data && data.message) || 'Owner\'s Draw recorded.');
+          dispatchWorkspaceChanged(personal.id);
         })
         .catch(function (err) {
           window.alert(err.message || 'Owner\'s Draw failed');
@@ -261,20 +388,63 @@
     }
     if (action === 'unlock-elite') {
       var personalWs = findByKind('PERSONAL');
-      if (!personalWs) return;
-      api('/api/billing/workspaces/' + encodeURIComponent(personalWs.id) + '/elite-checkout', {
-        method: 'POST',
-        body: {}
-      })
+      if (!personalWs || state.unlocking) return;
+      state.unlocking = true;
+      render();
+      api(
+        '/api/billing/workspaces/' + encodeURIComponent(personalWs.id) + '/elite-checkout',
+        { method: 'POST', body: {} }
+      )
         .then(function (data) {
           if (data && data.checkoutUrl) {
-            window.location.href = data.checkoutUrl;
+            window.location.assign(data.checkoutUrl);
             return;
           }
-          window.alert('Checkout session created, but no URL was returned.');
+          state.unlocking = false;
+          state.banner = {
+            type: 'error',
+            text: 'Checkout session created, but no URL was returned.'
+          };
+          render();
         })
         .catch(function (err) {
-          window.alert(err.message || 'Unable to start Elite checkout');
+          state.unlocking = false;
+          state.banner = {
+            type: 'error',
+            text: err.message || 'Unable to start Elite checkout'
+          };
+          render();
+        });
+      return;
+    }
+    if (action === 'manage-elite') {
+      var eliteWs = findByKind('PERSONAL');
+      if (!eliteWs || !eliteWs.eliteUnlocked || state.portalLoading) return;
+      state.portalLoading = true;
+      render();
+      api('/api/billing/portal-session', {
+        method: 'POST',
+        body: { returnWorkspaceId: eliteWs.id }
+      })
+        .then(function (data) {
+          if (data && data.portalUrl) {
+            window.location.assign(data.portalUrl);
+            return;
+          }
+          state.portalLoading = false;
+          state.banner = {
+            type: 'error',
+            text: 'Could not open billing portal.'
+          };
+          render();
+        })
+        .catch(function (err) {
+          state.portalLoading = false;
+          state.banner = {
+            type: 'error',
+            text: err.message || 'Network error while opening billing portal.'
+          };
+          render();
         });
     }
   }
@@ -294,7 +464,9 @@
     }
     ensureStyles();
     root.addEventListener('click', onClick);
-    load();
+    handleReturnQueryFlags().then(function () {
+      return load();
+    });
   }
 
   if (document.readyState === 'loading') {
@@ -303,5 +475,9 @@
     boot();
   }
 
-  window.FactsWorkspaceSwitcher = { reload: load, state: state };
+  window.FactsWorkspaceSwitcher = {
+    reload: load,
+    switchTo: switchTo,
+    state: state
+  };
 })();

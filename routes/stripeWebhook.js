@@ -7,13 +7,17 @@
  *   POST /api/stripe-webhook     (canonical FACTS)
  *   POST /api/webhooks/stripe    (draft / dashboard alias)
  *
- * Applies express.raw() per-route so signature verification gets a Buffer.
- * Linked Personal Elite handlers run first; optional legacy handler continues
- * for Pro/subscription activation flows in server.js.
+ * Idempotency (user draft): BEGIN +
+ *   INSERT INTO processed_stripe_events ... ON CONFLICT DO NOTHING RETURNING
+ *   rowCount === 0 → 200 { duplicate: true }
+ * Elite handlers run on the same client; ROLLBACK on error so Stripe can retry.
+ * Non-Elite events fall through to the legacy Pro handler after COMMIT.
  */
 
 const express = require('express');
+const { pool } = require('../db/pool');
 const { processLinkedPersonalEliteWebhookEvent } = require('../lib/handleLinkedPersonalEliteWebhook');
+const { ensureProcessedStripeEventsTable } = require('../lib/stripeWebhookIdempotency');
 
 const router = express.Router();
 const rawJson = express.raw({ type: 'application/json' });
@@ -23,6 +27,22 @@ let legacyHandler = null;
 
 function setLegacyStripeWebhookHandler(fn) {
   legacyHandler = typeof fn === 'function' ? fn : null;
+}
+
+function isEliteTerminal(event, eliteResult) {
+  return Boolean(
+    eliteResult &&
+    eliteResult.handled &&
+    (
+      event.type === 'checkout.session.completed' ||
+      event.type === 'invoice.paid' ||
+      event.type === 'invoice.payment_succeeded' ||
+      (event.type === 'customer.subscription.deleted' &&
+        eliteResult.detail === 'elite_deleted') ||
+      (event.type === 'invoice.payment_failed' &&
+        eliteResult.detail === 'elite_grace')
+    )
+  );
 }
 
 async function dispatchStripeWebhook(req, res) {
@@ -53,41 +73,74 @@ async function dispatchStripeWebhook(req, res) {
   console.log('[Stripe Webhook] Received event:', event.type, event.id);
   req.stripeEvent = event;
 
+  const client = await pool.connect();
+  let committed = false;
   try {
-    const eliteResult = await processLinkedPersonalEliteWebhookEvent(event);
-    const eliteTerminal =
-      eliteResult.handled &&
-      (
-        event.type === 'checkout.session.completed' ||
-        event.type === 'invoice.paid' ||
-        (event.type === 'customer.subscription.deleted' &&
-          eliteResult.detail === 'elite_deleted')
-      );
+    await ensureProcessedStripeEventsTable(pool);
+    await client.query('BEGIN');
 
-    if (eliteTerminal) {
-      return res.json({
+    const idempotencyRes = await client.query(
+      `INSERT INTO processed_stripe_events (event_id, event_type)
+       VALUES ($1, $2)
+       ON CONFLICT (event_id) DO NOTHING
+       RETURNING event_id`,
+      [event.id, event.type]
+    );
+
+    if (idempotencyRes.rowCount === 0) {
+      await client.query('COMMIT');
+      committed = true;
+      console.log('[Stripe Webhook] duplicate event.id — skipping:', event.id);
+      return res.status(200).json({
+        received: true,
+        duplicate: true,
+        event_id: event.id
+      });
+    }
+
+    const eliteResult = await processLinkedPersonalEliteWebhookEvent(event, client);
+
+    if (isEliteTerminal(event, eliteResult)) {
+      await client.query('COMMIT');
+      committed = true;
+      return res.status(200).json({
         received: true,
         linked_personal_elite: eliteResult.detail || true
       });
     }
 
+    // Claim kept; hand off to legacy Pro/subscription processor outside this txn.
+    await client.query('COMMIT');
+    committed = true;
+
     if (legacyHandler) {
       return legacyHandler(event, req, res);
     }
 
-    return res.json({
+    return res.status(200).json({
       received: true,
       linked_personal_elite: eliteResult.handled ? eliteResult.detail : false
     });
   } catch (err) {
+    if (!committed) {
+      try { await client.query('ROLLBACK'); } catch (_) { /* ignore */ }
+    } else {
+      // Legacy path failed after claim — allow Stripe retry by clearing the row.
+      try {
+        await pool.query(
+          `DELETE FROM processed_stripe_events WHERE event_id = $1`,
+          [event.id]
+        );
+      } catch (_) { /* ignore */ }
+    }
     console.error(
-      '[Stripe Webhook] Error processing event',
-      event.type,
-      ':',
+      `[Stripe Webhook] Error processing event ${event.id} (${event.type}):`,
       err.message,
       err.stack
     );
-    return res.status(500).json({ error: 'Internal webhook processing error' });
+    return res.status(500).json({ error: 'Webhook handler failure' });
+  } finally {
+    client.release();
   }
 }
 
