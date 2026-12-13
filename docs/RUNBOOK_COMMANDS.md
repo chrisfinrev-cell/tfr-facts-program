@@ -27,6 +27,7 @@ DATABASE_URL="$STAGING_DATABASE_URL" node migrate.js
 ./scripts/verify_migration_counts.sh "staging_post_migration"
 psql "$STAGING_DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/verify_bucket_configs.sql
 psql "$STAGING_DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/verify_owner_draw_parity.sql
+psql "$STAGING_DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/verify_owner_draw_personal_allocations.sql
 
 # 4. Run all three integration test suites sequentially against staging
 NODE_ENV=test \
