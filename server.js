@@ -444,11 +444,13 @@ app.use(function corsErrorHandler(err, req, res, next) {
   });
 }());
 
-// Stripe webhook needs raw Buffer body for signature verification.
-// MUST be registered BEFORE express.json() so body-parser doesn't consume the stream.
-app.use('/api/stripe-webhook', express.raw({ type: 'application/json' }));
+// Stripe webhook router applies express.raw() itself — MUST mount BEFORE express.json()
+// so signature verification receives an unmodified Buffer body.
+const stripeWebhookRouter = require('./routes/stripeWebhook');
+app.use(stripeWebhookRouter);
 
 app.use(express.json({ limit: '5mb' }));
+// billingEliteUpgradeRouter mounts after session (below) — needs JSON + auth.
 
 // Session management — PostgreSQL-backed when DB available, memory fallback otherwise
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
@@ -578,6 +580,14 @@ const {
   tryAutoCompleteChallenge
 } = require('./routes/gamification');
 app.use('/api/business-pro', businessRouter);
+// Linked Personal Elite Checkout + Customer Portal (after express.json + session; webhook is before json)
+const billingEliteUpgradeRouter = require('./routes/billingEliteUpgrade');
+const billingPortalRouter = require('./routes/billingPortal');
+app.use('/api/billing', billingEliteUpgradeRouter);
+app.use('/api/billing', billingPortalRouter);
+// GET /api/workspaces (owner list + bucket configs) — full path on router
+const workspacesListRouter = require('./routes/workspaces');
+app.use(workspacesListRouter);
 app.use('/api/households', householdsRouter);
 app.use('/api/family-invite', familyInviteRouter);
 app.use('/api/goals', goalsRouter);
@@ -10902,31 +10912,12 @@ app.post('/api/subscriptions/verify', async (req, res) => {
 // Accounts that must never be affected by webhook events (all owner emails)
 const STRIPE_EXEMPT_EMAILS = ['dianes3cps@gmail.com', 'ecci2760@gmail.com', 'ecci2760f@gmail.com'];
 
-app.post('/api/stripe-webhook', async (req, res) => {
-  const sig = req.headers['stripe-signature'];
-  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
-
-  if (!webhookSecret) {
-    console.warn('[Stripe Webhook] STRIPE_WEBHOOK_SECRET not set — rejecting event');
-    return res.status(400).json({ error: 'Webhook not configured' });
-  }
-
-  if (!process.env.STRIPE_SECRET_KEY) {
-    console.warn('[Stripe Webhook] STRIPE_SECRET_KEY not set — cannot initialize Stripe');
-    return res.status(400).json({ error: 'Stripe not configured' });
-  }
-
-  let event;
-  try {
-    const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
-    event = stripe.webhooks.constructEvent(req.body, sig, webhookSecret);
-  } catch (err) {
-    console.error('[Stripe Webhook] Signature verification failed:', err.message);
-    return res.status(400).json({ error: `Webhook signature verification failed: ${err.message}` });
-  }
-
-  console.log('[Stripe Webhook] Received event:', event.type, event.id);
-
+/**
+ * Legacy Pro/subscription Stripe event processing.
+ * Signature verify + Linked Personal Elite run in routes/stripeWebhook.js
+ * (mounted before express.json). This handler receives the already-verified event.
+ */
+async function handleLegacyStripeWebhook(event, req, res) {
   try {
     switch (event.type) {
 
@@ -11107,6 +11098,28 @@ app.post('/api/stripe-webhook', async (req, res) => {
           }
           // Check Junior affiliate unlock (18th birthday + curriculum + milestones)
           checkAndGrantAffiliateAccess(whUserId).catch(() => {});
+
+          // Business → provision BUSINESS + sponsored PERSONAL INDIVIDUAL workspaces
+          // Elite standalone → unlock personal Elite seat
+          try {
+            const {
+              provisionBusinessWithLinkedIndividual,
+              activatePersonalEliteForUser
+            } = require('./lib/workspaceProvisioner');
+            const pricing = PLAN_TO_PRICING_TIER[sub.plan] || '';
+            if (pricing === 'business_bundle' || pricing === 'business_core' || sub.plan === 'business_bundle') {
+              provisionBusinessWithLinkedIndividual(
+                whUserId,
+                'Business Workspace',
+                stripeSubscriptionId || null
+              ).catch((err) => console.warn('[Stripe Webhook] business workspace provision:', err.message));
+            } else if (pricing === 'tfr_elite' || sub.plan === 'tfr_elite') {
+              activatePersonalEliteForUser(whUserId, stripeSubscriptionId || null)
+                .catch((err) => console.warn('[Stripe Webhook] personal elite activate:', err.message));
+            }
+          } catch (wsErr) {
+            console.warn('[Stripe Webhook] workspace provision skipped:', wsErr.message);
+          }
         }
 
         console.log(`[Stripe Webhook] checkout.session.completed: activated sub #${subscriptionId} for ${sub.email}, expires ${expiresAt.toISOString()}`);
@@ -11232,6 +11245,26 @@ app.post('/api/stripe-webhook', async (req, res) => {
           [delStripeSubId]
         );
 
+        // Business cancel → linked personal FREE unless standalone Elite paid
+        try {
+          const uTier = await pool.query(
+            `SELECT pricing_tier, cohort_authorized_tier FROM users WHERE id = $1`,
+            [delUser.id]
+          );
+          const pt = (uTier.rows[0] && uTier.rows[0].pricing_tier) || '';
+          const auth = (uTier.rows[0] && uTier.rows[0].cohort_authorized_tier) || '';
+          if (
+            pt === 'business_bundle' ||
+            pt === 'business_core' ||
+            String(auth).toUpperCase() === 'BUSINESS'
+          ) {
+            const { handleBusinessCancellationForUser } = require('./lib/workspaceProvisioner');
+            await handleBusinessCancellationForUser(delUser.id);
+          }
+        } catch (bizCancelErr) {
+          console.warn('[Stripe Webhook] business workspace cancel:', bizCancelErr.message);
+        }
+
         console.log(`[Stripe Webhook] customer.subscription.deleted: marked cancelled for ${delUser.email}, access expires ${delUser.paid_until || 'immediately'}`);
         break;
       }
@@ -11277,7 +11310,9 @@ app.post('/api/stripe-webhook', async (req, res) => {
   }
 
   res.json({ received: true });
-});
+}
+
+stripeWebhookRouter.setLegacyStripeWebhookHandler(handleLegacyStripeWebhook);
 
 app.get('/api/subscriptions/status', async (req, res) => {
   try {
@@ -30554,7 +30589,15 @@ module.exports = app;
       }
     }
 
-    if (!process.env.VERCEL) {
+    // Under node --test / NODE_ENV=test: export app without listen (webhook suite boots the app).
+    const underNodeTest =
+      process.env.NODE_ENV === 'test' ||
+      process.env.FACTS_DISABLE_LISTEN === '1' ||
+      process.execArgv.some(function (arg) {
+        return arg === '--test' || arg.indexOf('--test=') === 0 || arg === '--test-reporter';
+      });
+
+    if (!process.env.VERCEL && !underNodeTest) {
       app.listen(port, () => {
         console.log(`Financial Revolution (FACTS) running on port ${port}`);
         console.log('[PWA] Icons verified — install prompt criteria met');
@@ -30564,6 +30607,11 @@ module.exports = app;
           console.warn('[Modules] Architecture initialization had issues, but server is running');
         }
       });
+    } else if (underNodeTest) {
+      console.log('[boot] test mode — app exported without listen()');
+      if (modulesReady) {
+        console.log('[Modules] Architecture initialized successfully');
+      }
     } else if (modulesReady) {
       console.log('[Modules] Architecture initialized successfully');
     } else {

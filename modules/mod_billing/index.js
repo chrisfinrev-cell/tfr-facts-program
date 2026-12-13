@@ -287,6 +287,8 @@ router.post('/reconcile-hiatus', requireAuth, postReconcileHiatusBacklog);
 
 function mountRoot(app) {
   app.use('/api/billing', router);
+  // Linked Personal Elite checkout is mounted from server.js AFTER express.json()
+  // (see routes/billingEliteUpgrade.js) so auth/session JSON body parsing works.
   // Canonical Twilio/provider callback — no auth; matches users by phone_e164
   app.post('/api/webhooks/sms/opt-status', postInboundSmsOptOut);
 }
