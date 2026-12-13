@@ -174,13 +174,14 @@
     .btn-sm { padding: 4px 10px; font-size: 12px; }
     .btn:disabled { opacity: .5; cursor: not-allowed; }
 
-    /* Compact Upgrade dropdown on Founder / Prime 100 code rows */
+    /* Compact Upgrade dropdown on Founder / Prime 100 code rows.
+       Menu uses position:fixed (set in JS) so table overflow cannot clip/orphan items. */
     .code-upgrade-dd { position: relative; display: inline-block; vertical-align: middle; }
     .code-upgrade-dd .code-upgrade-menu {
-      display: none; position: absolute; right: 0; bottom: calc(100% + 4px);
-      min-width: 128px; background: #1a1b23; border: 1px solid #3f3f46;
-      border-radius: 8px; padding: 4px 0; z-index: 50;
-      box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+      display: none; position: fixed; min-width: 168px; max-height: min(70vh, 360px);
+      overflow-y: auto; background: #1a1b23; border: 1px solid #3f3f46;
+      border-radius: 8px; padding: 4px 0; z-index: 10000;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.55);
     }
     .code-upgrade-dd.open .code-upgrade-menu { display: block; }
     .code-upgrade-dd .code-upgrade-menu button {
@@ -189,6 +190,11 @@
       font-weight: 600; cursor: pointer; font-family: inherit;
     }
     .code-upgrade-dd .code-upgrade-menu button:hover { background: rgba(255,255,255,0.06); color: #fff; }
+    .code-upgrade-dd .code-upgrade-menu .code-upgrade-sep {
+      height: 1px; margin: 4px 0; background: #3f3f46; border: 0;
+    }
+    .code-upgrade-dd .code-upgrade-menu button.code-upgrade-clear { color: #fca5a5; }
+    .code-upgrade-dd .code-upgrade-menu button.code-upgrade-clear:hover { color: #fecaca; background: rgba(239,68,68,0.12); }
 
     /* Inputs */
     input, select { background: #27272a; border: 1px solid #3f3f46; color: #e4e4e7; padding: 8px 12px; border-radius: 8px; font-size: 13px; outline: none; }
@@ -3310,7 +3316,11 @@
         if (!res.ok || !data.success) {
           throw new Error(data.error || 'Upgrade failed');
         }
-        toast('✓ Upgraded to ' + tier);
+        if (data.cleared || String(tier).toUpperCase() === 'NONE') {
+          toast('✓ Upgrade cleared (pricing → free)');
+        } else {
+          toast('✓ Upgraded to ' + tier);
+        }
         if (document.getElementById('user-detail-content')) {
           await loadUserDetails(userId);
         }
@@ -3339,19 +3349,55 @@
       return mail.indexOf('@') !== -1;
     }
 
-    /** One Upgrade dropdown (Elite / Business) for Founder / Prime 100 rows (hidden when no user). */
+    /**
+     * Upgrade menu for Founder / Prime rows.
+     * Tiers match admin TIERS: Free / Individual / Family / Elite / Business / Sovereign
+     * + Remove upgrade (clears cohort_authorized_tier + free pricing).
+     */
     function codeRowEliteBusinessButtons(userId, email) {
       if (!codeRowHasResolvableUser(userId, email)) return '';
       const idEnc = encodeURIComponent(userId != null ? String(userId).trim() : '');
       const emailEnc = encodeURIComponent(email != null ? String(email).trim() : '');
+      const item = function (label, choice) {
+        return '<button type="button" role="menuitem" onclick="upgradeCodeRowUser(decodeURIComponent(\'' +
+          idEnc + '\'), decodeURIComponent(\'' + emailEnc + '\'), \'' + choice + '\')">' + label + '</button>';
+      };
       return '<span class="code-upgrade-dd">' +
         '<button class="btn btn-secondary btn-sm" type="button" onclick="toggleCodeUpgradeMenu(this, event)">Upgrade ▾</button>' +
         '<span class="code-upgrade-menu" role="menu">' +
-        '<button type="button" role="menuitem" onclick="upgradeCodeRowUser(decodeURIComponent(\'' +
-        idEnc + '\'), decodeURIComponent(\'' + emailEnc + '\'), \'ELITE\')">Elite</button>' +
-        '<button type="button" role="menuitem" onclick="upgradeCodeRowUser(decodeURIComponent(\'' +
-        idEnc + '\'), decodeURIComponent(\'' + emailEnc + '\'), \'BUSINESS\')">Business</button>' +
+        item('Free', 'free') +
+        item('Individual', 'individual') +
+        item('Family', 'family') +
+        item('Elite', 'ELITE') +
+        item('Business', 'BUSINESS') +
+        item('Sovereign', 'sovereign') +
+        '<div class="code-upgrade-sep" role="separator"></div>' +
+        '<button type="button" role="menuitem" class="code-upgrade-clear" onclick="upgradeCodeRowUser(decodeURIComponent(\'' +
+        idEnc + '\'), decodeURIComponent(\'' + emailEnc + '\'), \'NONE\')">Remove upgrade</button>' +
         '</span></span>';
+    }
+
+    function positionCodeUpgradeMenu(wrap, btn) {
+      const menu = wrap && wrap.querySelector ? wrap.querySelector('.code-upgrade-menu') : null;
+      if (!menu || !btn) return;
+      menu.style.visibility = 'hidden';
+      menu.style.display = 'block';
+      const rect = btn.getBoundingClientRect();
+      const menuHeight = menu.offsetHeight || 280;
+      const menuWidth = Math.max(menu.offsetWidth || 168, 168);
+      const spaceBelow = window.innerHeight - rect.bottom;
+      const openAbove = spaceBelow < menuHeight + 8 && rect.top > menuHeight + 8;
+      let top = openAbove ? (rect.top - menuHeight - 4) : (rect.bottom + 4);
+      let left = rect.right - menuWidth;
+      if (left < 8) left = 8;
+      if (left + menuWidth > window.innerWidth - 8) left = Math.max(8, window.innerWidth - menuWidth - 8);
+      if (top < 8) top = 8;
+      if (top + menuHeight > window.innerHeight - 8) top = Math.max(8, window.innerHeight - menuHeight - 8);
+      menu.style.top = top + 'px';
+      menu.style.left = left + 'px';
+      menu.style.right = 'auto';
+      menu.style.bottom = 'auto';
+      menu.style.visibility = '';
     }
 
     function toggleCodeUpgradeMenu(btn, event) {
@@ -3363,7 +3409,12 @@
       document.querySelectorAll('.code-upgrade-dd.open').forEach(function (el) {
         if (el !== wrap) el.classList.remove('open');
       });
-      if (wrap) wrap.classList.toggle('open');
+      if (!wrap) return;
+      const willOpen = !wrap.classList.contains('open');
+      wrap.classList.toggle('open', willOpen);
+      if (willOpen) {
+        positionCodeUpgradeMenu(wrap, btn);
+      }
     }
 
     function closeCodeUpgradeMenus() {
@@ -3378,6 +3429,8 @@
         if (e.target && e.target.closest && e.target.closest('.code-upgrade-dd')) return;
         closeCodeUpgradeMenus();
       });
+      window.addEventListener('scroll', closeCodeUpgradeMenus, true);
+      window.addEventListener('resize', closeCodeUpgradeMenus);
     }
 
     async function resolveAdminUserId(userId, email) {
@@ -3401,7 +3454,36 @@
       return null;
     }
 
-    async function upgradeCodeRowUser(userId, email, tier) {
+    async function resolveAdminUserEmail(userId, email) {
+      const mail = email != null ? String(email).trim() : '';
+      if (mail.indexOf('@') !== -1) return mail.toLowerCase();
+      const id = await resolveAdminUserId(userId, email);
+      if (!id) return null;
+      const res = await fetch('/api/admin/users/' + id + '/details', { credentials: 'same-origin' });
+      const data = await res.json().catch(function () { return {}; });
+      if (data && data.success && data.user && data.user.email) return String(data.user.email).toLowerCase();
+      return null;
+    }
+
+    async function setCodeRowPricingTier(targetEmail, tierKey) {
+      const res = await fetch('/api/mod_subscription/admin/set-tier', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tier: canonicalPricingTier(tierKey),
+          target_email: targetEmail
+        })
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Could not set pricing tier.');
+      }
+      toast('✓ Pricing set to ' + (data.display_name || tierKey));
+      return data;
+    }
+
+    async function upgradeCodeRowUser(userId, email, choice) {
       closeCodeUpgradeMenus();
       try {
         const id = await resolveAdminUserId(userId, email);
@@ -3409,7 +3491,36 @@
           toast('No user account found for this code yet.', true);
           return;
         }
-        await upgradeBetaUser(id, tier);
+        const raw = String(choice || '').trim();
+        const upper = raw.toUpperCase();
+
+        // Beta cohort grant / clear (Elite, Business, Remove upgrade)
+        if (upper === 'ELITE' || upper === 'BUSINESS' || upper === 'NONE' || upper === 'CLEAR') {
+          await upgradeBetaUser(id, upper === 'CLEAR' ? 'NONE' : upper);
+          return;
+        }
+
+        // Full product tier set via admin set-tier (Free / Individual / Family / Sovereign)
+        const tierKey = normalizeTierName(raw);
+        const targetEmail = await resolveAdminUserEmail(userId, email);
+        if (!targetEmail) {
+          toast('Could not resolve that user email for a tier change.', true);
+          return;
+        }
+        // Free clears cohort Elite/Business grant and resets pricing (same as Remove upgrade).
+        if (tierKey === 'free') {
+          await upgradeBetaUser(id, 'NONE');
+          return;
+        }
+        if (tierKey === 'elite') {
+          await upgradeBetaUser(id, 'ELITE');
+          return;
+        }
+        if (tierKey === 'business') {
+          await upgradeBetaUser(id, 'BUSINESS');
+          return;
+        }
+        await setCodeRowPricingTier(targetEmail, tierKey);
       } catch (err) {
         toast('Upgrade failed: ' + (err.message || 'Unknown error'), true);
       }
