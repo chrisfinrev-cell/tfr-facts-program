@@ -451,17 +451,18 @@ describe('GET /api/workspaces & POST /api/workspaces/owner-draw', () => {
     assert.equal(Number(persEntries.rows[0].amount), 250);
     assert.equal(persEntries.rows[0].metadata.entry_type, 'INCOME_INFLOW');
 
-    // 3. Six personal bucket allocations in metadata sum to drawCents
-    const allocs = persEntries.rows[0].metadata.allocations || [];
-    assert.equal(allocs.length, 6);
-    const totalAllocated = allocs.reduce(
-      (sum, row) => sum + Number(row.amount_cents),
+    // 3. Zero-drift object map {NEC:n,…} sums to drawCents
+    const allocs = persEntries.rows[0].metadata.allocations || {};
+    assert.equal(typeof allocs, 'object');
+    assert.ok(!Array.isArray(allocs), 'allocations should be object map, not array');
+    const keys = Object.keys(allocs);
+    assert.equal(keys.length, 6);
+    const totalAllocated = Object.values(allocs).reduce(
+      (sum, cents) => sum + Number(cents),
       0
     );
     assert.equal(totalAllocated, drawCents);
-    assert.equal(
-      Number(allocs.find((a) => a.bucket_code === 'NEC').amount_cents),
-      12500
-    );
+    assert.equal(Number(allocs.NEC), 12500);
   });
 });
+

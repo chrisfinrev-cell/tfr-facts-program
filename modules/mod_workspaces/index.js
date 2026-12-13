@@ -23,6 +23,10 @@ const {
   PERSONAL_BUCKETS
 } = require('../../lib/workspaceProvisioner');
 const { ensureLedgerSchema } = require('../mod_ledger/schema');
+const {
+  splitPersonalBuckets,
+  pctConfigFromBucketRow
+} = require('../../utils/splitPersonalBuckets');
 
 const router = express.Router();
 
@@ -152,7 +156,7 @@ router.post('/owner-draw', requireSession, asyncRoute(async (req, res) => {
 
     const amountDollars = (amountCents / 100).toFixed(2);
 
-    // Split personal inflow across 6-bucket config (remainder cents on last bucket).
+    // Zero-drift 6-bucket split (largest-remainder) → object map {NEC:n,…}.
     const cfgRes = await client.query(
       `SELECT nec_pct, vel_pct, res_pct, gro_pct, lif_pct, leg_pct
        FROM workspace_bucket_configs WHERE workspace_id = $1`,
@@ -161,27 +165,10 @@ router.post('/owner-draw', requireSession, asyncRoute(async (req, res) => {
     const cfg = cfgRes.rows[0] || {
       nec_pct: 50, vel_pct: 10, res_pct: 10, gro_pct: 10, lif_pct: 10, leg_pct: 10
     };
-    const pctKeys = [
-      ['NEC', Number(cfg.nec_pct)],
-      ['VEL', Number(cfg.vel_pct)],
-      ['RES', Number(cfg.res_pct)],
-      ['GRO', Number(cfg.gro_pct)],
-      ['LIF', Number(cfg.lif_pct)],
-      ['LEG', Number(cfg.leg_pct)]
-    ];
-    const personalAllocations = [];
-    let allocated = 0;
-    for (let i = 0; i < pctKeys.length; i += 1) {
-      const [bucket_code, pct] = pctKeys[i];
-      let amount_cents;
-      if (i === pctKeys.length - 1) {
-        amount_cents = amountCents - allocated;
-      } else {
-        amount_cents = Math.floor((amountCents * pct) / 100);
-        allocated += amount_cents;
-      }
-      personalAllocations.push({ bucket_code, amount_cents });
-    }
+    const personalAllocations = splitPersonalBuckets(
+      amountCents,
+      pctConfigFromBucketRow(cfg)
+    );
 
     const bizTxn = await client.query(
       `INSERT INTO ledger_transactions (
