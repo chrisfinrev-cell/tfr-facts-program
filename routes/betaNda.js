@@ -675,19 +675,36 @@ router.post('/api/cohort-benefits/sign', async (req, res) => {
       ipAddress: requestIp(req),
       userAgent: String(req.headers['user-agent'] || '').slice(0, 500)
     });
-    return res.json({ success: true, cohort: signed.cohort, redirect: '/phase-zero' });
+    return res.json({
+      success: true,
+      ok: true,
+      cohort: signed.cohort,
+      account_type: signed.account_type || 'Beta',
+      is_beta_tester: signed.is_beta_tester !== false,
+      redirect: '/phase-zero'
+    });
   } catch (err) {
     const status = err && err.status ? err.status : 500;
-    console.error('cohort benefit sign error', {
-      code: err && err.code,
-      detail: err && err.detail,
-      message: err && err.message,
-      status
-    });
+    const step = (err && err.step) || 'persist_signature';
+    const code = (err && err.code) || 'SIGN_SAVE_FAILED';
     const message = err && err.message
       ? err.message
       : 'Could not record that signature.';
-    return res.status(status).json({ error: message });
+    console.error('cohort benefit sign error', {
+      code,
+      detail: err && err.detail,
+      message,
+      step,
+      status
+    });
+    return res.status(status).json({
+      ok: false,
+      error: message,
+      code,
+      step,
+      message,
+      detail: err && err.detail || null
+    });
   }
 });
 

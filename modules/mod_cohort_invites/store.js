@@ -397,19 +397,37 @@ async function signInvite(db, {
        WHERE id = $1`,
       [invite.id]
     );
-    await client.query(
-      `UPDATE users
-       SET invite_metadata = COALESCE(invite_metadata, '{}'::jsonb) || $2::jsonb
-       WHERE id = $1`,
-      [userId, JSON.stringify({
-        cohort: invite.cohort_type,
-        pool: invite.cohort_type === 'FOUNDER' ? 'founder' : 'admin',
-        letter: invite.cohort_type === 'FOUNDER' ? 'founder' : 'hundred',
-        role: invite.cohort_type === 'FOUNDER' ? 'founder' : 'prime_100',
-        cohortAgreementSigned: true,
-        termsVersion: TERMS_VERSION
-      })]
-    );
+    const metaPayload = JSON.stringify({
+      cohort: invite.cohort_type,
+      pool: invite.cohort_type === 'FOUNDER' ? 'founder' : 'admin',
+      letter: invite.cohort_type === 'FOUNDER' ? 'founder' : 'hundred',
+      role: invite.cohort_type === 'FOUNDER' ? 'founder' : 'prime_100',
+      cohortAgreementSigned: true,
+      termsVersion: TERMS_VERSION
+    });
+    try {
+      await client.query(
+        `UPDATE users
+         SET invite_metadata = COALESCE(invite_metadata, '{}'::jsonb) || $2::jsonb,
+             is_beta_tester = TRUE,
+             cohort = $3,
+             updated_at = NOW()
+         WHERE id = $1`,
+        [userId, metaPayload, invite.cohort_type]
+      );
+    } catch (userUpdateErr) {
+      // Older hosts may lack cohort/updated_at until ensureUserAccountTypeColumns runs.
+      if (!/column|does not exist|42703/i.test(String(userUpdateErr && userUpdateErr.message || ''))) {
+        throw userUpdateErr;
+      }
+      await client.query(
+        `UPDATE users
+         SET invite_metadata = COALESCE(invite_metadata, '{}'::jsonb) || $2::jsonb,
+             is_beta_tester = TRUE
+         WHERE id = $1`,
+        [userId, metaPayload]
+      );
+    }
     await client.query('COMMIT');
     return {
       alreadySigned: false,

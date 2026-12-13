@@ -102,7 +102,13 @@
         })
       }).then(function (res) { return res.json().then(function (data) { return { res: res, data: data }; }); })
         .then(function (out) {
-          if (!out.res.ok || !out.data.success) throw new Error(out.data.error || 'Could not record the signature.');
+          if (!out.res.ok || !out.data.success) {
+            var parts = [];
+            if (out.data && out.data.code) parts.push(String(out.data.code));
+            if (out.data && out.data.step) parts.push('step=' + String(out.data.step));
+            var detail = parts.length ? (' [' + parts.join(' · ') + ']') : '';
+            throw new Error((out.data && (out.data.message || out.data.error)) || ('Could not record the signature.' + detail));
+          }
           status.style.color = '#6ee7b7';
           status.textContent = 'Signed. Your seat is locked and your referral link can unlock after onboarding.';
           window.location.href = out.data.redirect || '/phase-zero';

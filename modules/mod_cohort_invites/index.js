@@ -135,6 +135,7 @@ router.post('/:code/sign', async (req, res) => {
       code: err && err.code,
       detail: err && err.detail,
       message: err && err.message,
+      step: err && err.step,
       constraint: err && err.constraint,
       table: err && err.table
     });
@@ -142,63 +143,74 @@ router.post('/:code/sign', async (req, res) => {
     return res.status(friendly.status).json({
       ok: false,
       error: friendly.error,
-      code: err && err.code || null,
-      detail: err && err.detail || null,
-      message: err && err.message || null
+      code: friendly.code,
+      step: friendly.step,
+      message: friendly.message,
+      detail: friendly.detail
     });
   }
 });
 
 function mapSignError(err) {
-  const code = err && err.code;
-  const detail = err && err.detail ? String(err.detail) : '';
-  const message = String((err && err.message) || '');
-  const diag = [code, detail].filter(Boolean).join(' · ');
-  if (code === '42P01') {
+  const pgCode = err && err.code ? String(err.code) : null;
+  const detail = err && err.detail ? String(err.detail) : null;
+  const step = (err && err.step) || 'persist_signature';
+  const rawMessage = String((err && err.message) || '').trim();
+  const diag = [pgCode, detail].filter(Boolean).join(' · ');
+
+  function pack(status, code, message) {
     return {
-      status: 503,
-      error: diag
+      status,
+      code,
+      step,
+      message,
+      detail,
+      error: message
+    };
+  }
+
+  if (pgCode === '42P01') {
+    return pack(
+      503,
+      '42P01',
+      diag
         ? `Signature storage is still setting up (${diag}). Wait a moment and try again.`
         : 'Signature storage is still setting up. Wait a moment and try again.'
-    };
+    );
   }
-  if (code === '42703') {
-    return {
-      status: 503,
-      error: diag
+  if (pgCode === '42703') {
+    return pack(
+      503,
+      '42703',
+      diag
         ? `Signature storage is missing a required field (${diag}). Please try again in a moment.`
         : 'Signature storage is missing a required field. Please try again in a moment.'
-    };
+    );
   }
-  if (code === '23505') {
-    return {
-      status: 409,
-      error: 'This seat signature was already recorded.'
-    };
+  if (pgCode === '23505') {
+    return pack(409, '23505', 'This seat signature was already recorded.');
   }
-  if (code === '23503') {
-    return {
-      status: 400,
-      error: diag
+  if (pgCode === '23503') {
+    return pack(
+      400,
+      '23503',
+      diag
         ? `That invite or account could not be linked for signing (${diag}).`
         : 'That invite or account could not be linked for signing.'
-    };
+    );
   }
-  if (/invalid time value/i.test(message)) {
-    return {
-      status: 500,
-      error: 'Signature timestamp could not be recorded. Please try again.'
-    };
+  if (/invalid time value/i.test(rawMessage)) {
+    return pack(500, 'INVALID_TIME', 'Signature timestamp could not be recorded. Please try again.');
   }
-  if (err && err.status && err.message) {
-    return { status: err.status, error: err.message };
+  if (err && err.status && rawMessage) {
+    return pack(err.status, pgCode || 'SIGN_ERROR', rawMessage);
   }
-  return {
-    status: 500,
-    error: message && message.length < 180
-      ? `Could not save the signature (${diag ? diag + ': ' : ''}${message}).`
-      : 'Could not save the signature.'
-  };
+  const message = rawMessage && rawMessage.length < 180
+    ? `Could not save the signature (${diag ? diag + ': ' : ''}${rawMessage}).`
+    : (diag
+      ? `Could not save the signature (${diag}).`
+      : `Could not save the signature (step=${step}).`);
+  return pack(500, pgCode || 'SIGN_SAVE_FAILED', message);
 }
 
 async function healthCheck(pool) {
