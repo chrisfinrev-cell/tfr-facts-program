@@ -174,6 +174,22 @@
     .btn-sm { padding: 4px 10px; font-size: 12px; }
     .btn:disabled { opacity: .5; cursor: not-allowed; }
 
+    /* Compact Upgrade dropdown on Founder / Prime 100 code rows */
+    .code-upgrade-dd { position: relative; display: inline-block; vertical-align: middle; }
+    .code-upgrade-dd .code-upgrade-menu {
+      display: none; position: absolute; right: 0; bottom: calc(100% + 4px);
+      min-width: 128px; background: #1a1b23; border: 1px solid #3f3f46;
+      border-radius: 8px; padding: 4px 0; z-index: 50;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+    }
+    .code-upgrade-dd.open .code-upgrade-menu { display: block; }
+    .code-upgrade-dd .code-upgrade-menu button {
+      display: block; width: 100%; text-align: left; padding: 8px 12px;
+      border: none; background: none; color: #a1a1aa; font-size: 12px;
+      font-weight: 600; cursor: pointer; font-family: inherit;
+    }
+    .code-upgrade-dd .code-upgrade-menu button:hover { background: rgba(255,255,255,0.06); color: #fff; }
+
     /* Inputs */
     input, select { background: #27272a; border: 1px solid #3f3f46; color: #e4e4e7; padding: 8px 12px; border-radius: 8px; font-size: 13px; outline: none; }
     input:focus, select:focus { border-color: #10b981; }
@@ -2615,14 +2631,22 @@
           if (!c || !c.code) return '';
           const status = c.status || c.inviteStatus || 'ACTIVE';
           const unused = !(status === 'USED' || status === 'REVOKED' || status === 'signed_up' || status === 'revoked');
+          const sentEmail = c.sent_to_email || c.assignedEmail || '';
           const sentTo = c.sent_to_name || c.assignedName
-            ? escHtml(c.sent_to_name || c.assignedName) + (c.sent_to_email || c.assignedEmail ? '<br><small>' + escHtml(c.sent_to_email || c.assignedEmail) + '</small>' : '')
-            : escHtml(c.sent_to_email || c.assignedEmail || '—');
+            ? escHtml(c.sent_to_name || c.assignedName) + (sentEmail ? '<br><small>' + escHtml(sentEmail) + '</small>' : '')
+            : escHtml(sentEmail || '—');
           const usedBy = c.claimed_by_email || c.usedBy || '—';
-          const actions = unused
+          const upgradeUserId = (c.claimed_by_user_id != null && c.claimed_by_user_id !== '')
+            ? c.claimed_by_user_id
+            : (c.usedBy && /^\d+$/.test(String(c.usedBy).trim()) ? c.usedBy : '');
+          const upgradeEmail = c.claimed_by_email || sentEmail ||
+            (c.usedBy && String(c.usedBy).indexOf('@') !== -1 ? c.usedBy : '');
+          const upgradeBtns = codeRowEliteBusinessButtons(upgradeUserId, upgradeEmail);
+          const actions = (unused
             ? '<button class="btn btn-primary btn-sm" onclick="sendPrime100Code(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'))">Email</button> ' +
               '<button class="btn btn-secondary btn-sm" onclick="copyToClipboard(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'))">Copy</button>'
-            : '<button class="btn btn-secondary btn-sm" onclick="copyToClipboard(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'))">Copy</button>';
+            : '<button class="btn btn-secondary btn-sm" onclick="copyToClipboard(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'))">Copy</button>') +
+            (upgradeBtns ? ' ' + upgradeBtns : '');
           return '<tr><td><code>' + escHtml(c.code) + '</code></td><td>' + escHtml(POOL_STATUS_LABELS[status] || status) +
             '</td><td>' + sentTo + '</td><td>' + escHtml(usedBy) +
             '</td><td style="white-space:nowrap;">' + actions + '</td></tr>';
@@ -2888,13 +2912,17 @@
         founderBody.innerHTML = window.__FOUNDER_CODES__.length
           ? window.__FOUNDER_CODES__.map(function (code) {
             const unused = code.status !== 'signed_up';
+            const usedEmail = code.claimed_by_email || code.sent_to_email || '';
+            const upgradeBtns = codeRowEliteBusinessButtons(code.claimed_by_user_id, usedEmail);
             return '<tr><td><strong>' + escHtml(code.code) + '</strong></td><td>' + escHtml(code.status || '') +
-              '</td><td>' + escHtml(code.claimed_by_email || code.sent_to_email || '') + '</td><td>' +
+              '</td><td>' + escHtml(usedEmail) + '</td><td style="white-space:nowrap;">' +
               (unused
                 ? '<button class="btn btn-primary btn-sm" onclick="sendFounderCode(\'' + escHtml(code.code) + '\')">Email</button> '
                 : '') +
               '<button class="btn btn-secondary btn-sm" onclick="copyToClipboard(\'' +
-              escHtml(code.code) + '\')">Copy</button></td></tr>';
+              escHtml(code.code) + '\')">Copy</button>' +
+              (upgradeBtns ? ' ' + upgradeBtns : '') +
+              '</td></tr>';
           }).join('')
           : '<tr><td colspan="4" style="color:#fca5a5;">' + escHtml(data.founderError || 'No Founder codes yet.') + '</td></tr>';
       }
@@ -3274,12 +3302,103 @@
           throw new Error(data.error || 'Upgrade failed');
         }
         toast('✓ Upgraded to ' + tier);
-        await loadUserDetails(userId);
+        if (document.getElementById('user-detail-content')) {
+          await loadUserDetails(userId);
+        }
       } catch (err) {
         toast('Upgrade failed: ' + err.message, true);
       }
     }
     window.upgradeBetaUser = upgradeBetaUser;
+
+    /** True when the row has a numeric user id or an email we can try to resolve. */
+    function codeRowHasResolvableUser(userId, email) {
+      const id = userId != null && String(userId).trim() !== '' && String(userId).trim() !== '—'
+        ? String(userId).trim()
+        : '';
+      if (id && /^\d+$/.test(id)) return true;
+      const mail = email != null ? String(email).trim() : '';
+      return mail.indexOf('@') !== -1;
+    }
+
+    /** One Upgrade dropdown (Elite / Business) for Founder / Prime 100 rows (hidden when no user). */
+    function codeRowEliteBusinessButtons(userId, email) {
+      if (!codeRowHasResolvableUser(userId, email)) return '';
+      const idEnc = encodeURIComponent(userId != null ? String(userId).trim() : '');
+      const emailEnc = encodeURIComponent(email != null ? String(email).trim() : '');
+      return '<span class="code-upgrade-dd">' +
+        '<button class="btn btn-secondary btn-sm" type="button" onclick="toggleCodeUpgradeMenu(this, event)">Upgrade ▾</button>' +
+        '<span class="code-upgrade-menu" role="menu">' +
+        '<button type="button" role="menuitem" onclick="upgradeCodeRowUser(decodeURIComponent(\'' +
+        idEnc + '\'), decodeURIComponent(\'' + emailEnc + '\'), \'ELITE\')">Elite</button>' +
+        '<button type="button" role="menuitem" onclick="upgradeCodeRowUser(decodeURIComponent(\'' +
+        idEnc + '\'), decodeURIComponent(\'' + emailEnc + '\'), \'BUSINESS\')">Business</button>' +
+        '</span></span>';
+    }
+
+    function toggleCodeUpgradeMenu(btn, event) {
+      if (event) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      const wrap = btn && btn.closest ? btn.closest('.code-upgrade-dd') : null;
+      document.querySelectorAll('.code-upgrade-dd.open').forEach(function (el) {
+        if (el !== wrap) el.classList.remove('open');
+      });
+      if (wrap) wrap.classList.toggle('open');
+    }
+
+    function closeCodeUpgradeMenus() {
+      document.querySelectorAll('.code-upgrade-dd.open').forEach(function (el) {
+        el.classList.remove('open');
+      });
+    }
+
+    if (!window.__CODE_UPGRADE_DD_BOUND__) {
+      window.__CODE_UPGRADE_DD_BOUND__ = true;
+      document.addEventListener('click', function (e) {
+        if (e.target && e.target.closest && e.target.closest('.code-upgrade-dd')) return;
+        closeCodeUpgradeMenus();
+      });
+    }
+
+    async function resolveAdminUserId(userId, email) {
+      const idRaw = userId != null ? String(userId).trim() : '';
+      if (idRaw && /^\d+$/.test(idRaw)) return parseInt(idRaw, 10);
+      const mail = email != null ? String(email).trim().toLowerCase() : '';
+      if (!mail || mail.indexOf('@') === -1) return null;
+      const res = await fetch('/api/admin/users/search?q=' + encodeURIComponent(mail), {
+        credentials: 'same-origin'
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (!res.ok || !data.success) {
+        throw new Error((data && data.error) || 'Could not look up that user.');
+      }
+      const users = Array.isArray(data.users) ? data.users : [];
+      const exact = users.find(function (u) {
+        return u && String(u.email || '').toLowerCase() === mail;
+      });
+      if (exact && exact.id) return parseInt(exact.id, 10);
+      if (users.length === 1 && users[0] && users[0].id) return parseInt(users[0].id, 10);
+      return null;
+    }
+
+    async function upgradeCodeRowUser(userId, email, tier) {
+      closeCodeUpgradeMenus();
+      try {
+        const id = await resolveAdminUserId(userId, email);
+        if (!id) {
+          toast('No user account found for this code yet.', true);
+          return;
+        }
+        await upgradeBetaUser(id, tier);
+      } catch (err) {
+        toast('Upgrade failed: ' + (err.message || 'Unknown error'), true);
+      }
+    }
+    window.upgradeCodeRowUser = upgradeCodeRowUser;
+    window.toggleCodeUpgradeMenu = toggleCodeUpgradeMenu;
+    window.codeRowEliteBusinessButtons = codeRowEliteBusinessButtons;
 
     function initTierSwitcher() {
       // Show banner if user has testing_override (from /api/auth/me response stored in window.__ADMIN_USER__)
