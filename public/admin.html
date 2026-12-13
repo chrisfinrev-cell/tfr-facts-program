@@ -174,6 +174,22 @@
     .btn-sm { padding: 4px 10px; font-size: 12px; }
     .btn:disabled { opacity: .5; cursor: not-allowed; }
 
+    /* Compact Upgrade dropdown on Founder / Prime 100 code rows */
+    .code-upgrade-dd { position: relative; display: inline-block; vertical-align: middle; }
+    .code-upgrade-dd .code-upgrade-menu {
+      display: none; position: absolute; right: 0; bottom: calc(100% + 4px);
+      min-width: 128px; background: #1a1b23; border: 1px solid #3f3f46;
+      border-radius: 8px; padding: 4px 0; z-index: 50;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+    }
+    .code-upgrade-dd.open .code-upgrade-menu { display: block; }
+    .code-upgrade-dd .code-upgrade-menu button {
+      display: block; width: 100%; text-align: left; padding: 8px 12px;
+      border: none; background: none; color: #a1a1aa; font-size: 12px;
+      font-weight: 600; cursor: pointer; font-family: inherit;
+    }
+    .code-upgrade-dd .code-upgrade-menu button:hover { background: rgba(255,255,255,0.06); color: #fff; }
+
     /* Inputs */
     input, select { background: #27272a; border: 1px solid #3f3f46; color: #e4e4e7; padding: 8px 12px; border-radius: 8px; font-size: 13px; outline: none; }
     input:focus, select:focus { border-color: #10b981; }
@@ -3305,15 +3321,45 @@
       return mail.indexOf('@') !== -1;
     }
 
-    /** Elite + Business buttons for Founder / Prime 100 code rows (hidden when no user). */
+    /** One Upgrade dropdown (Elite / Business) for Founder / Prime 100 rows (hidden when no user). */
     function codeRowEliteBusinessButtons(userId, email) {
       if (!codeRowHasResolvableUser(userId, email)) return '';
       const idEnc = encodeURIComponent(userId != null ? String(userId).trim() : '');
       const emailEnc = encodeURIComponent(email != null ? String(email).trim() : '');
-      return '<button class="btn btn-secondary btn-sm" type="button" onclick="upgradeCodeRowUser(decodeURIComponent(\'' +
-        idEnc + '\'), decodeURIComponent(\'' + emailEnc + '\'), \'ELITE\')">Elite</button> ' +
-        '<button class="btn btn-secondary btn-sm" type="button" onclick="upgradeCodeRowUser(decodeURIComponent(\'' +
-        idEnc + '\'), decodeURIComponent(\'' + emailEnc + '\'), \'BUSINESS\')">Business</button>';
+      return '<span class="code-upgrade-dd">' +
+        '<button class="btn btn-secondary btn-sm" type="button" onclick="toggleCodeUpgradeMenu(this, event)">Upgrade ▾</button>' +
+        '<span class="code-upgrade-menu" role="menu">' +
+        '<button type="button" role="menuitem" onclick="upgradeCodeRowUser(decodeURIComponent(\'' +
+        idEnc + '\'), decodeURIComponent(\'' + emailEnc + '\'), \'ELITE\')">Elite</button>' +
+        '<button type="button" role="menuitem" onclick="upgradeCodeRowUser(decodeURIComponent(\'' +
+        idEnc + '\'), decodeURIComponent(\'' + emailEnc + '\'), \'BUSINESS\')">Business</button>' +
+        '</span></span>';
+    }
+
+    function toggleCodeUpgradeMenu(btn, event) {
+      if (event) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      const wrap = btn && btn.closest ? btn.closest('.code-upgrade-dd') : null;
+      document.querySelectorAll('.code-upgrade-dd.open').forEach(function (el) {
+        if (el !== wrap) el.classList.remove('open');
+      });
+      if (wrap) wrap.classList.toggle('open');
+    }
+
+    function closeCodeUpgradeMenus() {
+      document.querySelectorAll('.code-upgrade-dd.open').forEach(function (el) {
+        el.classList.remove('open');
+      });
+    }
+
+    if (!window.__CODE_UPGRADE_DD_BOUND__) {
+      window.__CODE_UPGRADE_DD_BOUND__ = true;
+      document.addEventListener('click', function (e) {
+        if (e.target && e.target.closest && e.target.closest('.code-upgrade-dd')) return;
+        closeCodeUpgradeMenus();
+      });
     }
 
     async function resolveAdminUserId(userId, email) {
@@ -3338,6 +3384,7 @@
     }
 
     async function upgradeCodeRowUser(userId, email, tier) {
+      closeCodeUpgradeMenus();
       try {
         const id = await resolveAdminUserId(userId, email);
         if (!id) {
@@ -3350,6 +3397,7 @@
       }
     }
     window.upgradeCodeRowUser = upgradeCodeRowUser;
+    window.toggleCodeUpgradeMenu = toggleCodeUpgradeMenu;
     window.codeRowEliteBusinessButtons = codeRowEliteBusinessButtons;
 
     function initTierSwitcher() {
