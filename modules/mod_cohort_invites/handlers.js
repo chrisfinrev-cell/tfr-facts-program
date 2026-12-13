@@ -225,7 +225,16 @@ async function handleGetCohortInvite(pool, codeParam) {
 }
 
 async function handleSignCohortInvite(pool, req) {
-  await ensureTables(pool);
+  let step = 'ensure_schema';
+  try {
+    const { ensureSignatureTable } = require('../../lib/cohortBenefitSign');
+    await ensureSignatureTable(pool);
+  } catch (err) {
+    err.step = err.step || step;
+    throw err;
+  }
+
+  step = 'validate_payload';
   const code = String((req.params && req.params.code) || '').trim().toUpperCase();
   const body = req.body || {};
   const fullLegalName = String(body.fullLegalName || body.full_legal_name || body.signer_name || body.legal_name || body.signature || '').trim();
@@ -248,12 +257,23 @@ async function handleSignCohortInvite(pool, req) {
     !acceptedTeamRetention ||
     !acceptedAutomodeFeeCarveout
   ) {
-    return { status: 400, json: { error: 'All required fields and rule acknowledgments must be completed.' } };
+    return {
+      status: 400,
+      json: {
+        ok: false,
+        code: 'VALIDATION',
+        step: 'validate_payload',
+        message: 'All required fields and rule acknowledgments must be completed.',
+        error: 'All required fields and rule acknowledgments must be completed.'
+      }
+    };
   }
 
   const client = await pool.connect();
   try {
+    step = 'begin_txn';
     await client.query('BEGIN');
+    step = 'lock_invite';
     const inviteRes = await client.query(
       `SELECT id, code, cohort_type, status, expires_at
        FROM cohort_invites
@@ -263,12 +283,30 @@ async function handleSignCohortInvite(pool, req) {
     );
     if (inviteRes.rowCount === 0) {
       await client.query('ROLLBACK');
-      return { status: 404, json: { error: 'Invalid invite code.' } };
+      return {
+        status: 404,
+        json: {
+          ok: false,
+          code: 'INVITE_NOT_FOUND',
+          step: 'lock_invite',
+          message: 'Invalid invite code.',
+          error: 'Invalid invite code.'
+        }
+      };
     }
     const invite = inviteRes.rows[0];
     if (invite.status === 'REVOKED' || (invite.expires_at && new Date(invite.expires_at) < new Date())) {
       await client.query('ROLLBACK');
-      return { status: 400, json: { error: 'This invite code is expired or revoked.' } };
+      return {
+        status: 400,
+        json: {
+          ok: false,
+          code: 'INVITE_INACTIVE',
+          step: 'lock_invite',
+          message: 'This invite code is expired or revoked.',
+          error: 'This invite code is expired or revoked.'
+        }
+      };
     }
     if (invite.status === 'SIGNED') {
       const existing = await client.query(
@@ -276,6 +314,14 @@ async function handleSignCohortInvite(pool, req) {
         [invite.id]
       );
       await client.query('COMMIT');
+      let accountType = null;
+      if (userId) {
+        try {
+          const { syncAccountTypeAfterSign } = require('../../lib/cohortBenefitSign');
+          const synced = await syncAccountTypeAfterSign(pool, userId, invite.cohort_type);
+          accountType = synced && synced.account_type;
+        } catch (_syncErr) { /* already signed; sync is best-effort */ }
+      }
       return {
         status: 200,
         json: {
@@ -286,6 +332,7 @@ async function handleSignCohortInvite(pool, req) {
           signedId: existing.rows[0] ? existing.rows[0].id : null,
           cohortType: invite.cohort_type,
           cohort: invite.cohort_type,
+          account_type: accountType,
           redirect: '/phase-zero'
         }
       };
@@ -293,6 +340,7 @@ async function handleSignCohortInvite(pool, req) {
 
     const cohortType = invite.cohort_type;
     const cap = cohortType === 'FOUNDER' ? 10 : 100;
+    step = 'seat_cap';
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`cohort-seat-${cohortType}`]);
     const countRes = await client.query(
       `SELECT COUNT(*)::int AS cnt FROM cohort_agreements_signed WHERE cohort_type = $1`,
@@ -300,7 +348,16 @@ async function handleSignCohortInvite(pool, req) {
     );
     if (countRes.rows[0].cnt >= cap) {
       await client.query('ROLLBACK');
-      return { status: 409, json: { error: `All ${cap} ${cohortType} seats are filled.` } };
+      return {
+        status: 409,
+        json: {
+          ok: false,
+          code: 'SEAT_CAP',
+          step: 'seat_cap',
+          message: `All ${cap} ${cohortType} seats are filled.`,
+          error: `All ${cap} ${cohortType} seats are filled.`
+        }
+      };
     }
     const packet = buildCohortPacket({
       cohortType,
@@ -310,6 +367,7 @@ async function handleSignCohortInvite(pool, req) {
     });
     const userAgentHeader = req.headers && req.headers['user-agent'];
     const userAgent = Array.isArray(userAgentHeader) ? userAgentHeader.join(' ') : (userAgentHeader || null);
+    step = 'insert_agreement';
     const insertRes = await client.query(
       `INSERT INTO cohort_agreements_signed (
          invite_id, user_id, cohort_type, full_legal_name, signer_email,
@@ -338,29 +396,35 @@ async function handleSignCohortInvite(pool, req) {
       ]
     );
     const signedRow = insertRes.rows[0];
+    step = 'normalize_signed_at';
     const signedAtIso = toSignedAtIso(signedRow.signed_at);
+    step = 'mark_invite_signed';
     await client.query(
       `UPDATE cohort_invites SET status = 'SIGNED', signed_at = $2 WHERE id = $1`,
       [invite.id, signedAtIso]
     );
-    if (userId) {
-      await client.query(
-        `UPDATE users
-         SET invite_metadata = COALESCE(invite_metadata, '{}'::jsonb) || $2::jsonb
-         WHERE id = $1`,
-        [userId, JSON.stringify({
-          cohort: cohortType,
-          pool: cohortType === 'FOUNDER' ? 'founder' : 'admin',
-          letter: cohortType === 'FOUNDER' ? 'founder' : 'hundred',
-          role: cohortType === 'FOUNDER' ? 'founder' : 'prime_100',
-          cohortAgreementSigned: true,
-          termsVersion: packet.version
-        })]
-      );
-    }
+    step = 'commit_txn';
     await client.query('COMMIT');
 
+    let accountType = null;
+    if (userId) {
+      step = 'sync_account_type';
+      try {
+        const { syncAccountTypeAfterSign } = require('../../lib/cohortBenefitSign');
+        const synced = await syncAccountTypeAfterSign(pool, userId, cohortType);
+        accountType = synced && synced.account_type;
+      } catch (syncErr) {
+        console.error('[cohort-invites] account type sync skipped', {
+          code: syncErr && syncErr.code,
+          detail: syncErr && syncErr.detail,
+          message: syncErr && syncErr.message,
+          step: 'sync_account_type'
+        });
+      }
+    }
+
     try {
+      step = 'email_copies';
       await dispatchSignedAgreementCopies({
         signedId: signedRow.id,
         code: invite.code,
@@ -384,13 +448,15 @@ async function handleSignCohortInvite(pool, req) {
 
     if (userId) {
       try {
+        step = 'grant_waiver';
         const { grantWaiver } = require('../../lib/cohortBenefitSign');
         await grantWaiver(pool, userId, cohortType === 'FOUNDER' ? 'founder' : 'prime_100', packet.version);
       } catch (waiverErr) {
         console.error('[cohort-invites] waiver record skipped', {
           code: waiverErr && waiverErr.code,
           detail: waiverErr && waiverErr.detail,
-          message: waiverErr && waiverErr.message
+          message: waiverErr && waiverErr.message,
+          step: 'grant_waiver'
         });
       }
     }
@@ -406,6 +472,8 @@ async function handleSignCohortInvite(pool, req) {
         cohortType,
         cohort: cohortType,
         signedAt: signedAtIso,
+        account_type: accountType,
+        is_beta_tester: userId ? true : null,
         copySentToAdmin: process.env.COHORT_SIGNED_COPY_EMAIL || 'admin@thefinancialrevolution.net',
         copySentToSigner: signerEmail,
         redirect: '/phase-zero'
@@ -413,6 +481,7 @@ async function handleSignCohortInvite(pool, req) {
     };
   } catch (err) {
     try { await client.query('ROLLBACK'); } catch (_rollbackErr) { /* already closed */ }
+    err.step = err.step || step;
     throw err;
   } finally {
     client.release();
