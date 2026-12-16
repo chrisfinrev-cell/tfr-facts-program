@@ -1776,6 +1776,12 @@ router.get('/me', async (req, res) => {
 
     setGateCookies(res, { ndaAccepted, onboardingCompleted });
 
+    let testingOverride = false;
+    try {
+      const { isTestingOverrideActive } = require('../lib/adminTierOverride');
+      testingOverride = await isTestingOverrideActive(pool, user.id);
+    } catch (_) { /* non-fatal */ }
+
     return res.json({
       authenticated: true,
       user: {
@@ -1807,6 +1813,7 @@ router.get('/me', async (req, res) => {
         incubator_info: incubatorSubInfo,
         // Pricing tier — used for feature gating
         pricing_tier: user.pricing_tier || 'none',
+        testing_override: testingOverride,
         // Individual plan: family features are disabled (single-user only)
         has_household_features: user.pricing_tier !== 'individual_pro',
         // Business Pro onboarding fields

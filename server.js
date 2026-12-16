@@ -1124,14 +1124,23 @@ async function hasProAccess(userOrId) {
     user = result.rows[0];
   }
 
-  // 1. Creator flag set in DB
-  if (user.is_creator) return true;
+  let honorAdminOverride = false;
+  if (user.id) {
+    try {
+      honorAdminOverride = await hasAdminPricingOverride(pool, user.id);
+    } catch (_) { /* non-fatal */ }
+  }
 
-  // 1b. Owner email — full sovereign access, no admin rights
-  if (isOwnerEmail(user.email)) return true;
+  if (!honorAdminOverride) {
+    // 1. Creator flag set in DB
+    if (user.is_creator) return true;
+
+    // 1b. Owner email — full sovereign access, no admin rights
+    if (isOwnerEmail(user.email)) return true;
+  }
 
   // 2. Email matches CREATOR_EMAIL (belt-and-suspenders: survives flag loss)
-  if (user.email && user.email.toLowerCase() === CREATOR_EMAIL) {
+  if (!honorAdminOverride && user.email && user.email.toLowerCase() === CREATOR_EMAIL) {
     // Auto-heal: fix the missing is_creator flag in background
     if (user.id) {
       pool.query('UPDATE users SET is_creator = true WHERE id = $1 AND is_creator = false', [user.id])
@@ -1222,6 +1231,18 @@ async function hasIncubatorSubAccess(userId) {
  *   free → pro → business → elite → sovereign
  */
 
+const { hasAdminPricingOverride } = require('./lib/adminTierOverride');
+const { normalizePricingTier } = require('./lib/pricingTierCatalog');
+
+async function productTierUsesStoredPricingTier(userId, userRow) {
+  if (!userId) return false;
+  try {
+    return await hasAdminPricingOverride(pool, userId);
+  } catch (_) {
+    return false;
+  }
+}
+
 /**
  * Return the simplified product tier for a user.
  * Returns: 'free' | 'pro' | 'business' | 'elite' | 'sovereign'
@@ -1229,14 +1250,17 @@ async function hasIncubatorSubAccess(userId) {
 async function getUserProductTier(userId) {
   try {
     const res = await pool.query(
-      'SELECT pricing_tier, plan, paid_until, is_creator, email FROM users WHERE id = $1',
+      'SELECT id, pricing_tier, plan, paid_until, is_creator, email FROM users WHERE id = $1',
       [userId]
     );
     if (res.rows.length === 0) return 'free';
     const u = res.rows[0];
-    if (u.is_creator) return 'sovereign'; // Creator gets full access
-    if (isOwnerEmail(u.email)) return 'sovereign'; // Owner gets full access, no admin rights
-    const pt = u.pricing_tier || 'none';
+    const honorStored = await productTierUsesStoredPricingTier(userId, u);
+    if (!honorStored) {
+      if (u.is_creator) return 'sovereign'; // Creator gets full access
+      if (isOwnerEmail(u.email)) return 'sovereign'; // Owner gets full access, no admin rights
+    }
+    const pt = normalizePricingTier(u.pricing_tier || 'none');
     if (pt === 'sovereign_executive') return 'sovereign';
     if (pt === 'tfr_elite') return 'elite';
     if (pt === 'business_core' || pt === 'business_bundle') return 'business';
@@ -1254,14 +1278,17 @@ async function getUserProductTier(userId) {
 async function hasBusinessAccess(userId) {
   try {
     const res = await pool.query(
-      'SELECT pricing_tier, plan, paid_until, is_creator, email FROM users WHERE id = $1',
+      'SELECT id, pricing_tier, plan, paid_until, is_creator, email FROM users WHERE id = $1',
       [userId]
     );
     if (res.rows.length === 0) return false;
     const u = res.rows[0];
-    if (u.is_creator) return true;
-    if (isOwnerEmail(u.email)) return true;
-    const pt = u.pricing_tier || 'none';
+    const honorStored = await productTierUsesStoredPricingTier(userId, u);
+    if (!honorStored) {
+      if (u.is_creator) return true;
+      if (isOwnerEmail(u.email)) return true;
+    }
+    const pt = normalizePricingTier(u.pricing_tier || 'none');
     if (!['business_core','business_bundle','tfr_elite','sovereign_executive'].includes(pt)) return false;
     // Must have active subscription
     if (u.plan === 'paid' && u.paid_until && new Date(u.paid_until) > new Date()) return true;
@@ -1276,14 +1303,17 @@ async function hasBusinessAccess(userId) {
 async function hasEliteAccess(userId) {
   try {
     const res = await pool.query(
-      'SELECT pricing_tier, plan, paid_until, is_creator, email FROM users WHERE id = $1',
+      'SELECT id, pricing_tier, plan, paid_until, is_creator, email FROM users WHERE id = $1',
       [userId]
     );
     if (res.rows.length === 0) return false;
     const u = res.rows[0];
-    if (u.is_creator) return true;
-    if (isOwnerEmail(u.email)) return true;
-    const pt = u.pricing_tier || 'none';
+    const honorStored = await productTierUsesStoredPricingTier(userId, u);
+    if (!honorStored) {
+      if (u.is_creator) return true;
+      if (isOwnerEmail(u.email)) return true;
+    }
+    const pt = normalizePricingTier(u.pricing_tier || 'none');
     if (!['tfr_elite','sovereign_executive'].includes(pt)) return false;
     if (u.plan === 'paid' && u.paid_until && new Date(u.paid_until) > new Date()) return true;
     return false;
@@ -1297,14 +1327,17 @@ async function hasEliteAccess(userId) {
 async function hasSovereignAccess(userId) {
   try {
     const res = await pool.query(
-      'SELECT pricing_tier, plan, paid_until, is_creator, email FROM users WHERE id = $1',
+      'SELECT id, pricing_tier, plan, paid_until, is_creator, email FROM users WHERE id = $1',
       [userId]
     );
     if (res.rows.length === 0) return false;
     const u = res.rows[0];
-    if (u.is_creator) return true;
-    if (isOwnerEmail(u.email)) return true;
-    const pt = u.pricing_tier || 'none';
+    const honorStored = await productTierUsesStoredPricingTier(userId, u);
+    if (!honorStored) {
+      if (u.is_creator) return true;
+      if (isOwnerEmail(u.email)) return true;
+    }
+    const pt = normalizePricingTier(u.pricing_tier || 'none');
     if (pt !== 'sovereign_executive') return false;
     // Sovereign is a lifetime purchase — no paid_until check needed (but keep plan check)
     // It may be set as plan='paid' with a far-future paid_until, or handled separately.
