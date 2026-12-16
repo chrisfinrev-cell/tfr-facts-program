@@ -12,6 +12,7 @@
  *   GET  /current                 — current tier info for logged-in user
  *   POST /change-tier             — in-place tier upgrade/downgrade
  *   POST /admin/set-tier          — admin-only override (testing accounts only)
+ *   GET  /admin/tier-catalog      — canonical tier list for admin / app switchers
  *   GET  /tier-preview            — preview what features change before confirming
  *   GET  /history                 — tier change history for user
  */
@@ -22,110 +23,20 @@ const express = require('express');
 const { Pool } = require('pg');
 const { asyncRoute } = require('../../module-error-boundary');
 const { userCanOpenAdmin } = require('../../config/adminAccess');
-
-// ─── Canonical tier hierarchy ─────────────────────────────────────────────────
-// pricing_tier values stored in users.pricing_tier
-const TIER_HIERARCHY = [
-  'free',
-  'individual_pro',
-  'tfr_pro',          // Family plan
-  'business_core',
-  'business_bundle',
-  'tfr_elite',
-  'sovereign_executive',
-];
-
-// Human-readable tier names
-const TIER_DISPLAY_NAMES = {
-  free:                 'Free',
-  individual_pro:       'Individual',
-  tfr_pro:              'Family',
-  business_core:        'Business Core',
-  business_bundle:      'Business',
-  tfr_elite:            'Elite',
-  sovereign_executive:  'Sovereign',
-};
-
-// Monthly prices in cents (display only — actual billing uses Stripe payment links)
-// Canonical pricing matches /pricing.html marketing page
-const TIER_MONTHLY_CENTS = {
-  free:                 0,
-  individual_pro:       1499,   // $14.99/mo
-  tfr_pro:              2500,   // $25/mo
-  business_core:        9700,   // $97/mo
-  business_bundle:      29700,  // $297/mo
-  tfr_elite:            19700,  // $197/mo
-  sovereign_executive:  1999700, // one-time $19,997
-};
-
-// Features unlocked per tier (display for confirmation screen)
-const TIER_FEATURES = {
-  free: [
-    'FACTS 6-bucket allocation tracking',
-    'Basic income & spending ledger',
-    'Phase Zero financial assessment',
-  ],
-  individual_pro: [
-    'Everything in Free',
-    'Allocation coach (20 messages/mo)',
-    'Transaction import & categorization',
-    'Financial health scorecard',
-    'Document vault',
-  ],
-  tfr_pro: [
-    'Everything in Individual',
-    'Family sharing (up to 6 members)',
-    'Allocation coach (50 messages/mo)',
-    'Shared goals & budgets',
-    'Family dashboard',
-  ],
-  business_core: [
-    'Everything in Family',
-    'Business FACTS allocations',
-    'Business path onboarding',
-    'Heartbeat compliance tracking',
-  ],
-  business_bundle: [
-    'Everything in Business Core',
-    'Allocation coach (100 messages/mo)',
-    'Bundle engine & add-ons',
-    'Priority support',
-  ],
-  tfr_elite: [
-    'Everything in Business',
-    'HELOC engine & lending desk',
-    'Sovereign wealth management',
-    'Allocation coach (200 messages/mo)',
-    'Brokerage tracker',
-    'Elite analytics suite',
-  ],
-  sovereign_executive: [
-    'Everything in Elite',
-    'Unlimited allocation coach',
-    'Succession planning tools',
-    'Sovereign oath & legacy vault',
-    'Direct advisory access',
-  ],
-};
-
-// Features LOST when downgrading (for downgrade warning)
-const FEATURES_LOST_ON_DOWNGRADE = {
-  from_family_to_individual: [
-    'Family member access',
-    'Shared goals & budgets',
-    'Family dashboard',
-  ],
-  from_business_to_family: [
-    'Business FACTS allocations',
-    'Heartbeat compliance',
-    'Business path',
-  ],
-  from_elite_to_business: [
-    'HELOC engine',
-    'Lending desk access',
-    'Sovereignty scoring tools',
-  ],
-};
+const {
+  PRICING_TIER_HIERARCHY: TIER_HIERARCHY,
+  TIER_DISPLAY_NAMES,
+  TIER_MONTHLY_CENTS,
+  TIER_FEATURES,
+  FEATURES_LOST_ON_DOWNGRADE,
+  normalizePricingTier,
+  getTierRank,
+  isUpgrade,
+  isDowngrade,
+  buildTierCatalogPayload,
+} = require('../../lib/pricingTierCatalog');
+const { hasAdminPricingOverride } = require('../../lib/adminTierOverride');
+const { syncWorkspacesForPricingTier } = require('../../lib/syncWorkspacesForPricingTier');
 
 // ─── Stripe payment links (read from env, matching legacy) ───────────────────
 function getStripeLink(tier, billing = 'monthly') {
@@ -198,36 +109,7 @@ async function requireAdminTest(req, res, next) {
   }
 }
 
-// ─── Tier utilities ───────────────────────────────────────────────────────────
-function getTierRank(tier) {
-  const idx = TIER_HIERARCHY.indexOf(tier);
-  return idx >= 0 ? idx : -1;
-}
-
-function isUpgrade(fromTier, toTier) {
-  return getTierRank(toTier) > getTierRank(fromTier);
-}
-
-function isDowngrade(fromTier, toTier) {
-  return getTierRank(toTier) < getTierRank(fromTier);
-}
-
-function normalizeTier(tier) {
-  // Accept legacy / UI-friendly tier names and normalize to canonical pricing_tier
-  const raw = String(tier || '').trim().toLowerCase();
-  const legacyMap = {
-    pro:           'individual_pro',
-    individual:    'individual_pro',
-    household_pro: 'tfr_pro',
-    household:     'tfr_pro',
-    family:        'tfr_pro',
-    elite:         'tfr_elite',
-    business:      'business_bundle',
-    sovereign:     'sovereign_executive',
-    none:          'free',
-  };
-  return legacyMap[raw] || raw;
-}
+const normalizeTier = normalizePricingTier;
 
 // ─── Get current tier for user ────────────────────────────────────────────────
 async function getUserCurrentTier(userId) {
@@ -240,11 +122,13 @@ async function getUserCurrentTier(userId) {
   if (!r.rows.length) return { tier: 'free', plan: 'free', paid_until: null };
 
   const u = r.rows[0];
-  // Owner emails always get sovereign
-  const ownerEmails = (process.env.OWNER_EMAILS || 'ecci2760@gmail.com,ecci2760f@gmail.com,dianes3cps@gmail.com')
-    .split(',').map(e => e.trim().toLowerCase());
-  if (u.is_creator || ownerEmails.includes((u.email || '').toLowerCase())) {
-    return { tier: 'sovereign_executive', plan: u.plan, paid_until: u.paid_until, email: u.email };
+  const overrideActive = await hasAdminPricingOverride(pool, userId);
+  if (!overrideActive) {
+    const ownerEmails = (process.env.OWNER_EMAILS || 'ecci2760@gmail.com,ecci2760f@gmail.com,dianes3cps@gmail.com')
+      .split(',').map(e => e.trim().toLowerCase());
+    if (u.is_creator || ownerEmails.includes((u.email || '').toLowerCase())) {
+      return { tier: 'sovereign_executive', plan: u.plan, paid_until: u.paid_until, email: u.email };
+    }
   }
 
   const tier = normalizeTier(u.pricing_tier || 'free');
@@ -273,6 +157,14 @@ const router = express.Router();
 // GET /api/mod_subscription/health
 router.get('/health', asyncRoute(async (req, res) => {
   res.json({ status: 'ok', module: 'mod_subscription', version: '1.0.0' });
+}));
+
+/**
+ * GET /api/mod_subscription/admin/tier-catalog
+ * Public read — same list admins use for switching (no secrets).
+ */
+router.get('/admin/tier-catalog', asyncRoute(async (req, res) => {
+  res.json({ success: true, ...buildTierCatalogPayload() });
 }));
 
 /**
@@ -468,8 +360,19 @@ router.post('/admin/set-tier', requireAdminTest, asyncRoute(async (req, res) => 
   const targetUser = userResult.rows[0];
   const previousTier = normalizeTier(targetUser.pricing_tier || 'free');
 
-  // Set tier directly, mark as testing override
-  const paidUntil = normalizedTier === 'free' ? null : new Date(Date.now() + 365 * 24 * 60 * 60 * 1000); // 1 year
+  if (previousTier === normalizedTier) {
+    return res.json({
+      success: true,
+      unchanged: true,
+      target_email: targetUser.email,
+      previous_tier: previousTier,
+      new_tier: normalizedTier,
+      display_name: TIER_DISPLAY_NAMES[normalizedTier],
+      message: `Already on ${TIER_DISPLAY_NAMES[normalizedTier]} — no change applied.`,
+    });
+  }
+
+  const paidUntil = normalizedTier === 'free' ? null : new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
 
   await pool.query(
     `UPDATE users
@@ -481,7 +384,20 @@ router.post('/admin/set-tier', requireAdminTest, asyncRoute(async (req, res) => 
     [normalizedTier, paidUntil, targetUser.id]
   );
 
-  // Record admin override event
+  let workspaceSync = null;
+  try {
+    const nameRow = await pool.query('SELECT name FROM users WHERE id = $1', [targetUser.id]);
+    workspaceSync = await syncWorkspacesForPricingTier(
+      targetUser.id,
+      normalizedTier,
+      pool,
+      nameRow.rows[0] && nameRow.rows[0].name
+    );
+  } catch (wsErr) {
+    console.warn('[mod_subscription] workspace sync warning:', wsErr.message);
+    workspaceSync = { synced: false, error: wsErr.message };
+  }
+
   await pool.query(
     `INSERT INTO user_events (user_id, event_type, metadata, created_at)
      VALUES ($1, 'tier_admin_override', $2, NOW())`,
@@ -491,17 +407,20 @@ router.post('/admin/set-tier', requireAdminTest, asyncRoute(async (req, res) => 
       set_by: req.userEmail,
       testing: true,
       display_label: `TESTING: ${TIER_DISPLAY_NAMES[normalizedTier]}`,
+      workspace_sync: workspaceSync,
     })]
   );
 
   res.json({
     success: true,
+    unchanged: false,
     target_email: targetUser.email,
     previous_tier: previousTier,
     new_tier: normalizedTier,
     display_name: `TESTING: ${TIER_DISPLAY_NAMES[normalizedTier]}`,
     paid_until: paidUntil,
     set_by: req.userEmail,
+    workspace_sync: workspaceSync,
     message: `Tier set to TESTING: ${TIER_DISPLAY_NAMES[normalizedTier]} for ${targetUser.email}`,
   });
 }));
