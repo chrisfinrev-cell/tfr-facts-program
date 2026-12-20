@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Reviews — FACTS</title>
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/mobile-touch-targets.css" />
+  <style>
+    *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+    :root {
+      --bg-deep: #0a0f1a;
+      --bg-card: #111827;
+      --bg-elevated: #1a2332;
+      --accent-green: #10b981;
+      --accent-gold: #f59e0b;
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+      --border: #1e293b;
+    }
+    body {
+      font-family: 'DM Sans', sans-serif;
+      background: var(--bg-deep);
+      color: var(--text-primary);
+      min-height: 100vh;
+      min-height: 100dvh;
+    }
+    h1, h2, h3 { font-family: 'Space Grotesk', sans-serif; }
+    .wrap { max-width: 920px; margin: 0 auto; padding: 24px 16px 64px; }
+    .topbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      margin-bottom: 20px;
+    }
+    .topbar a, button, .touch {
+      min-height: 44px;
+      min-width: 44px;
+    }
+    .back-link, .ghost-btn, .primary-btn, .carousel-btn, .modal-close {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-height: 44px; min-width: 44px;
+      padding: 10px 16px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+      text-decoration: none;
+      font: inherit;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+    .primary-btn { background: #0f766e; border-color: #0f766e; font-weight: 700; }
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px;
+      margin-bottom: 16px;
+    }
+    .hero h1 { font-size: 1.7rem; margin-bottom: 8px; }
+    .muted { color: var(--text-secondary); line-height: 1.5; }
+    .pill-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+    .pill {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 8px 12px;
+      font-size: 0.85rem;
+    }
+    .carousel-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      margin-bottom: 12px;
+    }
+    .carousel-nav { display: flex; gap: 8px; }
+    .slide { display: none; }
+    .slide.active { display: block; }
+    .saved {
+      border-color: rgba(16,185,129,0.35);
+      background: rgba(16,185,129,0.08);
+    }
+    .gate { border-color: rgba(245,158,11,0.35); }
+    .status { margin-top: 12px; color: var(--text-secondary); }
+    .modal-backdrop {
+      display: none;
+      position: fixed; inset: 0;
+      background: rgba(2,6,23,0.72);
+      align-items: center; justify-content: center;
+      padding: 16px;
+      z-index: 40;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: min(520px, 100%);
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px;
+    }
+    label { display: block; margin: 12px 0 6px; color: var(--text-secondary); }
+    input[type="number"] {
+      width: 100%;
+      min-height: 44px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+      padding: 10px 12px;
+      font-size: 16px;
+    }
+    .modal-actions { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+    .error { color: #fda4af; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <a class="back-link" href="/app">Back to dashboard</a>
+      <button type="button" class="ghost-btn" id="privacyToggle" aria-pressed="false">Privacy mode off</button>
+    </div>
+
+    <section class="card hero" id="ReviewHeroCard">
+      <p class="muted">FACTS Allocation Coach</p>
+      <h1 id="heroTitle">Your allocation reviews</h1>
+      <p class="muted" id="heroCopy">Monthly pulse, quarterly calibration, and the year-end audit live here.</p>
+      <div class="pill-row" id="heroPills"></div>
+    </section>
+
+    <section class="card gate" id="ReviewUpgradeGate" hidden>
+      <h2>Automatic reviews stay locked on Free</h2>
+      <p class="muted" id="gateCopy">Paid tiers and eligible active cohorts unlock automated Monthly Pulses, Quarterly Calibration Briefs, and the Year-End Architecture Audit.</p>
+      <div class="pill-row">
+        <a class="primary-btn" href="/pricing.html">See paid tiers</a>
+      </div>
+    </section>
+
+    <section class="card" id="AnnualStoryCarousel">
+      <div class="carousel-head">
+        <h2>Year-end story</h2>
+        <div class="carousel-nav">
+          <button type="button" class="carousel-btn" id="prevSlide" aria-label="Previous story card">Prev</button>
+          <button type="button" class="carousel-btn" id="nextSlide" aria-label="Next story card">Next</button>
+        </div>
+      </div>
+      <div class="slide active" data-slide="0">
+        <h3>Capital routed</h3>
+        <p class="muted" id="slideCapital">Generate or open an annual review to see the year in one place.</p>
+      </div>
+      <div class="slide" data-slide="1">
+        <h3>Reserve shield</h3>
+        <p class="muted" id="slideReserve">Reserve runway and the step-down ladder appear after an annual audit.</p>
+      </div>
+      <div class="slide" data-slide="2">
+        <h3>Hours of Life Energy</h3>
+        <p class="muted" id="slideEnergy">Life energy hours equal dollars divided by your real rate of pay.</p>
+      </div>
+    </section>
+
+    <section class="card saved" id="savedCalibrationCard">
+      <h2>Saved calibration</h2>
+      <p class="muted" id="savedCalibration">No year-end calibration is saved yet.</p>
+      <div class="pill-row">
+        <button type="button" class="primary-btn" id="openCalibration">Open year-end calibration</button>
+      </div>
+    </section>
+
+    <p class="status" id="pageStatus"></p>
+  </div>
+
+  <div class="modal-backdrop" id="YearEndCalibrationModal" role="dialog" aria-modal="true" aria-labelledby="calibrationTitle">
+    <div class="modal">
+      <h2 id="calibrationTitle">Year-end calibration</h2>
+      <p class="muted">Confirm next year’s necessity baseline and the reserve / velocity split.</p>
+      <form id="calibrationForm">
+        <label for="targetYear">Target year</label>
+        <input id="targetYear" name="targetYear" type="number" min="2000" step="1" required>
+        <label for="confirmedNecBaseline">Necessity baseline ($)</label>
+        <input id="confirmedNecBaseline" name="confirmedNecBaseline" type="number" min="0" step="0.01" required>
+        <label for="appliedResPct">Reserve percent</label>
+        <input id="appliedResPct" name="appliedResPct" type="number" min="0" max="100" step="0.01" required>
+        <label for="appliedVelPct">Velocity percent</label>
+        <input id="appliedVelPct" name="appliedVelPct" type="number" min="0" max="100" step="0.01" required>
+        <p class="error" id="calibrationError" hidden></p>
+        <div class="modal-actions">
+          <button type="submit" class="primary-btn">Save calibration</button>
+          <button type="button" class="ghost-btn modal-close" id="closeCalibration">Cancel</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script>
+    const state = {
+      privacy: false,
+      slide: 0,
+      savedCalibration: null,
+      latest: null
+    };
+
+    const modal = document.getElementById('YearEndCalibrationModal');
+    const statusEl = document.getElementById('pageStatus');
+
+    function setStatus(text) {
+      statusEl.textContent = text || '';
+    }
+
+    function showSlide(index) {
+      const slides = Array.from(document.querySelectorAll('.slide'));
+      state.slide = (index + slides.length) % slides.length;
+      slides.forEach((slide, i) => slide.classList.toggle('active', i === state.slide));
+    }
+
+    function renderSavedCalibration(savedCalibration) {
+      state.savedCalibration = savedCalibration;
+      const el = document.getElementById('savedCalibration');
+      if (!savedCalibration) {
+        el.textContent = 'No year-end calibration is saved yet.';
+        return;
+      }
+      el.textContent = 'Saved for ' + savedCalibration.targetYear +
+        ': necessity $' + Number(savedCalibration.confirmedNecBaseline).toFixed(2) +
+        ', reserve ' + savedCalibration.appliedResPct +
+        '%, velocity ' + savedCalibration.appliedVelPct + '%.';
+    }
+
+    function fillHero(payload) {
+      const annual = payload && payload.reviews && payload.reviews.annual && payload.reviews.annual.data;
+      const monthly = payload && payload.reviews && payload.reviews.monthly && payload.reviews.monthly.data;
+      if (annual && annual.heroSummary) {
+        document.getElementById('heroTitle').textContent = annual.coachHeader || 'Year-end architecture audit';
+        document.getElementById('heroCopy').textContent = annual.heroSummary.headline;
+        document.getElementById('slideCapital').textContent = annual.heroSummary.headline;
+        const shield = annual.pillars && annual.pillars.reserveShield;
+        if (shield) {
+          document.getElementById('slideReserve').textContent =
+            'Runway moved from ' + shield.runwayJan1 + ' months on Jan 1 to ' + shield.runwayDec31 + ' months on Dec 31.';
+        }
+        const energy = annual.pillars && annual.pillars.lifeEnergyInsights;
+        if (energy) {
+          document.getElementById('slideEnergy').textContent =
+            energy.lifeEnergyReclaimedHours + ' Hours of Life Energy reclaimed at $' + energy.realRateOfPay + ' per hour.';
+        }
+      } else if (monthly) {
+        document.getElementById('heroTitle').textContent = monthly.coachHeader || 'Monthly pulse';
+        document.getElementById('heroCopy').textContent =
+          'Necessity drift is ' + monthly.necDriftPct + ' points from the ' + monthly.necTargetPct + '% target.';
+      }
+    }
+
+    async function loadLatest() {
+      setStatus('Loading reviews…');
+      try {
+        const res = await fetch('/api/reviews/latest?privacy=' + (state.privacy ? 'true' : 'false'), {
+          credentials: 'include'
+        });
+        if (res.status === 401) {
+          setStatus('Sign in to open your reviews.');
+          document.getElementById('ReviewUpgradeGate').hidden = false;
+          return;
+        }
+        const data = await res.json();
+        state.latest = data;
+        if (data.locked) {
+          document.getElementById('ReviewUpgradeGate').hidden = false;
+          document.getElementById('gateCopy').textContent = data.coachMessage || document.getElementById('gateCopy').textContent;
+          setStatus('Automatic reviews are locked for this account.');
+          return;
+        }
+        document.getElementById('ReviewUpgradeGate').hidden = true;
+        fillHero(data);
+        renderSavedCalibration(data.savedCalibration || null);
+        setStatus(data.reviews && Object.keys(data.reviews).length ? '' : 'No generated reviews yet. The localhost scheduler stays paused unless ENABLE_LOCALHOST_REVIEW_CRON=true.');
+      } catch (err) {
+        setStatus('Reviews could not be loaded.');
+      }
+    }
+
+    document.getElementById('privacyToggle').addEventListener('click', function () {
+      state.privacy = !state.privacy;
+      this.setAttribute('aria-pressed', state.privacy ? 'true' : 'false');
+      this.textContent = state.privacy ? 'Privacy mode on' : 'Privacy mode off';
+      loadLatest();
+    });
+    document.getElementById('prevSlide').addEventListener('click', function () { showSlide(state.slide - 1); });
+    document.getElementById('nextSlide').addEventListener('click', function () { showSlide(state.slide + 1); });
+    document.getElementById('openCalibration').addEventListener('click', function () {
+      const annual = state.latest && state.latest.reviews && state.latest.reviews.annual && state.latest.reviews.annual.data;
+      const prompt = annual && annual.calibrationPrompt;
+      const saved = state.savedCalibration;
+      document.getElementById('targetYear').value = (saved && saved.targetYear) || (prompt && prompt.targetYear) || (new Date().getUTCFullYear() + 1);
+      document.getElementById('confirmedNecBaseline').value = (saved && saved.confirmedNecBaseline) || (prompt && prompt.suggestedNecBaseline) || 3000;
+      document.getElementById('appliedResPct').value = (saved && saved.appliedResPct) || (prompt && prompt.suggestedResPct) || 10;
+      document.getElementById('appliedVelPct').value = (saved && saved.appliedVelPct) || (prompt && prompt.suggestedVelPct) || 10;
+      document.getElementById('calibrationError').hidden = true;
+      modal.classList.add('open');
+    });
+    document.getElementById('closeCalibration').addEventListener('click', function () {
+      modal.classList.remove('open');
+    });
+    document.getElementById('calibrationForm').addEventListener('submit', async function (event) {
+      event.preventDefault();
+      const targetYear = Number(document.getElementById('targetYear').value);
+      const body = {
+        confirmedNecBaseline: Number(document.getElementById('confirmedNecBaseline').value),
+        appliedResPct: Number(document.getElementById('appliedResPct').value),
+        appliedVelPct: Number(document.getElementById('appliedVelPct').value)
+      };
+      const errorEl = document.getElementById('calibrationError');
+      try {
+        const res = await fetch('/api/reviews/annual/' + targetYear + '/calibrate', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          errorEl.hidden = false;
+          errorEl.textContent = data.coachMessage || data.error || 'Calibration could not be saved.';
+          return;
+        }
+        renderSavedCalibration(data.savedCalibration || {
+          targetYear: targetYear,
+          confirmedNecBaseline: body.confirmedNecBaseline,
+          appliedResPct: body.appliedResPct,
+          appliedVelPct: body.appliedVelPct
+        });
+        modal.classList.remove('open');
+        setStatus(data.message || 'Calibration saved.');
+      } catch (err) {
+        errorEl.hidden = false;
+        errorEl.textContent = 'Calibration could not be saved.';
+      }
+    });
+
+    loadLatest();
+  </script>
+</body>
+</html>
