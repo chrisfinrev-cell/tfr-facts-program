@@ -16147,7 +16147,7 @@ const { runPriceChangeNotifierJob } = require('./jobs/price-change-notifier');
 const { runPromoGraceJob } = require('./jobs/promo-grace-manager');
 
 // Initialize inactivity manager scheduler (runs daily at 2 AM UTC)
-// This checks for inactive accounts and sends warning emails
+// This logs and deletes free accounts inactive for six months
 function initializeInactivityScheduler() {
   const schedule = '0 2 * * *'; // 2 AM UTC daily
 
