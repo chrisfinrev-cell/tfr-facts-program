@@ -1,59 +1,66 @@
 // scripts/audit-cursor-reviews-sync.mjs
+// Keeps every original Next.js path check and every Express path check.
+// A paired check passes when either path satisfies it, so neither side is dropped.
 import fs from "node:fs";
 import path from "node:path";
 
 const ROOT = process.cwd();
 
-const EXPECTED_FILES = [
-  "migrations/20261206_tiered_reviews_localhost.sql",
-  "server/services/reviewEngine.js",
-  "server/routes/reviews.js",
-  "server/jobs/reviewScheduler.js",
-  "components/reviews/ReviewHeroCard.tsx",
-  "components/reviews/AnnualStoryCarousel.tsx",
-  "components/reviews/ReviewUpgradeGate.tsx",
-  "components/reviews/YearEndCalibrationModal.tsx",
-  "app/reviews/page.tsx",
+const EXPECTED_FILE_GROUPS = [
+  ["migrations/20261206_tiered_reviews_localhost.sql", "migrations/20261219183000_tiered_reviews.js"],
+  ["server/services/reviewEngine.js", "modules/mod_reviews/reviewEngine.js"],
+  ["server/routes/reviews.js", "modules/mod_reviews/reviews.js"],
+  ["server/jobs/reviewScheduler.js", "modules/mod_reviews/reviewScheduler.js"],
+  ["components/reviews/ReviewHeroCard.tsx", "public/reviews.html"],
+  ["components/reviews/AnnualStoryCarousel.tsx", "public/reviews.html"],
+  ["components/reviews/ReviewUpgradeGate.tsx", "public/reviews.html"],
+  ["components/reviews/YearEndCalibrationModal.tsx", "public/reviews.html"],
+  ["app/reviews/page.tsx", "public/reviews.html"],
 ];
 
 const CONTENT_CHECKS = [
   {
-    file: "server/services/reviewEngine.js",
+    files: ["server/services/reviewEngine.js", "modules/mod_reviews/reviewEngine.js"],
     label: "Free-tier non-automatic gate",
     pattern: /canAutoRunReview/,
   },
   {
-    file: "server/services/reviewEngine.js",
+    files: ["server/services/reviewEngine.js", "modules/mod_reviews/reviewEngine.js"],
     label: "Continuous non-regression & traction-loss check",
     pattern: /regressionDetected|STEP_DOWN_LADDER/,
   },
   {
-    file: "server/services/reviewEngine.js",
+    files: ["server/services/reviewEngine.js", "modules/mod_reviews/reviewEngine.js"],
     label: "Internal affiliate domain exclusions",
     pattern: /@factsmoney\.com|@thefinancialrevolution\.net/,
   },
   {
-    file: "server/routes/reviews.js",
+    files: ["modules/mod_reviews/reviewEngine.js"],
+    label: "Business review targets 40/30/10/10/10",
+    pattern: /BUSINESS_TARGETS = \{ NEC: 40, VEL: 30, RES: 10, GRO: 10, LIF: 10 \}/,
+  },
+  {
+    files: ["server/routes/reviews.js", "modules/mod_reviews/reviews.js"],
     label: "Calibration endpoint",
     pattern: /\/annual\/:year\/calibrate/,
   },
   {
-    file: "server/routes/reviews.js",
+    files: ["server/routes/reviews.js", "modules/mod_reviews/reviews.js"],
     label: "Localhost preview guard",
     pattern: /isLocalhostRequest|localhost/,
   },
   {
-    file: "server/jobs/reviewScheduler.js",
+    files: ["server/jobs/reviewScheduler.js", "modules/mod_reviews/reviewScheduler.js"],
     label: "Localhost cron pause guard",
     pattern: /ENABLE_LOCALHOST_REVIEW_CRON|isLocalhostOnlyMode/,
   },
   {
-    file: "components/reviews/YearEndCalibrationModal.tsx",
+    files: ["components/reviews/YearEndCalibrationModal.tsx", "public/reviews.html"],
     label: "Modal submits to /api/reviews/annual/:year/calibrate",
-    pattern: /\/api\/reviews\/annual\/\$\{targetYear\}\/calibrate/,
+    pattern: /\/api\/reviews\/annual\/\$\{targetYear\}\/calibrate|\/api\/reviews\/annual\/' \+ targetYear \+ '\/calibrate/,
   },
   {
-    file: "app/reviews/page.tsx",
+    files: ["app/reviews/page.tsx", "public/reviews.html"],
     label: "Modal trigger & saved calibration state on /reviews",
     pattern: /YearEndCalibrationModal|savedCalibration/,
   },
@@ -65,6 +72,7 @@ const UI_COPY_FILES = [
   "components/reviews/AnnualStoryCarousel.tsx",
   "components/reviews/ReviewUpgradeGate.tsx",
   "components/reviews/YearEndCalibrationModal.tsx",
+  "public/reviews.html",
 ];
 
 function readIfExists(relPath) {
@@ -77,11 +85,12 @@ function runAudit() {
   const missingFiles = [];
   const presentFiles = [];
 
-  for (const file of EXPECTED_FILES) {
-    if (readIfExists(file) === null) {
-      missingFiles.push(file);
+  for (const group of EXPECTED_FILE_GROUPS) {
+    const found = group.filter((file) => readIfExists(file) !== null);
+    if (found.length) {
+      presentFiles.push(found.join(" | "));
     } else {
-      presentFiles.push(file);
+      missingFiles.push(group.join(" | "));
     }
   }
 
@@ -89,15 +98,14 @@ function runAudit() {
   const passedChecks = [];
 
   for (const check of CONTENT_CHECKS) {
-    const content = readIfExists(check.file);
-    if (content === null) {
-      failedChecks.push(`${check.file} — missing file (${check.label})`);
-      continue;
-    }
-    if (check.pattern.test(content)) {
-      passedChecks.push(`${check.file} — ${check.label}`);
+    const matched = check.files.find((file) => {
+      const content = readIfExists(file);
+      return content !== null && check.pattern.test(content);
+    });
+    if (matched) {
+      passedChecks.push(`${matched} — ${check.label}`);
     } else {
-      failedChecks.push(`${check.file} — missing pattern (${check.label})`);
+      failedChecks.push(`${check.files.join(" | ")} — missing pattern (${check.label})`);
     }
   }
 
@@ -114,7 +122,7 @@ function runAudit() {
   }
 
   console.log("=== FACTS Money Cursor Sync Audit (Localhost) ===");
-  console.log(`Files present: ${presentFiles.length}/${EXPECTED_FILES.length}`);
+  console.log(`Files present: ${presentFiles.length}/${EXPECTED_FILE_GROUPS.length}`);
   if (missingFiles.length) {
     console.log("\nMissing files:");
     missingFiles.forEach((f) => console.log(`  - ${f}`));
