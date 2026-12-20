@@ -7,7 +7,7 @@ const {
   shouldDeleteInactiveFreeAccount,
   runInactiveFreeAccountCleanup
 } = require('../lib/inactiveFreeAccountCleanup');
-const { runInactivityJob, runPaidInactivityWipe } = require('../jobs/inactivity-manager');
+const { runInactivityJob } = require('../jobs/inactivity-manager');
 
 jest.mock('../lib/mailer', () => ({
   sendEmail: jest.fn(async () => ({ sent: true }))
@@ -127,9 +127,10 @@ describe('scheduled inactivity job source', () => {
       'utf8'
     );
     expect(src).not.toContain('FREE_GRACE_DAYS');
-    expect(src).toContain('PAID_GRACE_DAYS');
-    expect(src).toContain('deleteUserData');
+    expect(src).not.toContain('PAID_GRACE_DAYS');
+    expect(src).not.toContain('deleteUserData');
     expect(src).toContain('runInactiveFreeAccountCleanup');
+    expect(src).toContain('runMissedPaymentWarnings');
   });
 });
 
@@ -144,16 +145,8 @@ describe('inactive free account cleanup job', () => {
           deleted.push(params[0]);
           return { rowCount: 1, rows: [] };
         }
-        if (/DELETE FROM (transactions|user_allocations|subcategories)/i.test(text)) {
-          return { rowCount: 1, rows: [] };
-        }
-        if (/UPDATE users SET scheduled_deletion_at/i.test(text)
-            || /UPDATE users SET inactivity_warnings_sent/i.test(text)
-            || /INSERT INTO inactivity_notifications/i.test(text)) {
-          return { rowCount: 1, rows: [] };
-        }
-        if (/FROM users/i.test(text) && /INTERVAL '69 days'/i.test(text)) {
-          return { rows: users.map((user) => Object.assign({}, user)) };
+        if (/ALTER TABLE users ADD COLUMN IF NOT EXISTS missed_payment/i.test(text)) {
+          return { rows: [], rowCount: 0 };
         }
         if (/FROM users/i.test(text) && /WHERE id = \$1/i.test(text)) {
           const row = users.find((user) => user.id === params[0]);
@@ -224,33 +217,25 @@ describe('inactive free account cleanup job', () => {
     expect(mock.deleted).toEqual([]);
   });
 
-  test('paid account inactive for 90 days keeps the users row and gets the data wipe', async () => {
-    const wiped = [];
+  test('current paid account is not wiped by the inactivity job', async () => {
     const users = [
       freeInactiveAccount({
         id: 31,
-        email: 'paid-90-days@example.com',
+        email: 'paid-current@example.com',
         plan: 'paid',
         pricing_tier: 'tfr_pro',
+        paid_until: daysAgo(-10),
         last_login: daysAgo(91),
-        created_at: daysAgo(200),
-        scheduled_deletion_at: null,
-        inactivity_warnings_sent: 0
+        created_at: daysAgo(200)
       })
     ];
     const mock = createMockPool(users);
-    const originalQuery = (await mock.pool.connect()).query;
-    mock.pool.connect = async () => ({
-      query: async (sql, params) => {
-        if (/DELETE FROM transactions/i.test(String(sql))) wiped.push(params[0]);
-        return originalQuery(sql, params);
-      },
-      release() {}
+    const stats = await runInactivityJob(mock.pool, {
+      now: NOW,
+      execute: true,
+      log: mock.log
     });
-
-    const paid = await runPaidInactivityWipe(mock.pool, { now: NOW, execute: true });
-    expect(paid.wipedIds).toEqual([31]);
-    expect(wiped).toEqual([31]);
+    expect(stats.deleted).toBe(0);
     expect(mock.deleted).toEqual([]);
     expect(shouldDeleteInactiveFreeAccount(users[0], NOW)).toBe(false);
   });

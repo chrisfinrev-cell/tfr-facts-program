@@ -16147,7 +16147,7 @@ const { runPriceChangeNotifierJob } = require('./jobs/price-change-notifier');
 const { runPromoGraceJob } = require('./jobs/promo-grace-manager');
 
 // Initialize inactivity manager scheduler (runs daily at 2 AM UTC)
-// Paid accounts keep the 90-day data wipe; free accounts are deleted after six months
+// Missed paid payments get weekly warnings; free accounts are deleted after six months
 function initializeInactivityScheduler() {
   const schedule = '0 2 * * *'; // 2 AM UTC daily
 
