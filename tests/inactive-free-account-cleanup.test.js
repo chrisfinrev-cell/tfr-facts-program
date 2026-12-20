@@ -1,10 +1,13 @@
 'use strict';
 
+const fs = require('fs');
+const path = require('path');
 const {
   selectInactiveFreeAccounts,
   shouldDeleteInactiveFreeAccount,
   runInactiveFreeAccountCleanup
 } = require('../lib/inactiveFreeAccountCleanup');
+const { runInactivityJob } = require('../jobs/inactivity-manager');
 
 const NOW = new Date('2026-12-20T02:00:00.000Z');
 
@@ -13,6 +16,10 @@ function monthsAgo(months, extraDays = 0) {
   date.setUTCMonth(date.getUTCMonth() - months);
   date.setUTCDate(date.getUTCDate() - extraDays);
   return date.toISOString();
+}
+
+function daysAgo(days) {
+  return new Date(NOW.getTime() - days * 24 * 60 * 60 * 1000).toISOString();
 }
 
 function freeInactiveAccount(overrides = {}) {
@@ -42,6 +49,17 @@ describe('inactive free account cleanup selection', () => {
       id: 2,
       email: 'free-active@example.com',
       last_login: monthsAgo(2)
+    });
+    expect(shouldDeleteInactiveFreeAccount(account, NOW)).toBe(false);
+    expect(selectInactiveFreeAccounts([account], NOW)).toEqual([]);
+  });
+
+  test('keeps a free account inactive for 90 days, which is past 60 days and before six months', () => {
+    const account = freeInactiveAccount({
+      id: 7,
+      email: 'free-90-days@example.com',
+      last_login: daysAgo(90),
+      created_at: daysAgo(120)
     });
     expect(shouldDeleteInactiveFreeAccount(account, NOW)).toBe(false);
     expect(selectInactiveFreeAccounts([account], NOW)).toEqual([]);
@@ -86,6 +104,28 @@ describe('inactive free account cleanup selection', () => {
       relationship_tag: 'FAMILY'
     });
     expect(shouldDeleteInactiveFreeAccount(account, NOW)).toBe(false);
+  });
+
+  test('keeps a creator account inactive for six months', () => {
+    const account = freeInactiveAccount({
+      id: 8,
+      email: 'creator-inactive@example.com',
+      is_creator: true
+    });
+    expect(shouldDeleteInactiveFreeAccount(account, NOW)).toBe(false);
+  });
+});
+
+describe('scheduled inactivity job source', () => {
+  test('PR job no longer wipes free accounts after 60 days', () => {
+    const src = fs.readFileSync(
+      path.join(__dirname, '../jobs/inactivity-manager.js'),
+      'utf8'
+    );
+    expect(src).not.toContain('FREE_GRACE_DAYS');
+    expect(src).not.toContain('deleteUserData');
+    expect(src).not.toContain('PAID_GRACE_DAYS');
+    expect(src).toContain('runInactiveFreeAccountCleanup');
   });
 });
 
@@ -148,5 +188,24 @@ describe('inactive free account cleanup job', () => {
     expect(mock.deleted).toEqual([11]);
     expect(mock.logs.some((line) => /Would delete free account id=11/.test(line))).toBe(true);
     expect(mock.logs.some((line) => /id=12|id=13|id=14/.test(line))).toBe(false);
+  });
+
+  test('scheduled job keeps a free account inactive for 90 days', async () => {
+    const users = [
+      freeInactiveAccount({
+        id: 21,
+        email: 'keep-90-days@example.com',
+        last_login: daysAgo(90),
+        created_at: daysAgo(120)
+      })
+    ];
+    const mock = createMockPool(users);
+    const stats = await runInactivityJob(mock.pool, {
+      now: NOW,
+      execute: true,
+      log: mock.log
+    });
+    expect(stats.deleted).toBe(0);
+    expect(mock.deleted).toEqual([]);
   });
 });
