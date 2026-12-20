@@ -127,22 +127,28 @@ describe('personal workspace buckets stay unchanged', () => {
     });
   });
 
-  it('keeps the live standard business split instead of 40/30/10/10/10', () => {
+  it('uses the confirmed standard business split 40/30/10/10/10 with LEG at 0', () => {
     assert.deepEqual(provisioner.BUSINESS_BUCKETS, {
-      nec_pct: 50.0,
-      vel_pct: 10.0,
-      res_pct: 15.0,
-      gro_pct: 15.0,
+      nec_pct: 40.0,
+      vel_pct: 30.0,
+      res_pct: 10.0,
+      gro_pct: 10.0,
       lif_pct: 10.0,
       leg_pct: 0.0
     });
     const preview = previewPresetSplit('standard_business', {}, 100000);
-    assert.equal(preview.buckets.nec_pct, 50);
-    assert.equal(preview.buckets.vel_pct, 10);
-    assert.equal(preview.buckets.res_pct, 15);
-    assert.equal(preview.buckets.gro_pct, 15);
+    assert.equal(preview.buckets.nec_pct, 40);
+    assert.equal(preview.buckets.vel_pct, 30);
+    assert.equal(preview.buckets.res_pct, 10);
+    assert.equal(preview.buckets.gro_pct, 10);
     assert.equal(preview.buckets.lif_pct, 10);
     assert.equal(preview.buckets.leg_pct, 0);
+    assert.equal(preview.allocations.NEC, 40000);
+    assert.equal(preview.allocations.VEL, 30000);
+    assert.equal(preview.allocations.RES, 10000);
+    assert.equal(preview.allocations.GRO, 10000);
+    assert.equal(preview.allocations.LIF, 10000);
+    assert.equal(preview.allocations.LEG, 0);
   });
 });
 
@@ -167,5 +173,10 @@ describe('migration and UI wiring', () => {
     assert.match(ui, /Gross Innovation %/);
     assert.match(ui, /min-height: 44px/);
     assert.doesNotMatch(ui, /\bAI\b/);
+    assert.match(dash, /key: 'operations'[\s\S]*default: 40/);
+    assert.match(dash, /key: 'reserves'[\s\S]*default: 10/);
+    assert.match(dash, /key: 'taxes'[\s\S]*default: 30/);
+    assert.match(dash, /key: 'marketing'[\s\S]*default: 10/);
+    assert.match(dash, /key: 'innovation'[\s\S]*default: 10/);
   });
 });

@@ -336,7 +336,7 @@ describe('GET /api/workspaces & POST /api/workspaces/owner-draw', () => {
     await mockPool.query(
       `INSERT INTO workspace_bucket_configs (
          workspace_id, nec_pct, vel_pct, res_pct, gro_pct, lif_pct, leg_pct
-       ) VALUES ($1, 50.00, 10.00, 15.00, 15.00, 10.00, 0.00)`,
+       ) VALUES ($1, 40.00, 30.00, 10.00, 10.00, 10.00, 0.00)`,
       [bizWorkspaceId]
     );
 

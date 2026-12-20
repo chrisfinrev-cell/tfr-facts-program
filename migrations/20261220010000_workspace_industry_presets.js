@@ -83,6 +83,32 @@ module.exports = {
         )
     `);
 
+    // Existing Business rows still on the previous 50/10/15/15/10/0 default
+    // move to 40/30/10/10/10/0. Custom splits and Personal rows stay as they are.
+    const bucketTable = await client.query(
+      `SELECT to_regclass('public.workspace_bucket_configs') AS reg`
+    );
+    if (bucketTable.rows[0] && bucketTable.rows[0].reg) {
+      await client.query(`
+        UPDATE workspace_bucket_configs c
+           SET nec_pct = 40.00,
+               vel_pct = 30.00,
+               res_pct = 10.00,
+               gro_pct = 10.00,
+               lif_pct = 10.00,
+               leg_pct = 0.00
+          FROM workspaces w
+         WHERE c.workspace_id = w.id
+           AND w.kind = 'BUSINESS'
+           AND c.nec_pct = 50.00
+           AND c.vel_pct = 10.00
+           AND c.res_pct = 15.00
+           AND c.gro_pct = 15.00
+           AND c.lif_pct = 10.00
+           AND c.leg_pct = 0.00
+      `);
+    }
+
     // Personal workspaces keep the column default and ignore preset changes in the API.
     await client.query(`
       UPDATE workspaces

@@ -14,10 +14,10 @@
 // Keep these copies aligned with lib/workspaceProvisioner.js so preset math
 // can load without opening a database pool.
 const BUSINESS_BUCKETS = Object.freeze({
-  nec_pct: 50.0,
-  vel_pct: 10.0,
-  res_pct: 15.0,
-  gro_pct: 15.0,
+  nec_pct: 40.0,
+  vel_pct: 30.0,
+  res_pct: 10.0,
+  gro_pct: 10.0,
   lif_pct: 10.0,
   leg_pct: 0.0
 });
@@ -73,6 +73,25 @@ function assertPositiveCents(depositCents) {
  * @param {Array<{ key: string, pct: number }>} weights
  * @returns {Record<string, number>}
  */
+function percentsFromWeights(totalPct, items) {
+  const totalH = pctToHundredths(totalPct);
+  const weightSum = items.reduce((sum, item) => sum + item.w, 0);
+  const rows = items.map((item, index) => {
+    const exact = (totalH * item.w) / weightSum;
+    const floored = Math.floor(exact + 1e-9);
+    return { key: item.key, index, hundredths: floored, remainder: exact - floored };
+  });
+  let leftover = totalH - rows.reduce((sum, row) => sum + row.hundredths, 0);
+  const ranked = [...rows].sort((a, b) => {
+    if (b.remainder !== a.remainder) return b.remainder - a.remainder;
+    return a.index - b.index;
+  });
+  for (let i = 0; i < leftover; i += 1) {
+    ranked[i % ranked.length].hundredths += 1;
+  }
+  return rows.map((row) => ({ key: row.key, pct: row.hundredths / 100 }));
+}
+
 function splitCentsByPercents(totalCents, weights) {
   assertPositiveCents(totalCents);
   const entries = weights.map((item, index) => {
@@ -187,16 +206,16 @@ function computeFranchisorDepositSplit(input) {
   const carveExact = exact.GRO + exact.LIF;
   const remainderExact = depositCents - carveExact;
 
-  // Remaining buckets keep the live standard-business relative weights 50:10:15.
+  // Remaining buckets keep the standard-business relative weights 40:30:10.
   const remWeights = [
-    { key: 'NEC', w: 50 },
-    { key: 'VEL', w: 10 },
-    { key: 'RES', w: 15 }
+    { key: 'NEC', w: 40 },
+    { key: 'VEL', w: 30 },
+    { key: 'RES', w: 10 }
   ];
-  const remWeightSum = 75;
-  exact.NEC = (remainderExact * 50) / remWeightSum;
-  exact.VEL = (remainderExact * 10) / remWeightSum;
-  exact.RES = (remainderExact * 15) / remWeightSum;
+  const remWeightSum = 80;
+  exact.NEC = (remainderExact * 40) / remWeightSum;
+  exact.VEL = (remainderExact * 30) / remWeightSum;
+  exact.RES = (remainderExact * 10) / remWeightSum;
   exact.LEG = 0;
 
   const keys = ['NEC', 'VEL', 'RES', 'GRO', 'LIF', 'LEG'];
@@ -252,17 +271,16 @@ function splitHealthInsurance(depositCents, groupSize) {
   const rest = 100 - floor;
   // Claims/quality is not a live bucket name. Floor sits on Operations (NEC).
   // Remainder is capped at 20% or 15% and split across Taxes, Reserves, Marketing, Innovation
-  // using the live standard-business relative weights 10:15:15:10.
+  // using the standard-business relative weights 30:10:10:10.
   const restWeights = [
-    { key: 'VEL', w: 10 },
-    { key: 'RES', w: 15 },
-    { key: 'GRO', w: 15 },
+    { key: 'VEL', w: 30 },
+    { key: 'RES', w: 10 },
+    { key: 'GRO', w: 10 },
     { key: 'LIF', w: 10 }
   ];
-  const restSum = 50;
   const weights = [
     { key: 'NEC', pct: floor },
-    ...restWeights.map((item) => ({ key: item.key, pct: (rest * item.w) / restSum })),
+    ...percentsFromWeights(rest, restWeights),
     { key: 'LEG', pct: 0 }
   ];
   // LEG 0 would make percents miss 100; split only the five business buckets.
@@ -299,18 +317,19 @@ function splitStatutory(depositCents, code, carveOutPct) {
   }
   const remainder = 100 - taxPct;
   const other = [
-    { key: 'NEC', w: 50 },
-    { key: 'RES', w: 15 },
-    { key: 'GRO', w: 15 },
+    { key: 'NEC', w: 40 },
+    { key: 'RES', w: 10 },
+    { key: 'GRO', w: 10 },
     { key: 'LIF', w: 10 }
   ];
-  const otherSum = 90;
+  const otherPcts = percentsFromWeights(remainder, other);
+  const byKey = Object.fromEntries(otherPcts.map((item) => [item.key, item.pct]));
   const weights = [
-    { key: 'NEC', pct: (remainder * 50) / otherSum },
+    { key: 'NEC', pct: byKey.NEC },
     { key: 'VEL', pct: taxPct },
-    { key: 'RES', pct: (remainder * 15) / otherSum },
-    { key: 'GRO', pct: (remainder * 15) / otherSum },
-    { key: 'LIF', pct: (remainder * 10) / otherSum }
+    { key: 'RES', pct: byKey.RES },
+    { key: 'GRO', pct: byKey.GRO },
+    { key: 'LIF', pct: byKey.LIF }
   ];
   const allocations = splitCentsByPercents(depositCents, weights);
   allocations.LEG = 0;
@@ -485,7 +504,7 @@ function previewPresetSplit(code, rawConfig, depositCents = SAMPLE_DEPOSIT_CENTS
     buckets: { ...BUSINESS_BUCKETS },
     labels: BUSINESS_BUCKET_LABELS,
     standardNote:
-      'standard_business keeps the live BUSINESS_BUCKETS split 50/10/15/15/10/0 on NEC/VEL/RES/GRO/LIF/LEG.'
+      'standard_business uses BUSINESS_BUCKETS 40/30/10/10/10/0 on NEC/VEL/RES/GRO/LIF/LEG.'
   };
 }
 

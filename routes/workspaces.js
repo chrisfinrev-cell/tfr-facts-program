@@ -37,8 +37,8 @@ router.get('/api/workspaces', requireAuth, async (req, res) => {
          w.created_at,
          w.updated_at,
          json_build_object(
-           'nec_pct', COALESCE(c.nec_pct, 50.00),
-           'vel_pct', COALESCE(c.vel_pct, 10.00),
+           'nec_pct', COALESCE(c.nec_pct, CASE WHEN w.kind = 'BUSINESS' THEN 40.00 ELSE 50.00 END),
+           'vel_pct', COALESCE(c.vel_pct, CASE WHEN w.kind = 'BUSINESS' THEN 30.00 ELSE 10.00 END),
            'res_pct', COALESCE(c.res_pct, 10.00),
            'gro_pct', COALESCE(c.gro_pct, 10.00),
            'lif_pct', COALESCE(c.lif_pct, 10.00),
