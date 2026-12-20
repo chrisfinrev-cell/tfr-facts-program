@@ -18216,7 +18216,9 @@
 
             if (response.ok) {
                 const data = await response.json();
-                userTimeoutMinutes = data.timeout_minutes || 15;
+                userTimeoutMinutes = (data.timeout_minutes === 0 || data.timeout_minutes === '0')
+                    ? 0
+                    : (parseInt(data.timeout_minutes, 10) || 15);
             }
         } catch (err) {
             console.error('Failed to load timeout preference, using default:', err);
@@ -18282,6 +18284,8 @@
             }
         } catch(e) {}
 
+        if (userTimeoutMinutes === 0) return;
+
         const elapsedMs = Date.now() - effectiveTimestamp;
         const timeoutMs = userTimeoutMinutes * 60 * 1000;
         const warningMs = timeoutMs - (WARNING_TIME_SECONDS * 1000);
@@ -18320,6 +18324,13 @@
 
         // Hide warning modal if showing
         hideLogoutWarning();
+
+        // Never log off: keep activity tracking, skip idle sign-out
+        if (userTimeoutMinutes === 0) {
+            inactivityTimer = null;
+            warningTimer = null;
+            return;
+        }
 
         // Calculate times in milliseconds
         const timeoutMs = userTimeoutMinutes * 60 * 1000;
@@ -18435,7 +18446,9 @@
                 const data = await response.json();
                 const select = document.getElementById('timeout-preference-select');
                 if (select) {
-                    select.value = data.timeout_minutes || 15;
+                    select.value = (data.timeout_minutes === 0 || data.timeout_minutes === '0')
+                        ? 0
+                        : (data.timeout_minutes || 15);
                 }
             }
         } catch (err) {

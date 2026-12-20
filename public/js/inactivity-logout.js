@@ -27,18 +27,26 @@
   var sessionArmed = false;
   var armInFlight = null;
 
+  function parseStoredTimeoutMinutes(value, fallback) {
+    if (value == null || value === '') return fallback;
+    var parsed = parseInt(value, 10);
+    if (parsed === 0) return 0;
+    if (!isFinite(parsed) || parsed < 0) return fallback;
+    return parsed;
+  }
+
   function applyPreferencePayload(data) {
     if (!data) return false;
     if (data.inactivityTimeout != null) {
-      timeoutMinutes = parseInt(data.inactivityTimeout, 10) || timeoutMinutes;
+      timeoutMinutes = parseStoredTimeoutMinutes(data.inactivityTimeout, timeoutMinutes);
       return true;
     }
     if (data.inactivity_timeout != null) {
-      timeoutMinutes = parseInt(data.inactivity_timeout, 10) || timeoutMinutes;
+      timeoutMinutes = parseStoredTimeoutMinutes(data.inactivity_timeout, timeoutMinutes);
       return true;
     }
     if (data.timeout_minutes != null) {
-      timeoutMinutes = parseInt(data.timeout_minutes, 10) || timeoutMinutes;
+      timeoutMinutes = parseStoredTimeoutMinutes(data.timeout_minutes, timeoutMinutes);
       return true;
     }
     return true;
@@ -154,6 +162,11 @@
       localStorage.setItem('_facts_last_activity', String(lastActivityTimestamp));
     } catch (e) { /* ignore */ }
 
+    if (timeoutMinutes === 0) {
+      idleTimer = warningTimer = null;
+      return;
+    }
+
     var totalMs = timeoutMinutes * 60 * 1000;
     var warningMs = Math.max(totalMs - WARNING_TIME_MS, 0);
 
@@ -168,6 +181,7 @@
   }
 
   function checkElapsedInactivity() {
+    if (timeoutMinutes === 0) return;
     if (isWarningVisible()) return;
 
     var effectiveTimestamp = lastActivityTimestamp;
@@ -261,8 +275,22 @@
       return timeoutMinutes;
     },
     setTimeoutMinutes: function (mins) {
-      timeoutMinutes = parseInt(mins, 10) || timeoutMinutes;
-      if (sessionArmed) resetTimers();
+      timeoutMinutes = parseStoredTimeoutMinutes(mins, timeoutMinutes);
+      if (timeoutMinutes === 0) {
+        stopAllTimers();
+        hideWarningModal();
+        if (sessionArmed && !listenersBound) {
+          initListeners();
+          listenersBound = true;
+        }
+        return;
+      }
+      if (sessionArmed) {
+        if (!heartbeatInterval) {
+          heartbeatInterval = setInterval(checkElapsedInactivity, HEARTBEAT_INTERVAL_MS);
+        }
+        resetTimers();
+      }
     }
   };
 

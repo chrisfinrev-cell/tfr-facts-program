@@ -205,6 +205,20 @@
     }
     .form-input::placeholder { color: var(--text-muted); }
 
+    #settings-timeout-controls label {
+      display: block;
+      margin: 0 0 6px;
+      min-height: 0 !important;
+      padding: 0 !important;
+    }
+    @media (max-width: 640px) {
+      #settings-timeout-controls > div,
+      #settings-timeout-controls > button {
+        flex: 1 1 100% !important;
+        width: 100%;
+      }
+    }
+
     .btn {
       display: inline-flex; align-items: center; justify-content: center; gap: 7px;
       padding: 10px 20px; border-radius: 10px;
@@ -767,23 +781,38 @@
               <div style="font-size:0.82rem;color:var(--text-muted);line-height:1.5;">Choose how long you can be inactive before being automatically logged out for security.</div>
             </div>
           </div>
-          <div style="margin-bottom:12px;">
-            <label for="settings-timeout-select" style="display:block;font-size:0.82rem;font-weight:500;color:var(--text-muted);margin-bottom:8px;">Inactivity timeout</label>
-            <select id="settings-timeout-select" onchange="saveTimeoutPreferenceSetting()"
-              style="width:100%;padding:10px 14px;background:var(--bg-card);border:1px solid var(--border);border-radius:8px;color:var(--text-primary);font-size:0.9rem;cursor:pointer;">
-              <option value="5">5 minutes</option>
-              <option value="10">10 minutes</option>
-              <option value="15" selected>15 minutes (default)</option>
-              <option value="30">30 minutes</option>
-              <option value="60">60 minutes</option>
-            </select>
+          <div id="settings-timeout-controls" data-touch-group style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin-bottom:12px;">
+            <div style="flex:1 1 180px;min-width:0;">
+              <label for="settings-timeout-select" style="display:block;font-size:0.82rem;font-weight:500;color:var(--text-muted);margin-bottom:8px;">Inactivity timeout</label>
+              <select id="settings-timeout-select" onchange="saveTimeoutPreferenceSetting()"
+                style="width:100%;min-height:44px;padding:10px 14px;background:var(--bg-card);border:1px solid var(--border);border-radius:8px;color:var(--text-primary);font-size:16px;cursor:pointer;box-sizing:border-box;">
+                <option value="5">5 minutes</option>
+                <option value="10">10 minutes</option>
+                <option value="15" selected>15 minutes</option>
+                <option value="30">30 minutes</option>
+                <option value="60">60 minutes</option>
+                <option value="0">Never log off</option>
+                <option value="custom">Custom</option>
+              </select>
+            </div>
+            <div style="flex:1 1 140px;min-width:0;">
+              <label for="settings-timeout-custom" style="display:block;font-size:0.82rem;font-weight:500;color:var(--text-muted);margin-bottom:8px;">Custom minutes</label>
+              <input id="settings-timeout-custom" type="number" inputmode="numeric" min="1" max="1440" step="1" placeholder="Minutes"
+                onkeydown="if(event.key==='Enter'){event.preventDefault();saveCustomTimeoutPreferenceSetting();}"
+                style="width:100%;min-height:44px;padding:10px 14px;background:var(--bg-card);border:1px solid var(--border);border-radius:8px;color:var(--text-primary);font-size:16px;box-sizing:border-box;" />
+            </div>
+            <button type="button" id="settings-timeout-custom-save" onclick="saveCustomTimeoutPreferenceSetting()"
+              style="flex:1 1 140px;min-height:44px;padding:10px 14px;border:none;border-radius:8px;background:var(--accent-blue);color:#fff;font-family:inherit;font-weight:600;font-size:0.9rem;cursor:pointer;">
+              Save custom
+            </button>
           </div>
           <div id="settings-timeout-success" style="display:none;padding:8px 12px;background:rgba(16,185,129,0.1);border:1px solid var(--accent-green);border-radius:8px;color:var(--accent-green);font-size:0.82rem;text-align:center;margin-bottom:12px;">
             ✓ Timeout preference saved
           </div>
+          <div id="settings-timeout-error" style="display:none;padding:8px 12px;background:rgba(244,63,94,0.1);border:1px solid rgba(244,63,94,0.4);border-radius:8px;color:#f43f5e;font-size:0.82rem;text-align:center;margin-bottom:12px;"></div>
           <div style="padding:10px 14px;background:rgba(59,130,246,0.05);border:1px solid rgba(59,130,246,0.2);border-radius:8px;">
             <p style="font-size:0.79rem;color:var(--text-muted);line-height:1.4;margin:0;">
-              <strong style="color:#60a5fa;">💡 Security Tip:</strong> You'll receive a 60-second warning before auto-logout.
+              <strong style="color:#60a5fa;">💡 Security Tip:</strong> You'll receive a 60-second warning before auto-logout. Never log off turns idle sign-out off. Custom time is saved in minutes.
             </p>
           </div>
         </div>
@@ -2771,13 +2800,95 @@ async function initiateVoluntaryTransfer() {
 }
 
 // ─── Security: Auto-logout Timer ──────────────────────────────
+function timeoutPrefHelpers() {
+  return window.FactsIdleTimeoutPreference || {
+    storedTimeoutMinutes: function (value) {
+      if (value == null || value === '') return 15;
+      const minutes = Number(value);
+      if (minutes === 0) return 0;
+      if (Number.isFinite(minutes) && minutes > 0) return minutes;
+      return 15;
+    },
+    isPresetTimeout: function (minutes) {
+      return [5, 10, 15, 30, 60].indexOf(Number(minutes)) !== -1;
+    },
+    isNeverTimeout: function (minutes) { return Number(minutes) === 0; },
+    parseCustomMinutes: function (value) {
+      const raw = String(value == null ? '' : value).trim();
+      if (!raw) return { ok: false, error: 'Enter a custom time in minutes.' };
+      if (!/^-?\d+$/.test(raw)) return { ok: false, error: 'Enter a whole number of minutes.' };
+      const minutes = Number(raw);
+      if (minutes === 0) return { ok: false, error: 'Custom time cannot be zero.' };
+      if (minutes < 0) return { ok: false, error: 'Custom time cannot be negative.' };
+      if (minutes < 1 || minutes > 1440) return { ok: false, error: 'Custom time must be between 1 and 1440 minutes.' };
+      return { ok: true, minutes: minutes };
+    }
+  };
+}
+
+function showTimeoutPreferenceMessage(kind, text) {
+  const success = document.getElementById('settings-timeout-success');
+  const error = document.getElementById('settings-timeout-error');
+  if (success) success.style.display = 'none';
+  if (error) error.style.display = 'none';
+  if (kind === 'success' && success) {
+    success.style.display = 'block';
+    setTimeout(() => { success.style.display = 'none'; }, 3000);
+  }
+  if (kind === 'error' && error) {
+    error.textContent = text || 'Could not save the timeout.';
+    error.style.display = 'block';
+  }
+}
+
+function applyTimeoutPreferenceUi(minutes) {
+  const helpers = timeoutPrefHelpers();
+  const select = document.getElementById('settings-timeout-select');
+  const custom = document.getElementById('settings-timeout-custom');
+  if (!select) return;
+  if (helpers.isNeverTimeout(minutes)) {
+    select.value = '0';
+    if (custom) custom.value = '';
+    return;
+  }
+  if (helpers.isPresetTimeout(minutes)) {
+    select.value = String(minutes);
+    return;
+  }
+  select.value = 'custom';
+  if (custom) custom.value = String(minutes);
+}
+
+async function persistTimeoutPreference(minutes) {
+  const res = await fetch('/api/user/timeout-preference', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    body: JSON.stringify({ timeout_minutes: minutes })
+  });
+  if (!res.ok) {
+    let message = 'Could not save the timeout.';
+    try {
+      const data = await res.json();
+      if (data && data.error) message = data.error;
+    } catch (e) { /* ignore */ }
+    showTimeoutPreferenceMessage('error', message);
+    return false;
+  }
+  if (window.FactsInactivityLogout && window.FactsInactivityLogout.setTimeoutMinutes) {
+    window.FactsInactivityLogout.setTimeoutMinutes(minutes);
+  }
+  applyTimeoutPreferenceUi(minutes);
+  showTimeoutPreferenceMessage('success');
+  return true;
+}
+
 async function loadTimeoutPreferenceSetting() {
   try {
     const res = await fetch('/api/user/timeout-preference', { credentials: 'same-origin' });
     if (res.ok) {
       const data = await res.json();
-      const select = document.getElementById('settings-timeout-select');
-      if (select) select.value = data.timeout_minutes || 15;
+      applyTimeoutPreferenceUi(timeoutPrefHelpers().storedTimeoutMinutes(data.timeout_minutes));
     }
   } catch (e) { /* ignore */ }
 }
@@ -2785,23 +2896,25 @@ async function loadTimeoutPreferenceSetting() {
 async function saveTimeoutPreferenceSetting() {
   const select = document.getElementById('settings-timeout-select');
   if (!select) return;
+  if (select.value === 'custom') {
+    const custom = document.getElementById('settings-timeout-custom');
+    if (custom) custom.focus();
+    return;
+  }
   try {
-    const res = await fetch('/api/user/timeout-preference', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'same-origin',
-      body: JSON.stringify({ timeout_minutes: parseInt(select.value) })
-    });
-    if (res.ok) {
-      if (window.FactsInactivityLogout && window.FactsInactivityLogout.setTimeoutMinutes) {
-        window.FactsInactivityLogout.setTimeoutMinutes(parseInt(select.value, 10));
-      }
-      const msg = document.getElementById('settings-timeout-success');
-      if (msg) {
-        msg.style.display = 'block';
-        setTimeout(() => { msg.style.display = 'none'; }, 3000);
-      }
-    }
+    await persistTimeoutPreference(parseInt(select.value, 10));
+  } catch (e) { /* ignore */ }
+}
+
+async function saveCustomTimeoutPreferenceSetting() {
+  const custom = document.getElementById('settings-timeout-custom');
+  const parsed = timeoutPrefHelpers().parseCustomMinutes(custom ? custom.value : '');
+  if (!parsed.ok) {
+    showTimeoutPreferenceMessage('error', parsed.error);
+    return;
+  }
+  try {
+    await persistTimeoutPreference(parsed.minutes);
   } catch (e) { /* ignore */ }
 }
 
@@ -3430,6 +3543,7 @@ function restartTour() {
 <script defer src="/legal-disclaimer.js"></script>
 <script src="/analytics-tracker.js" defer></script>
 <script src="/js/facts-logout.js"></script>
+<script src="/js/idle-timeout-preference.js"></script>
 <script src="/js/inactivity-logout.js"></script>
 <script src="/js/global-footer.js"></script>
 <script src="/js/mobile-touch-guard.js" defer></script>

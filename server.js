@@ -40,6 +40,11 @@ const OpenAI = require('openai');
 const { sendEmail, emailConfigured } = require('./lib/mailer');
 const { getOpenAI } = require('./lib/aiClient');
 const { uploadFile } = require('./lib/fileStorage');
+const {
+  DEFAULT_TIMEOUT_MINUTES,
+  normalizeTimeoutPreference,
+  storedTimeoutMinutes
+} = require('./lib/inactivityTimeoutPreference');
 const nodeFetch = require('node-fetch'); // r2-proxy: use node-fetch v2, not native fetch
 const FormData = require('form-data');   // r2-proxy: use form-data for correct multipart boundaries
 
@@ -14487,8 +14492,9 @@ app.get('/api/heloc-velocity/debt-data', requireAuth, async (req, res) => {
 app.get('/api/user/timeout-preference', requireAuth, async (req, res) => {
   try {
     const result = await pool.query(
-      'SELECT timeout_minutes FROM users WHERE id = $1',
-      [req.userId]
+      `SELECT COALESCE(inactivity_timeout, timeout_minutes, $2) AS timeout_minutes
+         FROM users WHERE id = $1`,
+      [req.userId, DEFAULT_TIMEOUT_MINUTES]
     );
 
     if (result.rows.length === 0) {
@@ -14496,7 +14502,10 @@ app.get('/api/user/timeout-preference', requireAuth, async (req, res) => {
     }
 
     res.json({
-      timeout_minutes: result.rows[0].timeout_minutes || 15
+      timeout_minutes: storedTimeoutMinutes(
+        result.rows[0].timeout_minutes,
+        DEFAULT_TIMEOUT_MINUTES
+      )
     });
   } catch (err) {
     console.error('GET /api/user/timeout-preference error:', err.message);
@@ -14507,18 +14516,20 @@ app.get('/api/user/timeout-preference', requireAuth, async (req, res) => {
 // Update user's timeout preference
 app.put('/api/user/timeout-preference', requireAuth, async (req, res) => {
   try {
-    const { timeout_minutes } = req.body;
-
-    // Validate timeout value (5, 10, 15, 30, 60 minutes)
-    const validTimeouts = [5, 10, 15, 30, 60];
-    if (!validTimeouts.includes(timeout_minutes)) {
+    const parsed = normalizeTimeoutPreference(req.body && req.body.timeout_minutes);
+    if (!parsed.ok) {
       return res.status(400).json({
-        error: 'Invalid timeout value. Must be 5, 10, 15, 30, or 60 minutes.'
+        error: parsed.error || 'Invalid timeout value.'
       });
     }
+    const timeout_minutes = parsed.minutes;
 
     await pool.query(
-      'UPDATE users SET timeout_minutes = $1, updated_at = NOW() WHERE id = $2',
+      `UPDATE users
+          SET timeout_minutes = $1,
+              inactivity_timeout = $1,
+              updated_at = NOW()
+        WHERE id = $2`,
       [timeout_minutes, req.userId]
     );
 
