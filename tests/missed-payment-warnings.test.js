@@ -88,6 +88,86 @@ describe('missed payment warning schedule', () => {
     expect(shouldConvertToFree(account, daysAfterDue(28))).toBe(true);
   });
 
+  test('unpaid Founder stays on Founder rules', () => {
+    const account = paidAccount({
+      id: 41,
+      email: 'founder-unpaid@example.com',
+      plan: 'free',
+      paid_until: null,
+      subscription_waived: true,
+      cohort: 'FOUNDER',
+      missed_payment_due_at: DUE.toISOString()
+    });
+    expect(nextWarningDue(account, daysAfterDue(7))).toBe(null);
+    expect(shouldConvertToFree(account, daysAfterDue(28))).toBe(false);
+  });
+
+  test('unpaid Prime 100 stays on Prime 100 rules', () => {
+    const account = paidAccount({
+      id: 42,
+      email: 'prime-unpaid@example.com',
+      plan: 'free',
+      paid_until: null,
+      subscription_waived: true,
+      cohort: 'PRIME100',
+      missed_payment_due_at: DUE.toISOString()
+    });
+    expect(nextWarningDue(account, daysAfterDue(7))).toBe(null);
+    expect(shouldConvertToFree(account, daysAfterDue(28))).toBe(false);
+  });
+
+  test('waived Founder stays on Founder rules even if marked paid', () => {
+    const account = paidAccount({
+      id: 45,
+      email: 'founder-waived@example.com',
+      plan: 'paid',
+      subscription_waived: true,
+      cohort: 'FOUNDER'
+    });
+    expect(nextWarningDue(account, daysAfterDue(7))).toBe(null);
+    expect(shouldConvertToFree(account, daysAfterDue(28))).toBe(false);
+  });
+
+  test('paid Founder follows the missed-payment schedule', () => {
+    const account = paidAccount({
+      id: 43,
+      email: 'founder-paid@example.com',
+      cohort: 'FOUNDER',
+      subscription_waived: false
+    });
+    expect(nextWarningDue(account, daysAfterDue(7))).toBe(1);
+    const ready = paidAccount({
+      id: 43,
+      email: 'founder-paid@example.com',
+      cohort: 'FOUNDER',
+      missed_payment_warning_1_sent_at: daysAfterDue(7).toISOString(),
+      missed_payment_warning_2_sent_at: daysAfterDue(14).toISOString(),
+      missed_payment_warning_3_sent_at: daysAfterDue(21).toISOString()
+    });
+    expect(shouldConvertToFree(ready, daysAfterDue(27))).toBe(false);
+    expect(shouldConvertToFree(ready, daysAfterDue(28))).toBe(true);
+  });
+
+  test('paid Prime 100 follows the missed-payment schedule', () => {
+    const account = paidAccount({
+      id: 44,
+      email: 'prime-paid@example.com',
+      cohort: 'PRIME100',
+      subscription_waived: false
+    });
+    expect(nextWarningDue(account, daysAfterDue(7))).toBe(1);
+    const current = paidAccount({
+      id: 44,
+      email: 'prime-paid@example.com',
+      cohort: 'PRIME100',
+      paid_until: daysAfterDue(20).toISOString(),
+      subscription_status: 'active',
+      missed_payment_due_at: null
+    });
+    expect(isCurrentWithPayments(current, daysAfterDue(10))).toBe(true);
+    expect(nextWarningDue(current, daysAfterDue(10))).toBe(null);
+  });
+
   test('payment during the window cancels conversion', () => {
     const account = paidAccount({
       paid_until: daysAfterDue(40).toISOString(),
