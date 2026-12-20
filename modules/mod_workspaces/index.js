@@ -27,6 +27,15 @@ const {
   splitPersonalBuckets,
   pctConfigFromBucketRow
 } = require('../../utils/splitPersonalBuckets');
+const {
+  ALLOWED_PRESET_CODES,
+  FRANCHISOR_FEE_RATES,
+  BUSINESS_BUCKET_LABELS,
+  SAMPLE_DEPOSIT_CENTS,
+  previewPresetSplit,
+  validatePresetConfig,
+  normalizePresetCode
+} = require('../../utils/businessIndustryPresets');
 
 const router = express.Router();
 
@@ -248,6 +257,128 @@ router.post('/owner-draw', requireSession, asyncRoute(async (req, res) => {
   }
 }));
 
+router.get('/industry-presets', requireSession, asyncRoute(async (_req, res) => {
+  return res.json({
+    codes: ALLOWED_PRESET_CODES,
+    franchisorFeeRates: FRANCHISOR_FEE_RATES,
+    labels: BUSINESS_BUCKET_LABELS,
+    sampleDepositCents: SAMPLE_DEPOSIT_CENTS,
+    mapping: {
+      NEC: 'Operations',
+      VEL: 'Taxes',
+      RES: 'Reserves',
+      GRO: 'Marketing',
+      LIF: 'Innovation',
+      LEG: 'Legacy (locked at 0 on Business)'
+    }
+  });
+}));
+
+router.post('/industry-preset/preview', requireSession, asyncRoute(async (req, res) => {
+  const body = req.body || {};
+  const depositCents = body.depositCents != null
+    ? Math.round(Number(body.depositCents))
+    : SAMPLE_DEPOSIT_CENTS;
+  try {
+    const preview = previewPresetSplit(
+      body.industry_preset_code || body.industryPresetCode || 'standard_business',
+      body.preset_config || body.presetConfig || {},
+      depositCents
+    );
+    return res.json({ success: true, preview });
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+}));
+
+router.patch('/:workspaceId/industry-preset', requireSession, asyncRoute(async (req, res) => {
+  const workspaceId = String(req.params.workspaceId || '').trim();
+  if (!workspaceId) return res.status(400).json({ error: 'workspaceId is required.' });
+
+  await ensureWorkspaceSchema(pool);
+
+  const found = await pool.query(
+    `SELECT * FROM workspaces WHERE id = $1 AND owner_user_id = $2`,
+    [workspaceId, req.userId]
+  );
+  const workspace = found.rows[0];
+  if (!workspace) return res.status(404).json({ error: 'Workspace not found.' });
+
+  if (workspace.kind !== 'BUSINESS') {
+    return res.status(403).json({
+      error: 'Industry presets apply to Business workspaces only. Personal workspaces stay on the personal standard.'
+    });
+  }
+
+  const body = req.body || {};
+  let preset;
+  let config;
+  try {
+    preset = normalizePresetCode(body.industry_preset_code || body.industryPresetCode);
+    if (!ALLOWED_PRESET_CODES.includes(preset)) {
+      return res.status(400).json({ error: `Unknown industry_preset_code "${preset}".` });
+    }
+    config = validatePresetConfig(preset, body.preset_config || body.presetConfig || {});
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+
+  const preview = previewPresetSplit(preset, config, SAMPLE_DEPOSIT_CENTS);
+  const buckets = preview.buckets;
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const updated = await client.query(
+      `UPDATE workspaces
+          SET industry_preset_code = $2,
+              preset_config = $3::jsonb,
+              updated_at = NOW()
+        WHERE id = $1 AND kind = 'BUSINESS'
+        RETURNING *`,
+      [workspaceId, preset, JSON.stringify(config)]
+    );
+    await client.query(
+      `INSERT INTO workspace_bucket_configs (
+         workspace_id, nec_pct, vel_pct, res_pct, gro_pct, lif_pct, leg_pct
+       ) VALUES ($1, $2, $3, $4, $5, $6, 0)
+       ON CONFLICT (workspace_id) DO UPDATE SET
+         nec_pct = EXCLUDED.nec_pct,
+         vel_pct = EXCLUDED.vel_pct,
+         res_pct = EXCLUDED.res_pct,
+         gro_pct = EXCLUDED.gro_pct,
+         lif_pct = EXCLUDED.lif_pct,
+         leg_pct = 0`,
+      [
+        workspaceId,
+        buckets.nec_pct,
+        buckets.vel_pct,
+        buckets.res_pct,
+        buckets.gro_pct,
+        buckets.lif_pct
+      ]
+    );
+    await client.query('COMMIT');
+
+    const cfg = await pool.query(
+      `SELECT nec_pct, vel_pct, res_pct, gro_pct, lif_pct, leg_pct
+         FROM workspace_bucket_configs WHERE workspace_id = $1`,
+      [workspaceId]
+    );
+
+    return res.json({
+      success: true,
+      workspace: serializeWorkspace({ ...updated.rows[0], ...(cfg.rows[0] || {}) }),
+      preview
+    });
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch (_) { /* ignore */ }
+    throw err;
+  } finally {
+    client.release();
+  }
+}));
+
 router.post('/activate-elite', requireSession, asyncRoute(async (req, res) => {
   const stripeSubId = (req.body && req.body.stripeSubscriptionId) || null;
   const ws = await activatePersonalEliteForUser(req.userId, stripeSubId, pool);
@@ -287,6 +418,11 @@ function serializeWorkspace(row) {
     eliteUnlocked: Boolean(row.elite_unlocked),
     bucketCount,
     excludesLegacyBucket: row.kind === 'BUSINESS',
+    industryPresetCode: row.kind === 'BUSINESS'
+      ? (row.industry_preset_code || 'standard_business')
+      : 'standard_business',
+    presetConfig: row.kind === 'BUSINESS' ? (row.preset_config || {}) : {},
+    industryPresetLocked: row.kind !== 'BUSINESS',
     buckets: row.nec_pct != null
       ? {
         nec: Number(row.nec_pct),

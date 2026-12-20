@@ -32,6 +32,8 @@ router.get('/api/workspaces', requireAuth, async (req, res) => {
          w.auto_mode_unlocked,
          w.plaid_unlocked,
          w.elite_unlocked,
+         w.industry_preset_code,
+         w.preset_config,
          w.created_at,
          w.updated_at,
          json_build_object(
@@ -59,6 +61,11 @@ router.get('/api/workspaces', requireAuth, async (req, res) => {
       plaidUnlocked: Boolean(w.plaid_unlocked),
       autoModeUnlocked: Boolean(w.auto_mode_unlocked),
       sponsoredByWorkspaceId: w.sponsored_by_workspace_id || null,
+      industryPresetCode: w.kind === 'BUSINESS'
+        ? (w.industry_preset_code || 'standard_business')
+        : 'standard_business',
+      presetConfig: w.kind === 'BUSINESS' ? (w.preset_config || {}) : {},
+      industryPresetLocked: w.kind !== 'BUSINESS',
       bucketCount: w.kind === 'BUSINESS' ? 5 : 6,
       badge:
         w.kind === 'BUSINESS'
