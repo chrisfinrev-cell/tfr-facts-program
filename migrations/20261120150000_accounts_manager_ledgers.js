@@ -9,6 +9,32 @@ module.exports = {
   name: 'accounts_manager_ledgers',
   up: async (client) => {
     await client.query(`
+      CREATE TABLE IF NOT EXISTS bank_accounts (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name VARCHAR(120) NOT NULL,
+        starting_balance NUMERIC(14,2) DEFAULT 0,
+        current_balance NUMERIC(14,2) DEFAULT 0,
+        notes TEXT,
+        institution_name VARCHAR(120),
+        account_type VARCHAR(80),
+        is_archived BOOLEAN DEFAULT FALSE,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      )
+    `);
+    await client.query(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS user_id INTEGER`);
+    await client.query(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS name VARCHAR(120)`);
+    await client.query(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS starting_balance NUMERIC(14,2) DEFAULT 0`);
+    await client.query(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS current_balance NUMERIC(14,2) DEFAULT 0`);
+    await client.query(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS notes TEXT`);
+    await client.query(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS institution_name VARCHAR(120)`);
+    await client.query(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS account_type VARCHAR(80)`);
+    await client.query(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS is_archived BOOLEAN DEFAULT FALSE`);
+    await client.query(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW()`);
+    await client.query(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()`);
+
+    await client.query(`
       CREATE TABLE IF NOT EXISTS credit_cards (
         id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -71,9 +97,50 @@ module.exports = {
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
     `);
+    await client.query(`ALTER TABLE brokerage_accounts ADD COLUMN IF NOT EXISTS user_id INTEGER`);
+    await client.query(`ALTER TABLE brokerage_accounts ADD COLUMN IF NOT EXISTS name VARCHAR(255)`);
+    await client.query(`ALTER TABLE brokerage_accounts ADD COLUMN IF NOT EXISTS institution VARCHAR(255)`);
+    await client.query(`ALTER TABLE brokerage_accounts ADD COLUMN IF NOT EXISTS account_type VARCHAR(40) NOT NULL DEFAULT 'brokerage'`);
+    await client.query(`ALTER TABLE brokerage_accounts ADD COLUMN IF NOT EXISTS current_balance NUMERIC(14, 2) NOT NULL DEFAULT 0`);
+    await client.query(`ALTER TABLE brokerage_accounts ADD COLUMN IF NOT EXISTS account_number_last4 VARCHAR(4)`);
+    await client.query(`ALTER TABLE brokerage_accounts ADD COLUMN IF NOT EXISTS notes TEXT`);
+    await client.query(`ALTER TABLE brokerage_accounts ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`);
+    await client.query(`ALTER TABLE brokerage_accounts ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`);
     await client.query(`
       CREATE INDEX IF NOT EXISTS idx_brokerage_accounts_user
         ON brokerage_accounts (user_id, created_at DESC)
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS brokerage_holdings (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        brokerage_account_id INTEGER NOT NULL REFERENCES brokerage_accounts(id) ON DELETE CASCADE,
+        symbol VARCHAR(40),
+        name VARCHAR(255) NOT NULL,
+        investment_type VARCHAR(40) DEFAULT 'Stocks',
+        quantity NUMERIC(18, 8) NOT NULL DEFAULT 0,
+        cost_basis NUMERIC(14, 2) NOT NULL DEFAULT 0,
+        current_value NUMERIC(14, 2) NOT NULL DEFAULT 0,
+        notes TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    await client.query(`ALTER TABLE brokerage_holdings ADD COLUMN IF NOT EXISTS user_id INTEGER`);
+    await client.query(`ALTER TABLE brokerage_holdings ADD COLUMN IF NOT EXISTS brokerage_account_id INTEGER`);
+    await client.query(`ALTER TABLE brokerage_holdings ADD COLUMN IF NOT EXISTS symbol VARCHAR(40)`);
+    await client.query(`ALTER TABLE brokerage_holdings ADD COLUMN IF NOT EXISTS name VARCHAR(255)`);
+    await client.query(`ALTER TABLE brokerage_holdings ADD COLUMN IF NOT EXISTS investment_type VARCHAR(40) DEFAULT 'Stocks'`);
+    await client.query(`ALTER TABLE brokerage_holdings ADD COLUMN IF NOT EXISTS quantity NUMERIC(18, 8) NOT NULL DEFAULT 0`);
+    await client.query(`ALTER TABLE brokerage_holdings ADD COLUMN IF NOT EXISTS cost_basis NUMERIC(14, 2) NOT NULL DEFAULT 0`);
+    await client.query(`ALTER TABLE brokerage_holdings ADD COLUMN IF NOT EXISTS current_value NUMERIC(14, 2) NOT NULL DEFAULT 0`);
+    await client.query(`ALTER TABLE brokerage_holdings ADD COLUMN IF NOT EXISTS notes TEXT`);
+    await client.query(`ALTER TABLE brokerage_holdings ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`);
+    await client.query(`ALTER TABLE brokerage_holdings ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_brokerage_holdings_account
+        ON brokerage_holdings (brokerage_account_id, current_value DESC)
     `);
 
     await client.query(`

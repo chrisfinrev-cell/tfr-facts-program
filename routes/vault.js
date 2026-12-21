@@ -15,6 +15,8 @@ const { requireAuth } = require('./auth');
 
 const router = express.Router();
 const bankAccountsRouter = express.Router();
+const { ensureAccountsManagerMiddleware } = require('../lib/ensureAccountsManagerSchema');
+bankAccountsRouter.use(requireAuth, ensureAccountsManagerMiddleware(pool));
 const accountsRouter = express.Router();
 
 const runtime = {};
@@ -1337,6 +1339,8 @@ bankAccountsRouter.get('/:id/transactions', requireAuth, async (req, res) => {
 
 accountsRouter.get('/all', requireAuth, async (req, res) => {
   try {
+    const { ensureAccountsManagerSchema } = require('../lib/ensureAccountsManagerSchema');
+    await ensureAccountsManagerSchema(pool);
     const userId = req.userId;
 
     // Fetch bank accounts (checking, savings, credit cards, loans, etc.)
