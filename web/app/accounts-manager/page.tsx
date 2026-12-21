@@ -8,7 +8,7 @@ export default function AccountsManagerPage() {
     <FeatureHub
       eyebrow="Plaid dashboard"
       title="Accounts Manager"
-      description="Plaid-linked banks fill the matching pockets below. Manual accounts stay beside them. This is a balance picture only — FACTS never holds funds or moves money."
+      description="Plaid-linked banks fill the matching pockets below. Manual accounts stay beside them. Investment trades stay inside Brokerage, IRA, and Roth IRA accounts. FACTS never holds funds or moves money."
       legacyHref={null}
     >
       <AccountsManager />

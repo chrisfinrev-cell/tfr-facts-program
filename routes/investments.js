@@ -58,11 +58,12 @@ brokerageAccountsRouter.post('/', requireAuth, async (req, res) => {
     await ensureBrokerageReady();
     const { name, institution, account_type, current_balance, account_number_last4, notes } = req.body;
     if (!name) return res.status(400).json({ error: 'Name is required' });
+    const openingBalance = current_balance || 0;
     const result = await pool.query(
-      `INSERT INTO brokerage_accounts (user_id, name, institution, account_type, current_balance, account_number_last4, notes)
-       VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+      `INSERT INTO brokerage_accounts (user_id, name, institution, account_type, current_balance, cash_balance, account_number_last4, notes)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
       [req.userId, name, institution || null, account_type || 'brokerage',
-       current_balance || 0, account_number_last4 || null, notes || null]
+       openingBalance, openingBalance, account_number_last4 || null, notes || null]
     );
     res.json({ brokerage_account: result.rows[0] });
   } catch (err) {
@@ -149,13 +150,8 @@ brokerageAccountsRouter.post('/:id/holdings', requireAuth, async (req, res) => {
       [req.userId, parseInt(req.params.id), symbol || null, name, investment_type || 'Stocks',
        quantity || 0, cost_basis || 0, current_value || 0, notes || null]
     );
-    // Update account balance to sum of all holdings
-    await pool.query(
-      `UPDATE brokerage_accounts SET current_balance = (
-        SELECT COALESCE(SUM(current_value), 0) FROM brokerage_holdings WHERE brokerage_account_id = $1
-      ), updated_at = NOW() WHERE id = $1`,
-      [parseInt(req.params.id)]
-    );
+    const { refreshAccountTotals } = require('../lib/brokerageTradeLog');
+    await refreshAccountTotals(pool, parseInt(req.params.id));
     res.json({ holding: result.rows[0] });
   } catch (err) {
     console.error('POST /api/brokerage-accounts/:id/holdings error:', err.message);
@@ -178,14 +174,9 @@ brokerageHoldingsRouter.put('/:id', requireAuth, async (req, res) => {
        parseInt(req.params.id), req.userId]
     );
     if (!result.rows.length) return res.status(404).json({ error: 'Holding not found' });
-    // Update account balance
     const accountId = result.rows[0].brokerage_account_id;
-    await pool.query(
-      `UPDATE brokerage_accounts SET current_balance = (
-        SELECT COALESCE(SUM(current_value), 0) FROM brokerage_holdings WHERE brokerage_account_id = $1
-      ), updated_at = NOW() WHERE id = $1`,
-      [accountId]
-    );
+    const { refreshAccountTotals } = require('../lib/brokerageTradeLog');
+    await refreshAccountTotals(pool, accountId);
     res.json({ holding: result.rows[0] });
   } catch (err) {
     console.error('PUT /api/brokerage-holdings/:id error:', err.message);
@@ -202,14 +193,9 @@ brokerageHoldingsRouter.delete('/:id', requireAuth, async (req, res) => {
       [parseInt(req.params.id), req.userId]
     );
     if (!result.rows.length) return res.status(404).json({ error: 'Holding not found' });
-    // Update account balance
     const accountId = result.rows[0].brokerage_account_id;
-    await pool.query(
-      `UPDATE brokerage_accounts SET current_balance = (
-        SELECT COALESCE(SUM(current_value), 0) FROM brokerage_holdings WHERE brokerage_account_id = $1
-      ), updated_at = NOW() WHERE id = $1`,
-      [accountId]
-    );
+    const { refreshAccountTotals } = require('../lib/brokerageTradeLog');
+    await refreshAccountTotals(pool, accountId);
     res.json({ deleted: result.rows[0] });
   } catch (err) {
     console.error('DELETE /api/brokerage-holdings/:id error:', err.message);
@@ -279,6 +265,56 @@ stockQuotesRouter.get('/', requireAuth, async (req, res) => {
     res.json({ quotes: {}, source: 'error' });
   }
 });
+function sendTradeError(res, err, fallback) {
+  const status = err && err.status ? err.status : 500;
+  if (status >= 500) console.error(fallback, err && err.message);
+  res.status(status).json({ error: status >= 500 ? fallback : err.message });
+}
+
+brokerageAccountsRouter.get('/:id/activity', requireAuth, async (req, res) => {
+  try {
+    await ensureBrokerageReady();
+    const { listAccountActivity } = require('../lib/brokerageTradeLog');
+    const activity = await listAccountActivity(pool, req.userId, parseInt(req.params.id, 10));
+    res.json(activity);
+  } catch (err) {
+    sendTradeError(res, err, 'Failed to fetch account activity');
+  }
+});
+
+brokerageAccountsRouter.post('/:id/trades', requireAuth, async (req, res) => {
+  try {
+    await ensureBrokerageReady();
+    const { recordTrade } = require('../lib/brokerageTradeLog');
+    const result = await recordTrade(pool, req.userId, parseInt(req.params.id, 10), req.body || {});
+    res.status(201).json(result);
+  } catch (err) {
+    sendTradeError(res, err, 'Failed to log trade');
+  }
+});
+
+brokerageAccountsRouter.post('/:id/deposits', requireAuth, async (req, res) => {
+  try {
+    await ensureBrokerageReady();
+    const { recordCashMove } = require('../lib/brokerageTradeLog');
+    const result = await recordCashMove(pool, req.userId, parseInt(req.params.id, 10), req.body || {}, 'deposit');
+    res.status(201).json(result);
+  } catch (err) {
+    sendTradeError(res, err, 'Failed to record deposit');
+  }
+});
+
+brokerageAccountsRouter.post('/:id/withdrawals', requireAuth, async (req, res) => {
+  try {
+    await ensureBrokerageReady();
+    const { recordCashMove } = require('../lib/brokerageTradeLog');
+    const result = await recordCashMove(pool, req.userId, parseInt(req.params.id, 10), req.body || {}, 'withdrawal');
+    res.status(201).json(result);
+  } catch (err) {
+    sendTradeError(res, err, 'Failed to record withdrawal');
+  }
+});
+
 brokerageAccountsRouter.get('/:id/transactions', requireAuth, async (req, res) => {
   try {
     await ensureBrokerageReady();

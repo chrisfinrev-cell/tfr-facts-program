@@ -53,6 +53,8 @@ describe('brokerage schema ensure', () => {
     const joined = statements.join('\n');
     expect(joined).toContain('CREATE TABLE IF NOT EXISTS brokerage_accounts');
     expect(joined).toContain('CREATE TABLE IF NOT EXISTS brokerage_holdings');
+    expect(joined).toContain('CREATE TABLE IF NOT EXISTS brokerage_account_trades');
+    expect(joined).toContain('ADD COLUMN IF NOT EXISTS cash_balance');
     expect(joined).toContain('ADD COLUMN IF NOT EXISTS account_type');
     expect(joined).toContain('ADD COLUMN IF NOT EXISTS institution');
     expect(joined).toContain('ADD COLUMN IF NOT EXISTS current_balance');
@@ -137,5 +139,7 @@ describe('Accounts Manager brokerage types', () => {
     expect(src).toContain('<option value="brokerage">Brokerage</option>');
     expect(src).toContain('<option value="ira">IRA</option>');
     expect(src).toContain('<option value="roth_ira">Roth IRA</option>');
+    expect(src).toContain('Log trades');
+    expect(src).toContain('BrokerageTradePanel');
   });
 });
