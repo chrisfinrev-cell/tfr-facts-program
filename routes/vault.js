@@ -1337,6 +1337,8 @@ bankAccountsRouter.get('/:id/transactions', requireAuth, async (req, res) => {
 
 accountsRouter.get('/all', requireAuth, async (req, res) => {
   try {
+    const { ensureBrokerageSchema } = require('../lib/ensureBrokerageSchema');
+    await ensureBrokerageSchema(pool);
     const userId = req.userId;
 
     // Fetch bank accounts (checking, savings, credit cards, loans, etc.)

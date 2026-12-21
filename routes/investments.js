@@ -32,8 +32,14 @@ function hasProAccess(userOrId) {
   return Promise.resolve(false);
 }
 
+async function ensureBrokerageReady() {
+  const { ensureBrokerageSchema } = require('../lib/ensureBrokerageSchema');
+  await ensureBrokerageSchema(pool);
+}
+
 brokerageAccountsRouter.get('/', requireAuth, async (req, res) => {
   try {
+    await ensureBrokerageReady();
     const result = await pool.query(
       'SELECT * FROM brokerage_accounts WHERE user_id = $1 ORDER BY created_at DESC',
       [req.userId]
@@ -47,6 +53,7 @@ brokerageAccountsRouter.get('/', requireAuth, async (req, res) => {
 
 brokerageAccountsRouter.post('/', requireAuth, async (req, res) => {
   try {
+    await ensureBrokerageReady();
     const { name, institution, account_type, current_balance, account_number_last4, notes } = req.body;
     if (!name) return res.status(400).json({ error: 'Name is required' });
     const result = await pool.query(
@@ -65,6 +72,7 @@ brokerageAccountsRouter.post('/', requireAuth, async (req, res) => {
 // Update brokerage account
 brokerageAccountsRouter.put('/:id', requireAuth, async (req, res) => {
   try {
+    await ensureBrokerageReady();
     const { name, institution, account_type, current_balance, account_number_last4, notes } = req.body;
     if (!name) return res.status(400).json({ error: 'Name is required' });
     const result = await pool.query(
@@ -86,6 +94,7 @@ brokerageAccountsRouter.put('/:id', requireAuth, async (req, res) => {
 // Delete brokerage account
 brokerageAccountsRouter.delete('/:id', requireAuth, async (req, res) => {
   try {
+    await ensureBrokerageReady();
     const result = await pool.query(
       'DELETE FROM brokerage_accounts WHERE id=$1 AND user_id=$2 RETURNING *',
       [parseInt(req.params.id), req.userId]
@@ -104,6 +113,7 @@ brokerageAccountsRouter.delete('/:id', requireAuth, async (req, res) => {
 // Get holdings for a brokerage account
 brokerageAccountsRouter.get('/:id/holdings', requireAuth, async (req, res) => {
   try {
+    await ensureBrokerageReady();
     const acctCheck = await pool.query(
       'SELECT id FROM brokerage_accounts WHERE id = $1 AND user_id = $2',
       [parseInt(req.params.id), req.userId]
@@ -123,6 +133,7 @@ brokerageAccountsRouter.get('/:id/holdings', requireAuth, async (req, res) => {
 // Add a holding to a brokerage account
 brokerageAccountsRouter.post('/:id/holdings', requireAuth, async (req, res) => {
   try {
+    await ensureBrokerageReady();
     const acctCheck = await pool.query(
       'SELECT id FROM brokerage_accounts WHERE id = $1 AND user_id = $2',
       [parseInt(req.params.id), req.userId]
@@ -153,6 +164,7 @@ brokerageAccountsRouter.post('/:id/holdings', requireAuth, async (req, res) => {
 // Update a holding
 brokerageHoldingsRouter.put('/:id', requireAuth, async (req, res) => {
   try {
+    await ensureBrokerageReady();
     const { symbol, name, investment_type, quantity, cost_basis, current_value, notes } = req.body;
     if (!name) return res.status(400).json({ error: 'Holding name is required' });
     const result = await pool.query(
@@ -182,6 +194,7 @@ brokerageHoldingsRouter.put('/:id', requireAuth, async (req, res) => {
 // Delete a holding
 brokerageHoldingsRouter.delete('/:id', requireAuth, async (req, res) => {
   try {
+    await ensureBrokerageReady();
     const result = await pool.query(
       'DELETE FROM brokerage_holdings WHERE id=$1 AND user_id=$2 RETURNING *',
       [parseInt(req.params.id), req.userId]
@@ -266,6 +279,7 @@ stockQuotesRouter.get('/', requireAuth, async (req, res) => {
 });
 brokerageAccountsRouter.get('/:id/transactions', requireAuth, async (req, res) => {
   try {
+    await ensureBrokerageReady();
     const acctCheck = await pool.query(
       'SELECT id, name FROM brokerage_accounts WHERE id = $1 AND user_id = $2',
       [parseInt(req.params.id), req.userId]
@@ -290,6 +304,7 @@ brokerageAccountsRouter.get('/:id/transactions', requireAuth, async (req, res) =
 
 allAccountsRouter.get('/', requireAuth, async (req, res) => {
   try {
+    await ensureBrokerageReady();
     const [bankResult, brokerageResult] = await Promise.all([
       pool.query(
         `SELECT id, name, institution_name as institution, account_type, current_balance, 'bank' as source
