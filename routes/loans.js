@@ -13,6 +13,10 @@ const { requireAuth } = require('./auth');
 
 const router = express.Router();
 const creditCardsRouter = express.Router();
+const { ensureAccountsManagerMiddleware } = require('../lib/ensureAccountsManagerSchema');
+const ensureAccountsReady = ensureAccountsManagerMiddleware(pool);
+router.use(requireAuth, ensureAccountsReady);
+creditCardsRouter.use(requireAuth, ensureAccountsReady);
 
 // Get all loans
 router.get('/', requireAuth, async (req, res) => {

@@ -10,6 +10,8 @@ const { pool } = require('../db/pool');
 const { requireAuth } = require('./auth');
 
 const router = express.Router();
+const { ensureAccountsManagerMiddleware } = require('../lib/ensureAccountsManagerSchema');
+router.use(requireAuth, ensureAccountsManagerMiddleware(pool));
 
 // ═══════════════════════════════════════════════════════════
 // ─── GIFT CARD WALLET ─────────────────────────────────────
