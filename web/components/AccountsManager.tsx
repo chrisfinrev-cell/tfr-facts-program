@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import PlaidLinkButton from '@/components/PlaidLinkButton';
+import BrokerageTradePanel from '@/components/BrokerageTradePanel';
 import { api, apiRoutes } from '@/lib/api';
 
 type SectionId = 'banks' | 'cards' | 'loans' | 'brokerage' | 'crypto' | 'gifts';
@@ -79,7 +80,7 @@ const SECTIONS: SectionMeta[] = [
     id: 'brokerage',
     label: '📈 Brokerage & investment holdings',
     short: 'Investments',
-    hint: 'Plaid-linked investment accounts plus brokerage balances you track by hand.',
+    hint: 'Brokerage, IRA, and Roth IRA balances. Log trades inside each account. Only a withdrawal can enter allocation buckets.',
     side: 'asset',
     acceptsPlaid: true
   },
@@ -211,6 +212,7 @@ export default function AccountsManager() {
   const [notice, setNotice] = useState<string | null>(null);
   const [spendId, setSpendId] = useState<string | null>(null);
   const [spendAmount, setSpendAmount] = useState('');
+  const [tradeAccountId, setTradeAccountId] = useState<string | null>(null);
 
   const refreshOverview = useCallback(async () => {
     setOverviewLoading(true);
@@ -305,7 +307,6 @@ export default function AccountsManager() {
       const token = ++requestId.current;
       setLoading(true);
       setError(null);
-      setNotice(null);
       setWallets([]);
       setSpendId(null);
       setSpendAmount('');
@@ -355,6 +356,7 @@ export default function AccountsManager() {
             title: String(row.name || 'Brokerage'),
             detail: [row.institution, row.account_type].filter(Boolean).join(' · ') || 'Investment account',
             amount: num(row.current_balance),
+            secondary: row.cash_balance != null ? `Cash ${money(row.cash_balance)}` : undefined,
             removable: true
           }));
         } else if (id === 'crypto') {
@@ -418,6 +420,7 @@ export default function AccountsManager() {
 
   async function afterChange() {
     await refreshOverview();
+    await load(section, plaidAccounts);
   }
 
   async function handleSyncNow() {
@@ -778,6 +781,16 @@ export default function AccountsManager() {
                   </p>
                 </div>
                 <div className="mt-3 flex flex-wrap items-center gap-2">
+                  {section === 'brokerage' && row.source === 'manual' ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setTradeAccountId(tradeAccountId === row.id ? null : row.id)}
+                      className="rounded-lg border border-emerald-500/40 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-50"
+                    >
+                      {tradeAccountId === row.id ? 'Hide trades' : 'Log trades'}
+                    </button>
+                  ) : null}
                   {section === 'gifts' && row.source === 'manual' && row.amount > 0 ? (
                     <button
                       type="button"
@@ -809,6 +822,16 @@ export default function AccountsManager() {
                     </button>
                   )}
                 </div>
+                {section === 'brokerage' && tradeAccountId === row.id && row.source === 'manual' ? (
+                  <BrokerageTradePanel
+                    accountId={Number(String(row.id).replace('manual-', ''))}
+                    busy={busy}
+                    onBusy={setBusy}
+                    onChanged={afterChange}
+                    onError={setError}
+                    onNotice={setNotice}
+                  />
+                ) : null}
                 {section === 'gifts' && spendId === row.id ? (
                   <form onSubmit={spendGift} className="mt-3 flex flex-wrap items-end gap-2 border-t border-slate-800 pt-3">
                     <label className="text-xs text-slate-400">

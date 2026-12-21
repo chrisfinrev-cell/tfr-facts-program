@@ -11,7 +11,10 @@ const webDir = path.join(__dirname, '..', 'web');
 const holdDir = path.join(webDir, '.export-hold');
 const parked = [
   ['middleware.ts', 'middleware.ts'],
-  ['app/api', 'api']
+  ['app/api', 'api'],
+  // /cohort/join reads searchParams and cannot be statically exported.
+  // Production already serves the rest of web/out without that page.
+  ['app/cohort', 'cohort']
 ];
 
 function moveAside(fromRel, toRel) {
