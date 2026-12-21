@@ -9,6 +9,32 @@ module.exports = {
   name: 'accounts_manager_ledgers',
   up: async (client) => {
     await client.query(`
+      CREATE TABLE IF NOT EXISTS bank_accounts (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name VARCHAR(120) NOT NULL,
+        starting_balance NUMERIC(14,2) DEFAULT 0,
+        current_balance NUMERIC(14,2) DEFAULT 0,
+        notes TEXT,
+        institution_name VARCHAR(120),
+        account_type VARCHAR(80),
+        is_archived BOOLEAN DEFAULT FALSE,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      )
+    `);
+    await client.query(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS user_id INTEGER`);
+    await client.query(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS name VARCHAR(120)`);
+    await client.query(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS starting_balance NUMERIC(14,2) DEFAULT 0`);
+    await client.query(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS current_balance NUMERIC(14,2) DEFAULT 0`);
+    await client.query(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS notes TEXT`);
+    await client.query(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS institution_name VARCHAR(120)`);
+    await client.query(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS account_type VARCHAR(80)`);
+    await client.query(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS is_archived BOOLEAN DEFAULT FALSE`);
+    await client.query(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW()`);
+    await client.query(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()`);
+
+    await client.query(`
       CREATE TABLE IF NOT EXISTS credit_cards (
         id SERIAL PRIMARY KEY,
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

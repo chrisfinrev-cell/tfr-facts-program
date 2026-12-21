@@ -20,6 +20,8 @@ const brokerageHoldingsRouter = express.Router();
 const stockQuotesRouter = express.Router();
 const allAccountsRouter = express.Router();
 const cryptoRouter = express.Router();
+const { ensureAccountsManagerMiddleware } = require('../lib/ensureAccountsManagerSchema');
+cryptoRouter.use(requireAuth, ensureAccountsManagerMiddleware(pool));
 const brokerageTrackerRouter = express.Router();
 
 const runtime = {};
