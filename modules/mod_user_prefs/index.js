@@ -16,14 +16,20 @@ const express = require('express');
 const { pool } = require('../../db/pool');
 const { asyncRoute } = require('../../module-error-boundary');
 const { requireAuth } = require('../../routes/auth');
+const {
+  PRESET_TIMEOUT_MINUTES,
+  DEFAULT_TIMEOUT_MINUTES,
+  NEVER_TIMEOUT_MINUTES,
+  normalizeTimeoutPreference,
+  storedTimeoutMinutes
+} = require('../../lib/inactivityTimeoutPreference');
 
-const VALID_TIMEOUTS = [5, 10, 15, 30, 60];
-const DEFAULT_TIMEOUT = 15;
+const VALID_TIMEOUTS = PRESET_TIMEOUT_MINUTES;
+const DEFAULT_TIMEOUT = DEFAULT_TIMEOUT_MINUTES;
 
 function normalizeTimeout(value) {
-  const n = parseInt(value, 10);
-  if (!VALID_TIMEOUTS.includes(n)) return null;
-  return n;
+  const parsed = normalizeTimeoutPreference(value);
+  return parsed.ok ? parsed.minutes : null;
 }
 
 async function readTimeoutMinutes(userId) {
@@ -35,7 +41,7 @@ async function readTimeoutMinutes(userId) {
     [userId, DEFAULT_TIMEOUT]
   );
   if (!result.rows[0]) return null;
-  return parseInt(result.rows[0].inactivity_timeout, 10) || DEFAULT_TIMEOUT;
+  return storedTimeoutMinutes(result.rows[0].inactivity_timeout, DEFAULT_TIMEOUT);
 }
 
 async function writeTimeoutMinutes(userId, minutes) {
@@ -68,6 +74,8 @@ router.get('/health', asyncRoute(async function (req, res) {
     status: 'ok',
     inactivity_timeout_column: columnReady,
     valid_timeouts: VALID_TIMEOUTS,
+    never_timeout: NEVER_TIMEOUT_MINUTES,
+    custom_timer_unit: 'minutes',
     default_timeout: DEFAULT_TIMEOUT
   });
 }));
@@ -95,13 +103,13 @@ router.post(
         : body.inactivity_timeout != null
           ? body.inactivity_timeout
           : body.timeout_minutes;
-    const inactivityTimeout = normalizeTimeout(raw);
-    if (inactivityTimeout == null) {
+    const parsed = normalizeTimeoutPreference(raw);
+    if (!parsed.ok) {
       return res.status(400).json({
-        error:
-          'Invalid inactivityTimeout. Must be one of: ' + VALID_TIMEOUTS.join(', ')
+        error: parsed.error || 'Invalid inactivityTimeout.'
       });
     }
+    const inactivityTimeout = parsed.minutes;
     await writeTimeoutMinutes(req.userId, inactivityTimeout);
     res.json({ success: true, inactivityTimeout: inactivityTimeout });
   })
