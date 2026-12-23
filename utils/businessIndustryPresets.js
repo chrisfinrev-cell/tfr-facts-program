@@ -57,6 +57,27 @@ const STATUTORY_CODES = Object.freeze(['telecom', 'utilities', 'gaming', 'cannab
 
 const SAMPLE_DEPOSIT_CENTS = 100000;
 
+const CANONICAL_BUCKET_ORDER = Object.freeze(['NEC', 'VEL', 'RES', 'GRO', 'LIF', 'LEG']);
+
+function canonicalBucketIndex(key) {
+  const index = CANONICAL_BUCKET_ORDER.indexOf(key);
+  return index === -1 ? CANONICAL_BUCKET_ORDER.length : index;
+}
+
+/**
+ * Leftover cents go to the bucket with the largest configured percentage.
+ * Equal percentages break by canonical order: NEC, VEL, RES, GRO, LIF, LEG.
+ */
+function assignLeftoverCents(entries, leftover, pctOf) {
+  if (leftover <= 0 || entries.length === 0) return;
+  const ranked = [...entries].sort((a, b) => {
+    const pctDiff = Number(pctOf(b)) - Number(pctOf(a));
+    if (pctDiff !== 0) return pctDiff;
+    return canonicalBucketIndex(a.key) - canonicalBucketIndex(b.key);
+  });
+  ranked[0].flooredCents += leftover;
+}
+
 function pctToHundredths(value) {
   return Math.round(Number(value) * 100);
 }
@@ -100,6 +121,7 @@ function splitCentsByPercents(totalCents, weights) {
     return {
       key: item.key,
       index,
+      pct: Number(item.pct),
       flooredCents: Math.floor(exactNumerator / 10000),
       remainder: exactNumerator % 10000
     };
@@ -111,14 +133,8 @@ function splitCentsByPercents(totalCents, weights) {
   }
 
   const allocatedSum = entries.reduce((sum, item) => sum + item.flooredCents, 0);
-  let remaining = totalCents - allocatedSum;
-  const ranked = [...entries].sort((a, b) => {
-    if (b.remainder !== a.remainder) return b.remainder - a.remainder;
-    return a.index - b.index;
-  });
-  for (let i = 0; i < remaining; i += 1) {
-    ranked[i % ranked.length].flooredCents += 1;
-  }
+  const remaining = totalCents - allocatedSum;
+  assignLeftoverCents(entries, remaining, (item) => item.pct);
 
   const allocations = {};
   for (const item of entries) allocations[item.key] = item.flooredCents;
@@ -224,20 +240,15 @@ function computeFranchisorDepositSplit(input) {
     return {
       key,
       index,
+      pct: depositCents > 0 ? (value / depositCents) * 100 : 0,
       flooredCents: Math.floor(value + 1e-9),
       remainder: value - Math.floor(value + 1e-9)
     };
   });
 
-  let allocated = entries.reduce((sum, item) => sum + item.flooredCents, 0);
-  let leftover = depositCents - allocated;
-  const ranked = [...entries].sort((a, b) => {
-    if (b.remainder !== a.remainder) return b.remainder - a.remainder;
-    return a.index - b.index;
-  });
-  for (let i = 0; i < leftover; i += 1) {
-    ranked[i % ranked.length].flooredCents += 1;
-  }
+  const allocated = entries.reduce((sum, item) => sum + item.flooredCents, 0);
+  const leftover = depositCents - allocated;
+  assignLeftoverCents(entries, leftover, (item) => item.pct);
 
   const allocations = {};
   for (const item of entries) allocations[item.key] = item.flooredCents;

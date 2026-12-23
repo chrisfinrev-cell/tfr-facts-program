@@ -152,6 +152,51 @@ describe('personal workspace buckets stay unchanged', () => {
   });
 });
 
+describe('deposit cent totals', () => {
+  it('keeps every preset deposit equal to amount_cents with zero unallocated pennies', () => {
+    const amounts = [1, 2, 3, 7, 99, 101, 999, 1000, 10001, 99999, 100000, 100001, 100003, 123457];
+    const cases = [
+      ['standard_business', {}],
+      ['franchisor', { franchise_fee_pct: 6, gross_marketing_pct: 1, gross_innovation_pct: 0 }],
+      ['franchisor', { franchise_fee_pct: 5, gross_marketing_pct: 1, gross_innovation_pct: 1 }],
+      ['franchisor', { franchise_fee_pct: 4, gross_marketing_pct: 1, gross_innovation_pct: 0 }],
+      ['franchisor', { franchise_fee_pct: 3, gross_marketing_pct: 1, gross_innovation_pct: 0 }],
+      ['health_insurance', { group_size: 'individual' }],
+      ['health_insurance', { group_size: 'small_group' }],
+      ['health_insurance', { group_size: 'large_group' }],
+      ['private_foundation', {}],
+      ['telecom', {}],
+      ['utilities', {}],
+      ['gaming', {}],
+      ['cannabis', {}]
+    ];
+
+    for (const amountCents of amounts) {
+      for (const [code, config] of cases) {
+        const preview = previewPresetSplit(code, config, amountCents);
+        const allocated = sumAlloc(preview.allocations);
+        assert.equal(
+          allocated,
+          amountCents,
+          `${code} allocated ${allocated} of ${amountCents}`
+        );
+        assert.equal(amountCents - allocated, 0);
+      }
+    }
+  });
+
+  it('gives leftover cents to the largest configured percentage, then canonical order', () => {
+    const preview = previewPresetSplit('standard_business', {}, 1);
+    assert.equal(preview.allocations.NEC, 1);
+    assert.equal(sumAlloc(preview.allocations), 1);
+
+    const tied = previewPresetSplit('standard_business', {}, 7);
+    assert.equal(sumAlloc(tied.allocations), 7);
+    // 7 cents at 40/30/10/10/10 floors to 2/2/0/0/0; the 3 leftover cents go to Operations.
+    assert.equal(tied.allocations.NEC, 5);
+  });
+});
+
 describe('migration and UI wiring', () => {
   it('ships a JS migration that migrate.js will run', () => {
     const file = path.join(__dirname, '../migrations/20261220010000_workspace_industry_presets.js');
