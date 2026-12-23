@@ -14910,42 +14910,10 @@ function autoCategorizeFACTS(description) {
   return { category_id: 1, category_name: 'Necessities', is_default: true };
 }
 
-// ── Brokerage / bank format detector ─────────────────────────
-// Returns { format: 'fidelity'|'schwab'|'chase'|'generic', columns: {...} }
-function detectCSVFormat(headers) {
-  const hs = headers.map(h => h.toLowerCase().trim());
-  const has = (...tokens) => tokens.every(t => hs.some(h => h.includes(t)));
-
-  // Fidelity: "Run Date", "Action", "Symbol", "Description", "Quantity", "Price", "Amount ($)"
-  if (has('run date') || has('action') && has('symbol') && has('quantity')) {
-    return { format: 'fidelity_brokerage', description: 'Fidelity Brokerage' };
-  }
-  // Fidelity bank/cash: "Date","Transaction","Amount","Balance"
-  if (has('transaction') && !has('symbol') && has('balance')) {
-    return { format: 'fidelity_bank', description: 'Fidelity Cash Management' };
-  }
-  // Schwab: "Date","Type","Check #","Description","Withdrawal (-)","Deposit (+)","Balance"
-  if (has('withdrawal') && has('deposit') && has('balance')) {
-    return { format: 'schwab', description: 'Charles Schwab' };
-  }
-  // Schwab brokerage: "Date","Action","Symbol","Description","Qty","Price","Fees","Amount"
-  if (has('action') && has('symbol') && !has('run date') && has('qty')) {
-    return { format: 'schwab_brokerage', description: 'Schwab Brokerage' };
-  }
-  // Chase: "Transaction Date","Post Date","Description","Category","Type","Amount","Memo"
-  if (has('transaction date') && has('post date') && has('type') && has('memo')) {
-    return { format: 'chase', description: 'Chase Bank' };
-  }
-  // Chase simpler: "Details","Posting Date","Description","Amount","Type","Balance","Check or Slip #"
-  if (has('posting date') && has('details') && has('balance')) {
-    return { format: 'chase_alt', description: 'Chase Bank (alt)' };
-  }
-  // Capital One / Discover: separate Debit/Credit columns
-  if (has('debit') && has('credit') && !has('withdrawal')) {
-    return { format: 'debit_credit', description: 'Capital One / Discover' };
-  }
-  return { format: 'generic', description: 'Generic CSV' };
-}
+const {
+  detectCSVFormat,
+  parseCsvTransactions
+} = require('./lib/csvImport');
 
 const {
   ensureImportSchema,
@@ -15082,140 +15050,19 @@ app.post('/api/import/csv', requireAuth, upload.single('file'), async (req, res)
       return res.status(400).json({ error: 'CSV file is empty or has no valid data' });
     }
 
-    // Detect column mapping from common bank / brokerage formats
+    // Detect column mapping from common bank / brokerage formats.
+    // Unsigned amounts stay unsigned until Credit/Debit, type, or an explicit
+    // sign says addition vs subtraction. The review screen can still change type.
     const firstRow = records[0];
     const headers = Object.keys(firstRow);
     const { format: detectedFormat, description: formatDescription } = detectCSVFormat(headers);
-
-    // Try to auto-detect columns
-    let dateCol = headers.find(h => /run\s*date|transaction\s*date|posting\s*date|^date$/i.test(h.trim()))
-                || headers.find(h => /date|posted/i.test(h));
-    let descCol = headers.find(h => /description|name|merchant|memo|details|action/i.test(h));
-    let amountCol = headers.find(h => /\bamount\b(?!\s*\(|\s*\$)/i.test(h.trim()))
-                 || headers.find(h => /\bamount\b/i.test(h));
-    let debitCol = headers.find(h => /\bdebit\b|\bwithdrawal\b/i.test(h));
-    let creditCol = headers.find(h => /\bcredit\b|\bdeposit\b/i.test(h));
-    let categoryCol = headers.find(h => /\bcategory\b/i.test(h));
-    let txTypeCol = headers.find(h => /^(transaction\s*)?type$/i.test(h.trim()));
-
-    // Determine if this CSV uses separate Debit/Credit columns (no single Amount column)
-    const hasSeparateDebitCredit = !amountCol && (debitCol || creditCol);
-
-    // If we can't auto-detect, use first columns as fallback
-    if (!dateCol) dateCol = headers[0];
-    if (!descCol) descCol = headers[1];
-    if (!amountCol && !hasSeparateDebitCredit) amountCol = headers[headers.length > 2 ? 2 : 1];
-
-    // Schwab/Fidelity: "Amount ($)" or "Amount" with currency suffix — prefer clean amount column
-    if (!amountCol && !hasSeparateDebitCredit) {
-      const amtHeader = headers.find(h => /amount/i.test(h));
-      if (amtHeader) amountCol = amtHeader;
-    }
-
-    // Parse and categorize transactions
-    const parsedTransactions = [];
-    const errors = [];
-
-    for (let i = 0; i < records.length; i++) {
-      const row = records[i];
-      const rowNum = i + 2; // +2 for header + 1-indexed
-
-      try {
-        const dateStr = row[dateCol];
-        const description = row[descCol] || 'Imported transaction';
-
-        // Parse amount and determine type
-        let amount;
-        let type;
-
-        if (hasSeparateDebitCredit) {
-          // Banks like Capital One, Discover: separate Debit and Credit columns
-          // Debit = money leaving (expense), Credit = money arriving (income)
-          const debitStr = debitCol ? (row[debitCol] || '').trim() : '';
-          const creditStr = creditCol ? (row[creditCol] || '').trim() : '';
-
-          const parseAmt = (s) => {
-            if (!s) return 0;
-            const cleaned = s.replace(/[$,]/g, '').replace(/[()]/g, '').replace(/\s+/g, '');
-            const v = parseFloat(cleaned);
-            return isNaN(v) ? 0 : Math.abs(v);
-          };
-
-          const debitAmt = parseAmt(debitStr);
-          const creditAmt = parseAmt(creditStr);
-
-          if (creditAmt > 0) {
-            amount = creditAmt;
-            type = 'income';
-          } else if (debitAmt > 0) {
-            amount = debitAmt;
-            type = 'expense';
-          } else {
-            errors.push(`Row ${rowNum}: Could not determine amount (debit="${debitStr}", credit="${creditStr}")`);
-            continue;
-          }
-        } else {
-          // Single amount column — negative = expense, positive = income
-          const amountStr = row[amountCol] || '';
-
-          amount = parseFloat(
-            amountStr
-              .replace(/[$,]/g, '')
-              .replace(/[()]/g, '-')
-              .replace(/\s+/g, '')
-          );
-
-          if (isNaN(amount) || amount === 0) {
-            errors.push(`Row ${rowNum}: Invalid amount "${amountStr}"`);
-            continue;
-          }
-
-          type = amount < 0 ? 'expense' : 'income';
-          amount = Math.abs(amount);
-        }
-
-        // Allow transaction type column to override sign-based detection only for
-        // unambiguous keywords (e.g. Chase "Type" = "DEBIT"/"CREDIT"/"ACH_DEBIT"/"ACH_CREDIT")
-        // Avoid overriding on ambiguous terms like "payment" which can be either direction
-        if (txTypeCol && row[txTypeCol]) {
-          const txTypeVal = row[txTypeCol].trim();
-          if (/\bdebit\b|withdrawal|withdraw|purchase/i.test(txTypeVal)) {
-            type = 'expense';
-          } else if (/\bcredit\b|deposit|refund/i.test(txTypeVal)) {
-            type = 'income';
-          }
-          // "payment", "transfer", etc. → keep sign-based detection
-        }
-
-        // Parse date as calendar day (no UTC shift) — duplicates require same date
-        const transactionDate = parseImportCalendarDate(dateStr);
-        if (!transactionDate) {
-          errors.push(`Row ${rowNum}: Invalid date "${dateStr}"`);
-          continue;
-        }
-
-        // Auto-categorize for expenses
-        let suggestedCategory = { category_id: null, category_name: null, is_default: false, applied_merchant_rule: false, merchant_key: null };
-        if (type === 'expense') {
-          suggestedCategory = categorizeTx(description);
-        }
-
-        parsedTransactions.push({
-          date: transactionDate,
-          description: description.substring(0, 500), // Truncate to db limit
-          amount: amount,
-          type: type,
-          suggested_category_id: suggestedCategory.category_id,
-          suggested_category_name: suggestedCategory.category_name,
-          is_default: suggestedCategory.is_default,
-          applied_merchant_rule: suggestedCategory.applied_merchant_rule,
-          merchant_key: suggestedCategory.merchant_key,
-          source_row: rowNum
-        });
-      } catch (err) {
-        errors.push(`Row ${rowNum}: ${err.message}`);
-      }
-    }
+    const parsedCsv = parseCsvTransactions(records, {
+      categorizeTx,
+      parseDate: parseImportCalendarDate
+    });
+    const parsedTransactions = parsedCsv.transactions;
+    const errors = parsedCsv.errors;
+    const detectedColumns = parsedCsv.columns;
 
     // ── Duplicate detection ──────────────────────────────────
     // Rule: dates must match (same calendar day). Different dates ⇒ not a duplicate.
@@ -15291,13 +15138,15 @@ app.post('/api/import/csv', requireAuth, upload.single('file'), async (req, res)
       transactions: parsedTransactions,
       errors: errors.length > 0 ? errors : undefined,
       detected_columns: {
-        date: dateCol,
-        description: descCol,
-        amount: amountCol || null,
-        debit: debitCol || null,
-        credit: creditCol || null,
-        category: categoryCol || null,
-        format: hasSeparateDebitCredit ? 'separate_debit_credit' : 'single_amount'
+        date: detectedColumns.dateCol,
+        description: detectedColumns.descCol,
+        amount: detectedColumns.amountCol || null,
+        debit: detectedColumns.debitCol || null,
+        credit: detectedColumns.creditCol || null,
+        credit_debit_indicator: detectedColumns.indicatorCol || null,
+        type: detectedColumns.txTypeCol || null,
+        category: detectedColumns.categoryCol || null,
+        format: detectedColumns.hasSeparateDebitCredit ? 'separate_debit_credit' : 'single_amount'
       }
     });
   } catch (err) {
@@ -15387,15 +15236,18 @@ app.post('/api/import/csv/save', requireAuth, async (req, res) => {
       const savepoint = `tx_row_${i}`;
 
       try {
-        // Validate required fields
+        // Validate required fields. Type is the plus/minus; unsigned amounts
+        // must already have been marked income or expense on the review screen.
         if (!tx.type || !['income', 'expense'].includes(tx.type)) {
-          errors.push(`Transaction ${i + 1}: Invalid type`);
+          errors.push(`Transaction ${i + 1}: Set addition or subtraction (income or expense) before commit`);
           continue;
         }
-        if (!tx.amount || parseFloat(tx.amount) <= 0) {
+        const editedAmount = Math.abs(parseFloat(tx.amount));
+        if (!Number.isFinite(editedAmount) || editedAmount <= 0) {
           errors.push(`Transaction ${i + 1}: Invalid amount`);
           continue;
         }
+        tx.amount = editedAmount;
         if (!tx.date) {
           errors.push(`Transaction ${i + 1}: Date is required`);
           continue;
