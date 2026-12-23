@@ -18,7 +18,8 @@ type PreviewTxn = {
   date?: string;
   description?: string;
   amount?: number;
-  type?: string;
+  type?: string | null;
+  needs_direction?: boolean;
   is_duplicate?: boolean;
   duplicate_reason?: string | null;
   duplicate_match_date?: string | null;
@@ -27,6 +28,41 @@ type PreviewTxn = {
   category_id?: number | null;
   merchant_key?: string | null;
 };
+
+type ReviewEdit = {
+  date: string;
+  description: string;
+  type: '' | 'income' | 'expense';
+  category_id: number;
+  amount: string;
+};
+
+function normalizeReviewType(value?: string | null): '' | 'income' | 'expense' {
+  const v = String(value || '').trim().toLowerCase();
+  if (v === 'income' || v === 'addition' || v === 'credit') return 'income';
+  if (v === 'expense' || v === 'subtraction' || v === 'debit') return 'expense';
+  return '';
+}
+
+function parseReviewAmount(value: string | number | undefined): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return Math.abs(value);
+  const raw = String(value ?? '').trim();
+  if (!raw) return NaN;
+  const cleaned = raw.replace(/[$,\s]/g, '').replace(/[()]/g, '').replace(/^[+-]/, '');
+  const n = parseFloat(cleaned);
+  return Number.isFinite(n) ? Math.abs(n) : NaN;
+}
+
+function defaultReviewEdit(tx: PreviewTxn): ReviewEdit {
+  const type = normalizeReviewType(tx.type);
+  return {
+    date: tx.date || '',
+    description: tx.description || '',
+    type,
+    category_id: Number(tx.category_id || tx.suggested_category_id || 1) || 1,
+    amount: tx.amount != null && Number.isFinite(Number(tx.amount)) ? Number(tx.amount).toFixed(2) : ''
+  };
+}
 
 function duplicateReasonLabel(reason?: string | null): string {
   if (reason === 'duplicate_in_csv') {
@@ -102,7 +138,7 @@ export default function ImportLedger() {
   const [fileName, setFileName] = useState('');
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
   const [includeDuplicates, setIncludeDuplicates] = useState<Record<number, boolean>>({});
-  const [categoryOverrides, setCategoryOverrides] = useState<Record<number, number>>({});
+  const [rowEdits, setRowEdits] = useState<Record<number, ReviewEdit>>({});
   const [newRuleMerchant, setNewRuleMerchant] = useState('');
   const [newRuleCategory, setNewRuleCategory] = useState(1);
   const [receiptResult, setReceiptResult] = useState<string | null>(null);
@@ -147,26 +183,41 @@ export default function ImportLedger() {
     [rows]
   );
 
-  const commitRows = useMemo(() => {
+  function editFor(idx: number, tx: PreviewTxn): ReviewEdit {
+    return rowEdits[idx] || defaultReviewEdit(tx);
+  }
+
+  function patchRow(idx: number, tx: PreviewTxn, patch: Partial<ReviewEdit>) {
+    setRowEdits((prev) => ({
+      ...prev,
+      [idx]: { ...(prev[idx] || defaultReviewEdit(tx)), ...patch }
+    }));
+  }
+
+  const includedRows = useMemo(() => {
     return rows
-      .map((tx, idx) => ({ tx, idx }))
-      .filter(({ tx, idx }) => !tx.is_duplicate || includeDuplicates[idx])
-      .map(({ tx, idx }) => {
-        const categoryId =
-          categoryOverrides[idx] ??
-          tx.category_id ??
-          tx.suggested_category_id ??
-          (tx.type === 'expense' ? 1 : null);
+      .map((tx, idx) => ({ tx, idx, edit: rowEdits[idx] || defaultReviewEdit(tx) }))
+      .filter(({ tx, idx }) => !tx.is_duplicate || includeDuplicates[idx]);
+  }, [rows, includeDuplicates, rowEdits]);
+
+  const missingDirectionCount = includedRows.filter(({ edit }) => !edit.type).length;
+
+  const commitRows = useMemo(() => {
+    return includedRows
+      .filter(({ edit }) => edit.type === 'income' || edit.type === 'expense')
+      .map(({ edit }) => {
+        const amount = parseReviewAmount(edit.amount);
         return {
-          date: tx.date,
-          description: tx.description || 'Imported transaction',
-          amount: tx.amount,
-          type: tx.type,
-          category_id: tx.type === 'expense' ? categoryId : null,
+          date: edit.date,
+          description: edit.description || 'Imported transaction',
+          amount,
+          type: edit.type,
+          category_id: edit.type === 'expense' ? edit.category_id || 1 : edit.category_id || null,
           subcategory: null
         };
-      });
-  }, [rows, includeDuplicates, categoryOverrides]);
+      })
+      .filter((row) => row.date && Number.isFinite(row.amount) && row.amount > 0);
+  }, [includedRows]);
 
   async function processFile(file: File) {
     setError(null);
@@ -174,7 +225,7 @@ export default function ImportLedger() {
     setBusy(true);
     setFileName(file.name);
     setIncludeDuplicates({});
-    setCategoryOverrides({});
+    setRowEdits({});
     try {
       const form = new FormData();
       form.append('file', file);
@@ -183,6 +234,11 @@ export default function ImportLedger() {
       });
       if (!data?.success && data?.error) throw new Error(data.error);
       setPreview(data);
+      const nextEdits: Record<number, ReviewEdit> = {};
+      (data.transactions || []).forEach((tx, idx) => {
+        nextEdits[idx] = defaultReviewEdit(tx);
+      });
+      setRowEdits(nextEdits);
       setPanel('review');
       setStatus(
         `Parsed ${data.parsed ?? data.transactions?.length ?? 0} rows` +
@@ -202,9 +258,21 @@ export default function ImportLedger() {
   }
 
   async function commitImport() {
-    if (!preview || commitRows.length === 0) {
+    if (!preview || includedRows.length === 0) {
       setError('Nothing to commit. Upload a file first.');
       setPanel('csv');
+      return;
+    }
+    if (missingDirectionCount > 0) {
+      setError(
+        `${missingDirectionCount} row${missingDirectionCount === 1 ? '' : 's'} still ${
+          missingDirectionCount === 1 ? 'needs' : 'need'
+        } addition or subtraction (income or expense) before commit.`
+      );
+      return;
+    }
+    if (commitRows.length !== includedRows.length) {
+      setError('Each committed row needs a date and an amount greater than zero.');
       return;
     }
     setBusy(true);
@@ -624,7 +692,7 @@ export default function ImportLedger() {
                             <span className="text-slate-200">{tx.description || '—'}</span>
                           </div>
                           <div className="text-xs text-slate-400">
-                            ${Number(tx.amount || 0).toFixed(2)} ·{' '}
+                            ${Number(editFor(idx, tx).amount || tx.amount || 0).toFixed(2)} ·{' '}
                             {duplicateReasonLabel(tx.duplicate_reason)}
                           </div>
                         </div>
@@ -686,6 +754,19 @@ export default function ImportLedger() {
                     {preview.format_description || 'Import preview'} · {rows.length} rows · committing{' '}
                     {commitRows.length}
                   </p>
+                  <p className="text-xs text-slate-500">
+                    Edit date, description, type, bucket, and amount before commit. Type is the plus
+                    or minus: Income is an addition, Expense is a subtraction. Unsigned bank amounts
+                    stay unsigned until you confirm the type.
+                  </p>
+                  {missingDirectionCount > 0 ? (
+                    <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                      {missingDirectionCount} included row
+                      {missingDirectionCount === 1 ? '' : 's'} still{' '}
+                      {missingDirectionCount === 1 ? 'needs' : 'need'} Income or Expense. Unsigned
+                      amounts are not guessed.
+                    </p>
+                  ) : null}
 
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                     <label className="text-xs text-slate-400">Destination account</label>
@@ -721,53 +802,82 @@ export default function ImportLedger() {
                       <tbody className="divide-y divide-slate-800">
                         {rows.map((tx, idx) => {
                           const skipped = Boolean(tx.is_duplicate) && !includeDuplicates[idx];
+                          const edit = editFor(idx, tx);
                           return (
                             <tr
                               key={idx}
                               className={skipped ? 'opacity-40' : undefined}
                             >
-                              <td className="px-3 py-2 font-mono text-xs text-slate-300">
-                                {tx.date || '—'}
-                              </td>
-                              <td className="px-3 py-2 text-slate-200">
-                                {tx.description || '—'}
-                                {tx.is_duplicate ? (
-                                  <span className="ml-2 text-[10px] uppercase text-amber-400">
-                                    dup
-                                  </span>
-                                ) : null}
-                              </td>
-                              <td className="px-3 py-2 capitalize text-slate-400">
-                                {tx.type || '—'}
+                              <td className="px-3 py-2">
+                                <input
+                                  type="date"
+                                  value={edit.date}
+                                  aria-label={`Date for row ${idx + 1}`}
+                                  onChange={(e) => patchRow(idx, tx, { date: e.target.value })}
+                                  className="w-[9.5rem] rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-slate-200"
+                                />
                               </td>
                               <td className="px-3 py-2">
-                                {tx.type === 'expense' ? (
-                                  <select
-                                    value={
-                                      categoryOverrides[idx] ??
-                                      tx.suggested_category_id ??
-                                      1
-                                    }
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    type="text"
+                                    value={edit.description}
+                                    aria-label={`Description for row ${idx + 1}`}
                                     onChange={(e) =>
-                                      setCategoryOverrides((prev) => ({
-                                        ...prev,
-                                        [idx]: Number(e.target.value)
-                                      }))
+                                      patchRow(idx, tx, { description: e.target.value })
                                     }
-                                    className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs"
-                                  >
-                                    {BUCKET_OPTIONS.map((b) => (
-                                      <option key={b.id} value={b.id}>
-                                        {b.name}
-                                      </option>
-                                    ))}
-                                  </select>
-                                ) : (
-                                  <span className="text-xs text-slate-500">—</span>
-                                )}
+                                    className="min-w-[10rem] flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
+                                  />
+                                  {tx.is_duplicate ? (
+                                    <span className="text-[10px] uppercase text-amber-400">dup</span>
+                                  ) : null}
+                                </div>
                               </td>
-                              <td className="px-3 py-2 text-right font-mono">
-                                ${Number(tx.amount || 0).toFixed(2)}
+                              <td className="px-3 py-2">
+                                <select
+                                  value={edit.type}
+                                  aria-label={`Type for row ${idx + 1}`}
+                                  onChange={(e) =>
+                                    patchRow(idx, tx, {
+                                      type: e.target.value as ReviewEdit['type']
+                                    })
+                                  }
+                                  className={`rounded border px-2 py-1 text-xs ${
+                                    edit.type
+                                      ? 'border-slate-700 bg-slate-950 text-slate-200'
+                                      : 'border-amber-500/60 bg-slate-950 text-amber-200'
+                                  }`}
+                                >
+                                  <option value="">Set + or −</option>
+                                  <option value="income">Income (+)</option>
+                                  <option value="expense">Expense (−)</option>
+                                </select>
+                              </td>
+                              <td className="px-3 py-2">
+                                <select
+                                  value={edit.category_id}
+                                  aria-label={`Bucket for row ${idx + 1}`}
+                                  onChange={(e) =>
+                                    patchRow(idx, tx, { category_id: Number(e.target.value) })
+                                  }
+                                  className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs"
+                                >
+                                  {BUCKET_OPTIONS.map((b) => (
+                                    <option key={b.id} value={b.id}>
+                                      {b.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td className="px-3 py-2 text-right">
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={edit.amount}
+                                  aria-label={`Amount for row ${idx + 1}`}
+                                  onChange={(e) => patchRow(idx, tx, { amount: e.target.value })}
+                                  className="w-24 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-right font-mono text-xs text-slate-200"
+                                />
                               </td>
                             </tr>
                           );
@@ -779,7 +889,7 @@ export default function ImportLedger() {
                   <div className="flex flex-wrap gap-3">
                     <button
                       type="button"
-                      disabled={busy || commitRows.length === 0}
+                      disabled={busy || includedRows.length === 0 || missingDirectionCount > 0}
                       onClick={() => void commitImport()}
                       className="rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
                     >
