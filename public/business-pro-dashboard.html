@@ -192,6 +192,8 @@
     </div>
   </div>
 
+  <div id="facts-industry-preset-root"></div>
+
   <!-- Business FACTS Allocation Sliders -->
   <div class="biz-alloc-section" id="biz-alloc-section">
     <div class="section-title">📊 Business FACTS — Allocation Split</div>
@@ -322,16 +324,16 @@
 
 <script>
   const token = localStorage.getItem('token');
-  if (\!token) { window.location.href = '/login.html'; }
+  if (!token) { window.location.href = '/login.html'; }
 
   let dashData = null;
 
   // ── Business FACTS Coupled Allocation Sliders ──────────────────────────
   const BIZ_BUCKETS = [
     { key: 'operations',  label: 'Operations',  icon: '🏢', min: 30, max: 50, default: 40, color: '#60a5fa' },
-    { key: 'reserves',    label: 'Reserves',     icon: '🛡️', min: 3,  max: 10, default: 7,  color: '#34d399' },
-    { key: 'taxes',       label: 'Taxes',        icon: '📋', min: 25, max: 30, default: 28, color: '#f87171' },
-    { key: 'marketing',   label: 'Marketing',    icon: '📣', min: 5,  max: 10, default: 15, color: '#a78bfa' },
+    { key: 'reserves',    label: 'Reserves',     icon: '🛡️', min: 3,  max: 10, default: 10, color: '#34d399' },
+    { key: 'taxes',       label: 'Taxes',        icon: '📋', min: 25, max: 30, default: 30, color: '#f87171' },
+    { key: 'marketing',   label: 'Marketing',    icon: '📣', min: 5,  max: 10, default: 10, color: '#a78bfa' },
     { key: 'innovation',  label: 'Innovation',   icon: '💡', min: 5,  max: 10, default: 10, color: '#fbbf24' }
   ];
 
@@ -482,7 +484,7 @@
   async function loadDashboard() {
     try {
       dashData = await api('GET', '/api/business-pro/dashboard');
-      if (\!dashData.success) {
+      if (!dashData.success) {
         document.body.innerHTML = '<div style="text-align:center;padding:80px 20px;color:#f87171;">Business access required.<br><a href="/app.html" style="color:#06b6d4;">← Return to app</a></div>';
         return;
       }
@@ -500,7 +502,7 @@
 
   function renderStatus(d) {
     const bar = document.getElementById('truth-bar');
-    const inTruth = d.heartbeat_in_truth \!== false;
+    const inTruth = d.heartbeat_in_truth !== false;
     bar.className = inTruth ? 'in-truth' : 'out-of-truth';
     bar.style.display = 'flex';
     document.getElementById('truth-icon').textContent = inTruth ? '✅' : '🚫';
@@ -584,7 +586,7 @@
     const gross   = Math.round(parseFloat(document.getElementById('inp-gross').value || '0') * 100);
     const bucket3 = Math.round(parseFloat(document.getElementById('inp-bucket3').value || '0') * 100);
     const notes   = document.getElementById('inp-notes').value.trim();
-    if (\!gross || gross <= 0) { toast('Enter a Gross Revenue amount.', 'error'); return; }
+    if (!gross || gross <= 0) { toast('Enter a Gross Revenue amount.', 'error'); return; }
     if (bucket3 < 0) { toast('Bucket 3 balance must be 0 or greater.', 'error'); return; }
     try {
       const d = await api('POST', '/api/business-pro/sweep', {
@@ -592,8 +594,8 @@
         bucket3_balance_cents: bucket3,
         notes: notes || null
       });
-      if (\!d.success) { toast(d.message || 'Failed to record sweep.', 'error'); return; }
-      toast('✅ Sweep recorded\!', 'success');
+      if (!d.success) { toast(d.message || 'Failed to record sweep.', 'error'); return; }
+      toast('✅ Sweep recorded!', 'success');
       // Update dashboard data
       dashData.bucket3_balance_cents  = d.bucket3_balance_cents;
       dashData.wealth_bridge_unlocked = d.wealth_bridge_unlocked;
@@ -608,15 +610,15 @@
   }
 
   function sweepToBrokerage() {
-    if (\!dashData || \!dashData.wealth_bridge_unlocked) return;
-    toast('🚀 Sovereignty Floor met\! Move your Reserve Fill to your brokerage account this week.', 'success');
+    if (!dashData || !dashData.wealth_bridge_unlocked) return;
+    toast('🚀 Sovereignty Floor met! Move your Reserve Fill to your brokerage account this week.', 'success');
   }
 
   async function loadSweepHistory() {
     const body = document.getElementById('sweep-history-body');
     try {
       const d = await api('GET', '/api/business-pro/sweeps?limit=15');
-      if (\!d.success || \!d.sweeps.length) {
+      if (!d.success || !d.sweeps.length) {
         body.innerHTML = '<div style="padding:24px;color:var(--muted);font-size:0.88rem;text-align:center;">No sweeps recorded yet. Complete your first Friday Sweep above.</div>';
         return;
       }
@@ -654,5 +656,6 @@
 <script src="/analytics-tracker.js" defer></script>
 <script src="/js/global-footer.js"></script>
 <script src="/js/workspace-switcher.js" defer></script>
+<script src="/js/business-industry-presets.js" defer></script>
 </body>
 </html>
