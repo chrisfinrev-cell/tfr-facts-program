@@ -1,20 +1,23 @@
 /**
  * Inactivity Manager
  *
- * Scheduled job that:
- * 1. Sends warning emails to inactive users (weekly, starting day 39 for free, day 69 for paid)
- * 2. Deletes data and marks accounts for deletion after grace period (60/90 days)
+ * Daily job (2 AM UTC) that:
+ * 1. Keeps the previous paid-account behavior: warn, then wipe paid data after 90 days
+ * 2. Logs, then deletes, free accounts with no login and no recorded activity for six months
  *
- * Runs daily at 2 AM UTC.
+ * Free accounts are not wiped at 60 days. Paid accounts are not deleted by the six-month rule.
  */
 
-const { Pool } = require('pg');
 const { sendEmail } = require('../lib/mailer');
+const { runInactiveFreeAccountCleanup } = require('../lib/inactiveFreeAccountCleanup');
 
-// Email sending via Resend
+const PAID_GRACE_DAYS = 90;
+const WARNING_START_PAID = 69;
+const WARNING_INTERVAL = 7;
+
 async function sendInactivityWarning(email, userName, plan, daysInactive, gracePeriodDays) {
   const appUrl = process.env.APP_URL || 'https://app.factsmoney.com';
-  const daysRemaining = gracePeriodDays - daysInactive;
+  const daysRemaining = Math.max(0, gracePeriodDays - daysInactive);
 
   const html = `
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
@@ -47,7 +50,6 @@ async function sendInactivityWarning(email, userName, plan, daysInactive, graceP
     </div>
   `;
 
-  // Send via Resend
   try {
     const result = await sendEmail({
       to: email,
@@ -68,24 +70,13 @@ async function sendInactivityWarning(email, userName, plan, daysInactive, graceP
   }
 }
 
-/**
- * Delete all user data:
- * - Transactions
- * - Allocations
- * - Custom subcategories
- * - Households/groups
- * - Any other user-created data
- */
 async function deleteUserData(client, userId) {
   console.log(`[Inactivity] Deleting all data for user ${userId}`);
 
   try {
-    // Delete user-created data (foreign key cascades will handle most)
     await client.query('DELETE FROM transactions WHERE user_id = $1', [userId]);
     await client.query('DELETE FROM user_allocations WHERE user_id = $1', [userId]);
     await client.query('DELETE FROM subcategories WHERE user_id = $1', [userId]);
-    // Add other tables as they exist
-
     console.log(`[Inactivity] Data deleted for user ${userId}`);
     return true;
   } catch (err) {
@@ -94,26 +85,37 @@ async function deleteUserData(client, userId) {
   }
 }
 
+function isPaidPlan(user) {
+  return String((user && user.plan) || 'free').trim().toLowerCase() !== 'free';
+}
+
+function paidDaysInactive(user, now) {
+  const last = user.last_login || user.created_at;
+  if (!last) return 0;
+  const then = last instanceof Date ? last : new Date(last);
+  if (Number.isNaN(then.getTime())) return 0;
+  return Math.floor((now.getTime() - then.getTime()) / (24 * 60 * 60 * 1000));
+}
+
+async function optionalQuery(client, sql, params) {
+  try {
+    return await client.query(sql, params);
+  } catch (err) {
+    if (err && (err.code === '42P01' || err.code === '42703')) return { rows: [], rowCount: 0 };
+    throw err;
+  }
+}
+
 /**
- * Main job: Process inactive accounts
+ * Previous paid inactivity behavior from main, without the 60-day free wipe.
  */
-async function runInactivityJob(pool) {
-  console.log('[Inactivity] Starting inactivity check job');
-  const startTime = Date.now();
+async function runPaidInactivityWipe(pool, options = {}) {
+  const now = options.now instanceof Date ? options.now : new Date();
+  const execute = options.execute !== false;
+  const stats = { scanned: 0, warned: 0, wiped: 0, errors: 0, wipedIds: [] };
 
   const client = await pool.connect();
   try {
-    // Constants for grace periods (in days)
-    const FREE_GRACE_DAYS = 60;
-    const PAID_GRACE_DAYS = 90;
-    const WARNING_START_FREE = 39; // Start warning at day 39
-    const WARNING_START_PAID = 69; // Start warning at day 69
-    const WARNING_INTERVAL = 7; // Send weekly
-
-    const now = new Date();
-    const stats = { warned: 0, deleted: 0, errors: 0 };
-
-    // ─── Step 1: Find users approaching deletion ───────────────────────────
     const inactiveResult = await client.query(`
       SELECT
         id,
@@ -121,109 +123,119 @@ async function runInactivityJob(pool) {
         name,
         plan,
         last_login,
+        created_at,
         scheduled_deletion_at,
-        inactivity_warnings_sent,
-        EXTRACT(DAY FROM (NOW() - COALESCE(last_login, created_at))) as days_inactive
+        inactivity_warnings_sent
       FROM users
       WHERE
-        -- User has never logged in OR hasn't logged in recently
-        (last_login IS NULL OR last_login < NOW() - INTERVAL '39 days')
-        -- AND not already scheduled for deletion (or scheduled date hasn't passed)
+        (last_login IS NULL OR last_login < NOW() - INTERVAL '69 days')
         AND (scheduled_deletion_at IS NULL OR scheduled_deletion_at > NOW())
       ORDER BY last_login ASC NULLS FIRST
     `);
 
-    const inactiveUsers = inactiveResult.rows;
-    console.log(`[Inactivity] Found ${inactiveUsers.length} inactive users`);
+    for (const user of inactiveResult.rows) {
+      stats.scanned += 1;
+      if (!isPaidPlan(user)) continue;
 
-    // Process each inactive user
-    for (const user of inactiveUsers) {
-      const daysInactive = Math.floor(user.days_inactive);
-      const plan = user.plan || 'free';
-      const gracePeriod = plan === 'free' ? FREE_GRACE_DAYS : PAID_GRACE_DAYS;
-      const warningStart = plan === 'free' ? WARNING_START_FREE : WARNING_START_PAID;
-
+      const daysInactive = paidDaysInactive(user, now);
       try {
-        // ─── Case 1: User reached grace period → delete ──────────────────────
-        if (daysInactive >= gracePeriod) {
-          console.log(`[Inactivity] User ${user.id} (${user.email}) reached grace period (${daysInactive}/${gracePeriod} days)`);
+        if (daysInactive >= PAID_GRACE_DAYS) {
+          console.log(`[Inactivity] Paid user ${user.id} (${user.email}) reached 90-day grace (${daysInactive}/${PAID_GRACE_DAYS} days)`);
+          if (!execute) {
+            stats.wiped += 1;
+            stats.wipedIds.push(user.id);
+            continue;
+          }
 
-          // Delete data
           await deleteUserData(client, user.id);
-
-          // Mark as deleted and schedule final notification
-          await client.query(
+          await optionalQuery(
+            client,
             `UPDATE users SET scheduled_deletion_at = NOW() WHERE id = $1`,
             [user.id]
           );
-
-          // Log deletion notification
-          await client.query(
+          await optionalQuery(
+            client,
             `INSERT INTO inactivity_notifications (user_id, notification_type, day_of_inactivity, plan)
              VALUES ($1, $2, $3, $4)`,
-            [user.id, 'deleted', daysInactive, plan]
+            [user.id, 'deleted', daysInactive, user.plan || 'paid']
           );
-
-          stats.deleted++;
-
-          // Send final notification (optional - account deleted)
+          stats.wiped += 1;
+          stats.wipedIds.push(user.id);
           await sendInactivityWarning(
             user.email,
             user.name,
-            plan,
+            user.plan || 'paid',
             daysInactive,
-            gracePeriod
+            PAID_GRACE_DAYS
           );
-        }
-        // ─── Case 2: User in warning zone → send weekly reminders ─────────────
-        else if (daysInactive >= warningStart) {
-          const daysSinceWarning = 7 * (user.inactivity_warnings_sent || 0);
-          const shouldSendWarning = (daysInactive - warningStart) % WARNING_INTERVAL === 0;
+        } else if (daysInactive >= WARNING_START_PAID) {
+          const shouldSendWarning = (daysInactive - WARNING_START_PAID) % WARNING_INTERVAL === 0;
+          if (!shouldSendWarning) continue;
 
-          if (shouldSendWarning) {
-            console.log(`[Inactivity] Sending warning email to user ${user.id} (${daysInactive}/${gracePeriod} days)`);
-
-            const sent = await sendInactivityWarning(
-              user.email,
-              user.name,
-              plan,
-              daysInactive,
-              gracePeriod
+          const sent = await sendInactivityWarning(
+            user.email,
+            user.name,
+            user.plan || 'paid',
+            daysInactive,
+            PAID_GRACE_DAYS
+          );
+          if (sent) {
+            await optionalQuery(
+              client,
+              `INSERT INTO inactivity_notifications (user_id, notification_type, day_of_inactivity, plan)
+               VALUES ($1, $2, $3, $4)`,
+              [user.id, 'warning', daysInactive, user.plan || 'paid']
             );
-
-            if (sent) {
-              // Log warning notification
-              await client.query(
-                `INSERT INTO inactivity_notifications (user_id, notification_type, day_of_inactivity, plan)
-                 VALUES ($1, $2, $3, $4)`,
-                [user.id, 'warning', daysInactive, plan]
-              );
-
-              // Increment warning counter
-              await client.query(
-                `UPDATE users SET inactivity_warnings_sent = inactivity_warnings_sent + 1 WHERE id = $1`,
-                [user.id]
-              );
-
-              stats.warned++;
-            } else {
-              stats.errors++;
-            }
+            await optionalQuery(
+              client,
+              `UPDATE users SET inactivity_warnings_sent = inactivity_warnings_sent + 1 WHERE id = $1`,
+              [user.id]
+            );
+            stats.warned += 1;
+          } else {
+            stats.errors += 1;
           }
         }
       } catch (err) {
-        console.error(`[Inactivity] Error processing user ${user.id}:`, err.message);
-        stats.errors++;
+        stats.errors += 1;
+        console.error(`[Inactivity] Error processing paid user ${user.id}:`, err.message);
       }
     }
-
-    const duration = ((Date.now() - startTime) / 1000).toFixed(2);
-    console.log(`[Inactivity] Complete in ${duration}s - Warned: ${stats.warned}, Deleted: ${stats.deleted}, Errors: ${stats.errors}`);
-  } catch (err) {
-    console.error('[Inactivity] Fatal error:', err);
   } finally {
     client.release();
   }
+
+  return stats;
 }
 
-module.exports = { runInactivityJob };
+/**
+ * Main job: restore paid 90-day data wipe, then apply six-month free-account deletion.
+ */
+async function runInactivityJob(pool, options = {}) {
+  console.log('[Inactivity] Starting inactivity check job');
+  const startTime = Date.now();
+
+  try {
+    const paid = await runPaidInactivityWipe(pool, options);
+    const cleanup = await runInactiveFreeAccountCleanup(pool, {
+      now: options.now,
+      execute: options.execute,
+      log: options.log
+    });
+
+    const duration = ((Date.now() - startTime) / 1000).toFixed(2);
+    console.log(`[Inactivity] Complete in ${duration}s - Paid wiped: ${paid.wiped}, Free candidates: ${cleanup.candidates}, Free deleted: ${cleanup.deleted}, Kept: ${cleanup.kept}, Errors: ${paid.errors + cleanup.errors}`);
+    return Object.assign({}, cleanup, { paid });
+  } catch (err) {
+    console.error('[Inactivity] Fatal error:', err);
+    throw err;
+  }
+}
+
+module.exports = {
+  runInactivityJob,
+  runPaidInactivityWipe,
+  deleteUserData,
+  isPaidPlan,
+  PAID_GRACE_DAYS
+};
