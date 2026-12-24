@@ -1032,7 +1032,7 @@
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; gap:12px; flex-wrap:wrap;">
             <div>
               <h2>Founder Beta Codes</h2>
-              <p style="font-size:13px;color:#a1a1aa;margin:6px 0 0;">Ten single-use codes. Each one sends the Founder letter. Activating a code labels that person Founder in the affiliate program.</p>
+              <p style="font-size:13px;color:#a1a1aa;margin:6px 0 0;">Ten single-use codes. Each one sends the Founder letter. Activating a code labels that person Founder in the affiliate program. Recall takes an unused assigned code back so it can be sent again. A signed-up code cannot be recalled, and the person's account is left alone.</p>
             </div>
             <button class="btn btn-secondary btn-sm" onclick="copyFounderCodes()">Copy All</button>
           </div>
@@ -1056,7 +1056,7 @@
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; gap:12px; flex-wrap:wrap;">
             <div>
               <h2>Prime 100 Codes</h2>
-              <p style="font-size:13px;color:#a1a1aa;margin:6px 0 0;">One hundred single-use <code>FIN-REV</code> codes. Click Email on a code to assign it to someone, the same way Founder codes work. The admin is not paid.</p>
+              <p style="font-size:13px;color:#a1a1aa;margin:6px 0 0;">One hundred single-use <code>FIN-REV</code> codes. Click Email on a code to assign it to someone, the same way Founder codes work. Recall takes an unused assigned code back so it can be sent again. A used code cannot be recalled, and the person's account is left alone. The admin is not paid.</p>
             </div>
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
               <button class="btn btn-primary btn-sm" onclick="generateSharedInviteCodes()">Generate 100 Codes</button>
@@ -2654,9 +2654,13 @@
             (c.usedBy && String(c.usedBy).indexOf('@') !== -1 ? c.usedBy : '');
           const upgradeBtns = codeRowEliteBusinessButtons(upgradeUserId, upgradeEmail);
           const accountType = formatCodeAccountType(c.account_type, c.is_beta_tester);
+          const assignedUnused = unused && Boolean(sentEmail || c.sent_to_name || c.assignedName);
           const actions = (unused
             ? '<button class="btn btn-primary btn-sm" onclick="sendPrime100Code(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'))">Email</button> ' +
-              '<button class="btn btn-secondary btn-sm" onclick="copyToClipboard(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'))">Copy</button>'
+              '<button class="btn btn-secondary btn-sm" onclick="copyToClipboard(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'))">Copy</button>' +
+              (assignedUnused
+                ? ' <button class="btn btn-danger btn-sm" onclick="recallPrime100Code(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'), decodeURIComponent(\'' + encodeURIComponent(sentEmail || c.sent_to_name || c.assignedName || '') + '\'))">Recall</button>'
+                : '')
             : '<button class="btn btn-secondary btn-sm" onclick="copyToClipboard(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'))">Copy</button>') +
             (upgradeBtns ? ' ' + upgradeBtns : '');
           return '<tr><td><code>' + escHtml(c.code) + '</code></td><td>' + escHtml(POOL_STATUS_LABELS[status] || status) +
@@ -2668,6 +2672,24 @@
         window.__ACTIVE_INVITE_CODES__ = [];
         if (body) body.innerHTML = '<tr><td colspan="6" style="color:#fca5a5;">Could not load beta codes. ' + escHtml(err.message || '') + '</td></tr>';
       }
+    }
+
+    async function recallPrime100Code(code, sentTo) {
+      const who = sentTo ? (' from ' + sentTo) : '';
+      if (!window.confirm('Recall Prime 100 code ' + code + who + '?\n\nThe unused code becomes available to assign again. This does not delete or change anyone\'s account. Anyone who still has this unused code can still sign up with it until it is used.')) return;
+      const data = await adminJson('/api/admin/invite-codes/recall', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: code, pool: 'hundred' })
+      });
+      if (!data) return;
+      const resultEl = document.getElementById('poolResult');
+      if (resultEl) {
+        resultEl.style.color = data.success ? '#6ee7b7' : '#fca5a5';
+        resultEl.textContent = data.message || data.error || 'Could not recall that Prime 100 code.';
+      }
+      alert(data.message || data.error || 'Could not recall that Prime 100 code.');
+      loadBetaPool();
     }
 
     async function sendPrime100Code(code) {
@@ -2818,6 +2840,24 @@
       }
     }
 
+    async function recallFounderCode(code, sentTo) {
+      const who = sentTo ? (' from ' + sentTo) : '';
+      if (!window.confirm('Recall Founder code ' + code + who + '?\n\nThe unused code becomes available to assign again. This does not delete or change anyone\'s account. Anyone who still has this unused code can still sign up with it until it is used.')) return;
+      const data = await adminJson('/api/admin/invite-codes/recall', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: code, pool: 'founder' })
+      });
+      if (!data) return;
+      const resultEl = document.getElementById('sendInviteResult');
+      if (resultEl) {
+        resultEl.style.color = data.success ? '#6ee7b7' : '#fca5a5';
+        resultEl.textContent = data.message || data.error || 'Could not recall that Founder code.';
+      }
+      alert(data.message || data.error || 'Could not recall that Founder code.');
+      loadBetaInviteTracking();
+    }
+
     async function sendFounderCode(code) {
       const email = window.prompt('Email Founder code ' + code + ' to:');
       if (!email || !email.trim()) return;
@@ -2925,6 +2965,7 @@
         founderBody.innerHTML = window.__FOUNDER_CODES__.length
           ? window.__FOUNDER_CODES__.map(function (code) {
             const unused = code.status !== 'signed_up';
+            const assignedUnused = unused && Boolean(code.sent_to_email || code.sent_to_name);
             const usedEmail = code.claimed_by_email || code.sent_to_email || '';
             const upgradeBtns = codeRowEliteBusinessButtons(
               code.claimed_by_user_id || code.resolved_user_id,
@@ -2939,6 +2980,9 @@
                 : '') +
               '<button class="btn btn-secondary btn-sm" onclick="copyToClipboard(\'' +
               escHtml(code.code) + '\')">Copy</button>' +
+              (assignedUnused
+                ? ' <button class="btn btn-danger btn-sm" onclick="recallFounderCode(\'' + escHtml(code.code) + '\', \'' + escHtml(code.sent_to_email || code.sent_to_name || '') + '\')">Recall</button>'
+                : '') +
               (upgradeBtns ? ' ' + upgradeBtns : '') +
               '</td></tr>';
           }).join('')

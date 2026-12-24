@@ -29,7 +29,9 @@ const {
   listActiveInviteCodes,
   findActiveInviteCode,
   findNextUnassignedInviteCode,
-  assignInviteCodeRecipient
+  assignInviteCodeRecipient,
+  recallAssignedInviteCode,
+  recallAssignedFounderCode
 } = require('../lib/inviteCodes');
 const { sendBetaInviteEmail, signupUrlForCode, appBaseUrl, buildBetaInviteEmail } = require('../lib/betaInviteEmail');
 const { listResolvedLetters, resolveLetterCopy, saveLetterCopy } = require('../lib/betaLetterCopy');
@@ -1171,6 +1173,45 @@ router.post('/send-beta-invite', requireAdmin, async (req, res) => {
   } catch (err) {
     console.error('send-beta-invite failed:', err);
     return res.status(500).json({ error: err.message || 'Could not send that invite.' });
+  }
+});
+
+// Recall an unused assigned Prime 100 or Founder code so it can be sent again.
+// Used / signed_up codes are refused. The person's account is not changed.
+router.post('/invite-codes/recall', requireAdmin, async (req, res) => {
+  const db = getDb(req);
+  const body = req.body || {};
+  const code = String(body.code || '').trim();
+  const pool = String(body.pool || body.letter || '').trim().toLowerCase();
+  if (!code) return res.status(400).json({ success: false, error: 'Code is required.' });
+
+  const founder = pool === 'founder' || /^FOUNDER-/i.test(code);
+  try {
+    const result = founder
+      ? await recallAssignedFounderCode(db, code)
+      : await recallAssignedInviteCode(db, code);
+    if (!result || !result.ok) {
+      return res.status((result && result.status) || 409).json({
+        success: false,
+        used: !!(result && result.used),
+        error: (result && result.error) || 'Could not recall that code.'
+      });
+    }
+    const who = result.previousEmail || result.previousName || 'the previous recipient';
+    return res.json({
+      success: true,
+      code: result.code,
+      pool: founder ? 'founder' : 'hundred',
+      previousEmail: result.previousEmail || null,
+      previousName: result.previousName || null,
+      alreadyAvailable: !!result.alreadyAvailable,
+      message: result.alreadyAvailable
+        ? `${result.code} was already available to assign.`
+        : `Recalled ${result.code} from ${who}. The unused code can be assigned again. The person's account was not changed.`
+    });
+  } catch (err) {
+    console.error('Error recalling invite code:', err);
+    return res.status(500).json({ success: false, error: `Could not recall that code: ${err.message}` });
   }
 });
 
