@@ -100,6 +100,7 @@
     .tier-btn[data-tier="family"].active { color: #3b82f6; border-color: #3b82f6; }
     .tier-btn[data-tier="elite"].active { color: #a855f7; border-color: #a855f7; }
     .tier-btn[data-tier="business"].active { color: #f59e0b; border-color: #f59e0b; }
+    .tier-btn[data-tier="business_core"].active { color: #d97706; border-color: #d97706; }
     .tier-btn[data-tier="sovereign"].active { color: #c9a227; border-color: #c9a227; }
     .tier-btn[data-tier].active { background: rgba(255,255,255,0.08); }
 
@@ -1905,6 +1906,7 @@
   <!-- Toast -->
   <div class="toast" id="toast"></div>
 
+  <script src="/js/facts-tier-catalog.js"></script>
   <script>
     // Every admin tab uses fetch. Give each one the same deadline so a stuck
     // database call cannot leave a spinner on the screen.
@@ -2485,6 +2487,7 @@
 
     function openAdminWorkspace(user) {
       window.__ADMIN_USER__ = user || {};
+      loadAdminTierCatalog().catch(function (e) { console.warn('tier catalog preload', e); });
       const loadingEl = document.getElementById('loading');
       const panel = document.getElementById('admin-panel');
       const stay = document.getElementById('admin-stay-message');
@@ -3192,22 +3195,23 @@
     // ═══════════════════════════════════════
     // TIER SWITCHER
     // ═══════════════════════════════════════
-    const TIER_COLORS = {
-      free: '#6b7280',
-      individual: '#10b981',
-      family: '#3b82f6',
-      elite: '#a855f7',
-      business: '#f59e0b',
-      sovereign: '#c9a227'
-    };
-    const TIERS = [
-      { key: 'free', label: 'Free' },
-      { key: 'individual', label: 'Individual' },
-      { key: 'family', label: 'Family' },
-      { key: 'elite', label: 'Elite' },
-      { key: 'business', label: 'Business' },
-      { key: 'sovereign', label: 'Sovereign' }
-    ];
+    var tierCatalogData = null;
+    var TIERS = [];
+
+    function tierColorsMap() {
+      var map = {};
+      TIERS.forEach(function (t) { map[t.key] = t.color || '#6b7280'; });
+      return map;
+    }
+
+    async function loadAdminTierCatalog() {
+      if (!window.FactsTierCatalog) throw new Error('Tier catalog script missing');
+      tierCatalogData = await window.FactsTierCatalog.fetch();
+      TIERS = (tierCatalogData.admin_switch_tiers || []).map(function (row) {
+        return { key: row.uiKey, label: row.label, color: row.color, canonical: row.canonical };
+      });
+      return TIERS;
+    }
 
     // ─── Clickable tier badge dropdown in header ───
     function toggleTierDropdown() {
@@ -3224,8 +3228,9 @@
       var btn = document.getElementById('tier-badge-btn');
       var dropEl = document.getElementById('tier-dropdown');
       if (!btn || !dropEl) return;
+      var colors = tierColorsMap();
       var t = TIERS.find(function(x) { return x.key === currentTier; });
-      var color = TIER_COLORS[currentTier] || '#6b7280';
+      var color = (t && t.color) || colors[currentTier] || '#6b7280';
       btn.textContent = (t ? t.label : 'Free');
       btn.style.color = color;
       btn.style.borderColor = color;
@@ -3236,7 +3241,7 @@
       btn.style.borderColor = 'rgba(' + r + ',' + g + ',' + b + ',0.4)';
       btn.style.color = color;
       dropEl.innerHTML = TIERS.map(function(tier) {
-        var c = TIER_COLORS[tier.key] || '#6b7280';
+        var c = tier.color || colors[tier.key] || '#6b7280';
         var active = tier.key === currentTier ? ' active' : '';
         return '<button class="tier-dropdown-item' + active + '" onclick="switchToTier(\'' + tier.key + '\');document.getElementById(\'tier-dropdown\').classList.remove(\'open\');">' +
           '<span class="tier-dot" style="background:' + c + '"></span>' + tier.label +
@@ -3245,39 +3250,18 @@
     }
 
     function normalizeTierName(tier) {
+      if (window.FactsTierCatalog && tierCatalogData) {
+        return window.FactsTierCatalog.normalizeTierName(tierCatalogData, tier);
+      }
       if (!tier) return 'free';
-      const map = {
-        tfr_pro: 'family',
-        tfr_elite: 'elite',
-        individual_pro: 'individual',
-        business_core: 'business',
-        business_bundle: 'business',
-        sovereign_executive: 'sovereign',
-        pro: 'individual',
-        premium: 'elite',
-        household: 'family',
-        household_pro: 'family',
-        individual: 'individual',
-        family: 'family',
-        free: 'free',
-        business: 'business',
-        elite: 'elite',
-        sovereign: 'sovereign'
-      };
-      const lower = String(tier).toLowerCase().replace(/[^a-z_]/g, '');
-      return map[lower] || lower;
+      return String(tier).toLowerCase();
     }
 
     function canonicalPricingTier(tierKey) {
-      const map = {
-        free: 'free',
-        individual: 'individual_pro',
-        family: 'tfr_pro',
-        elite: 'tfr_elite',
-        business: 'business_bundle',
-        sovereign: 'sovereign_executive'
-      };
-      return map[tierKey] || tierKey;
+      if (window.FactsTierCatalog && tierCatalogData) {
+        return window.FactsTierCatalog.canonicalForUiKey(tierCatalogData, tierKey);
+      }
+      return tierKey;
     }
 
     async function switchToTier(tierKey) {
@@ -3294,8 +3278,11 @@
         });
         const data = await res.json().catch(function () { return {}; });
         if (data.success) {
-          toast('Testing tier set to ' + (data.display_name || tierKey) + ' — reloading...');
-          setTimeout(() => window.location.reload(), 1200);
+          var msg = data.unchanged
+            ? (data.message || 'Already on that tier.')
+            : ('Testing tier set to ' + (data.display_name || tierKey) + ' — reloading...');
+          toast(msg, !!data.unchanged);
+          if (!data.unchanged) setTimeout(() => window.location.reload(), 1200);
         } else {
           toast('Failed: ' + (data.error || 'Unknown error'), true);
         }
@@ -3365,12 +3352,9 @@
       return '<span class="code-upgrade-dd">' +
         '<button class="btn btn-secondary btn-sm" type="button" onclick="toggleCodeUpgradeMenu(this, event)">Upgrade ▾</button>' +
         '<span class="code-upgrade-menu" role="menu">' +
-        item('Free', 'free') +
-        item('Individual', 'individual') +
-        item('Family', 'family') +
-        item('Elite', 'ELITE') +
-        item('Business', 'BUSINESS') +
-        item('Sovereign', 'sovereign') +
+        (TIERS.length ? TIERS.map(function (t) { return item(t.label, t.key); }).join('') :
+          item('Free', 'free') + item('Individual', 'individual') + item('Family', 'family') +
+          item('Elite', 'elite') + item('Business', 'business') + item('Sovereign', 'sovereign')) +
         '<div class="code-upgrade-sep" role="separator"></div>' +
         '<button type="button" role="menuitem" class="code-upgrade-clear" onclick="upgradeCodeRowUser(decodeURIComponent(\'' +
         idEnc + '\'), decodeURIComponent(\'' + emailEnc + '\'), \'NONE\')">Remove upgrade</button>' +
@@ -3500,24 +3484,15 @@
           return;
         }
 
-        // Full product tier set via admin set-tier (Free / Individual / Family / Sovereign)
         const tierKey = normalizeTierName(raw);
         const targetEmail = await resolveAdminUserEmail(userId, email);
         if (!targetEmail) {
           toast('Could not resolve that user email for a tier change.', true);
           return;
         }
-        // Free clears cohort Elite/Business grant and resets pricing (same as Remove upgrade).
         if (tierKey === 'free') {
-          await upgradeBetaUser(id, 'NONE');
-          return;
-        }
-        if (tierKey === 'elite') {
-          await upgradeBetaUser(id, 'ELITE');
-          return;
-        }
-        if (tierKey === 'business') {
-          await upgradeBetaUser(id, 'BUSINESS');
+          await setCodeRowPricingTier(targetEmail, 'free');
+          try { await upgradeBetaUser(id, 'NONE'); } catch (_) { /* beta cohort optional */ }
           return;
         }
         await setCodeRowPricingTier(targetEmail, tierKey);
@@ -3529,20 +3504,56 @@
     window.toggleCodeUpgradeMenu = toggleCodeUpgradeMenu;
     window.codeRowEliteBusinessButtons = codeRowEliteBusinessButtons;
 
+    async function switchMemberTier(userId, email, tierKey) {
+      try {
+        const targetEmail = await resolveAdminUserEmail(userId, email);
+        if (!targetEmail) {
+          toast('Could not resolve user email for tier change.', true);
+          return;
+        }
+        await setCodeRowPricingTier(targetEmail, tierKey);
+        await loadUserDetails(userId);
+      } catch (err) {
+        toast('Tier change failed: ' + (err.message || 'Unknown error'), true);
+      }
+    }
+    window.switchMemberTier = switchMemberTier;
+
+    function memberTierPanelHtml(user) {
+      if (!TIERS.length) {
+        return '<div style="font-size:12px;color:#64748b;padding:8px 0;">Loading tier list… refresh user after catalog loads.</div>';
+      }
+      const rows = TIERS.map(function (t) {
+        return '<button type="button" class="btn btn-secondary btn-sm" style="margin:2px 4px 2px 0;" ' +
+          'onclick="switchMemberTier(' + user.id + ', \'' + String(user.email || '').replace(/'/g, '\\\'') + '\', \'' + t.key + '\')">' +
+          esc(t.label) + '</button>';
+      }).join('');
+      return '<div style="background:#0f172a;border:1px solid #334155;border-radius:8px;padding:12px;margin-top:8px;">' +
+        '<div style="font-size:13px;font-weight:600;color:#e2e8f0;margin-bottom:8px;">Set product tier (admin)</div>' +
+        '<div style="font-size:11px;color:#94a3b8;margin-bottom:8px;">Uses the shared tier catalog — workspaces sync on save.</div>' +
+        '<div style="display:flex;flex-wrap:wrap;gap:4px;">' + rows + '</div></div>';
+    }
+
     function initTierSwitcher() {
-      // Show banner if user has testing_override (from /api/auth/me response stored in window.__ADMIN_USER__)
       const userData = window.__ADMIN_USER__;
       if (!userData) return;
+      loadAdminTierCatalog().then(function () {
+        paintTierSwitcherUi(userData);
+      }).catch(function (err) {
+        console.error('Tier catalog load failed', err);
+        paintTierSwitcherUi(userData);
+      });
+    }
+
+    function paintTierSwitcherUi(userData) {
       const isTesting = userData.testing_override;
       const currentTier = normalizeTierName(userData.pricing_tier || 'free');
-      // Init the clickable tier badge in header
       initTierBadge(currentTier);
       const banner = document.getElementById('tier-banner');
       const badge = document.getElementById('testing-override-badge');
       const buttons = document.getElementById('tier-buttons');
       if (!banner || !buttons) return;
       buttons.innerHTML = TIERS.map(t => {
-        const color = TIER_COLORS[t.key] || '#6b7280';
         const active = t.key === currentTier ? 'active' : '';
         return `<button class="tier-btn ${active}" data-tier="${t.key}" onclick="switchToTier('${t.key}')">${t.label}</button>`;
       }).join('');
@@ -5113,6 +5124,7 @@
           </div>
 
           ${upgradePanel}
+          ${memberTierPanelHtml(user)}
 
           <table style="width:100%; border-collapse:collapse; font-size:13px;">
             <tr><td style="padding:5px 0; color:#52525b; width:48%;">Subscription</td><td>${subInfo}</td></tr>

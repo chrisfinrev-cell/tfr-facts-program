@@ -7428,24 +7428,36 @@
         if (tabName === 'credit-score') loadCreditScoreTab();
     }
 
-    // ─── Admin Tier Switcher ────────────────────────────────────────────────
-    const ALL_TIERS = [
-        { key: 'free', label: 'Free', color: '#6b7280' },
-        { key: 'individual', label: 'Individual', color: '#10b981' },
-        { key: 'family', label: 'Family', color: '#3b82f6' },
-        { key: 'elite', label: 'Elite', color: '#a855f7' },
-        { key: 'business', label: 'Business', color: '#f59e0b' },
-        { key: 'sovereign', label: 'Sovereign', color: '#c9a227' }
-    ];
+    // ─── Admin Tier Switcher (catalog: GET /api/mod_subscription/admin/tier-catalog) ─
+    let ALL_TIERS = [];
+    let appTierCatalog = null;
     let tierSwitcherOpen = false;
 
-    function showAdminTierSwitcher(badgeEl) {
+    async function ensureAppTierCatalog() {
+        if (appTierCatalog && ALL_TIERS.length) return appTierCatalog;
+        if (!window.FactsTierCatalog) throw new Error('Tier catalog unavailable');
+        appTierCatalog = await window.FactsTierCatalog.fetch();
+        ALL_TIERS = (appTierCatalog.admin_switch_tiers || []).map(t => ({
+            key: t.uiKey,
+            label: t.label,
+            color: t.color,
+            canonical: t.canonical
+        }));
+        return appTierCatalog;
+    }
+
+    async function showAdminTierSwitcher(badgeEl) {
         if (tierSwitcherOpen) { closeTierSwitcher(); return; }
         tierSwitcherOpen = true;
 
-        // Remove any existing switcher
         const existing = document.getElementById('admin-tier-switcher');
         if (existing) existing.remove();
+
+        try { await ensureAppTierCatalog(); } catch (e) {
+            showToast('❌ Could not load tier catalog', 'error');
+            tierSwitcherOpen = false;
+            return;
+        }
 
         const currentTier = currentUser ? normalizeTierName(currentUser.pricing_tier || 'free') : 'free';
         const isTesting = currentUser && currentUser.testing_override;
@@ -7476,12 +7488,10 @@
             `).join('')}
         `;
 
-        // Position relative to the plan badge container
         const container = badgeEl.parentElement;
         container.style.position = 'relative';
         container.appendChild(div);
 
-        // Close on outside click
         const closeHandler = function(e) {
             if (!div.contains(e.target) && e.target !== badgeEl) {
                 closeTierSwitcher();
@@ -7499,14 +7509,11 @@
 
     window.switchToTier = async function(tierKey) {
         closeTierSwitcher();
-        const canonical = {
-            free: 'free',
-            individual: 'individual_pro',
-            family: 'tfr_pro',
-            elite: 'tfr_elite',
-            business: 'business_bundle',
-            sovereign: 'sovereign_executive'
-        }[tierKey] || tierKey;
+        let canonical = tierKey;
+        try {
+            await ensureAppTierCatalog();
+            canonical = window.FactsTierCatalog.canonicalForUiKey(appTierCatalog, tierKey);
+        } catch (_) { /* fallback to raw key */ }
         try {
             const res = await fetch('/api/mod_subscription/admin/set-tier', {
                 method: 'POST',
@@ -7519,6 +7526,10 @@
             });
             const data = await res.json();
             if (data.success) {
+                if (data.unchanged) {
+                    showToast(data.message || 'Already on that tier.', 'success');
+                    return;
+                }
                 showToast(`✅ Tier switched to ${tierKey.charAt(0).toUpperCase() + tierKey.slice(1)} — reloading…`, 'success');
                 setTimeout(() => window.location.reload(), 800);
             } else {
@@ -7530,9 +7541,12 @@
     }
 
     function normalizeTierName(tier) {
-        const map = { 'free': 'free', 'tfr_pro': 'individual', 'individual_pro': 'individual', 'tfr_family': 'family',
-            'family_plan': 'family', 'tfr_elite': 'elite', 'elite_plan': 'elite', 'business_core': 'business',
-            'business_bundle': 'business', 'sovereign_executive': 'sovereign' };
+        if (window.FactsTierCatalog && appTierCatalog) {
+            return window.FactsTierCatalog.normalizeTierName(appTierCatalog, tier);
+        }
+        const map = { 'free': 'free', 'tfr_pro': 'family', 'individual_pro': 'individual',
+            'tfr_elite': 'elite', 'business_core': 'business_core', 'business_bundle': 'business',
+            'sovereign_executive': 'sovereign' };
         return map[tier] || 'free';
     }
 
@@ -25247,6 +25261,7 @@ document.addEventListener('click', function(e) {
 <script src="/js/inactivity-logout.js"></script>
 <script src="/js/global-footer.js"></script>
 <script src="/js/mobile-touch-guard.js" defer></script>
+<script src="/js/facts-tier-catalog.js" defer></script>
 <script src="/js/workspace-switcher.js" defer></script>
 </body>
 </html>
