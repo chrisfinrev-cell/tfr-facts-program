@@ -10,6 +10,8 @@ const {
   listActiveInviteCodes,
   ensureSharedInvitePool,
   createMasterAdminCode,
+  inviteIsClaimed,
+  inviteStatus,
   INVITE_CODE_PREFIX,
   INVALID_INVITE_ERROR
 } = require('../lib/inviteCodes');
@@ -75,6 +77,13 @@ function memoryDb() {
 async function main() {
   const sample = formatInviteCode();
   assert.ok(new RegExp(`^${INVITE_CODE_PREFIX}-[A-Z0-9]{4}-[A-Z0-9]{4}$`).test(sample), sample);
+
+  assert.strictEqual(inviteIsClaimed({ claimed_by_user_id: null, uses_count: 0, max_uses: 1 }), false);
+  assert.strictEqual(inviteIsClaimed({ claimed_by_user_id: 12, uses_count: 0, max_uses: 1 }), true);
+  assert.strictEqual(inviteIsClaimed({ claimed_by_user_id: null, uses_count: 1, max_uses: 1 }), true);
+  assert.strictEqual(inviteStatus({ claimed_by_user_id: null, uses_count: 1, max_uses: 1, sent_to_email: 'ada@example.com' }), 'signed_up');
+  assert.strictEqual(inviteStatus({ claimed_by_user_id: null, uses_count: 0, max_uses: 1, sent_to_email: 'ada@example.com' }), 'assigned');
+  assert.strictEqual(inviteStatus({ claimed_by_user_id: null, uses_count: 0, max_uses: 1 }), 'available');
 
   const db = memoryDb();
   const batch = await generateInviteCodes(db, 100, 'FIN-REV', 'admin@factsmoney.com');
