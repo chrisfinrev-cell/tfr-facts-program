@@ -2620,18 +2620,21 @@
         const activeCodes = Array.isArray(data.activeCodes)
           ? data.activeCodes.filter(Boolean)
           : codes.filter(function (c) { return c && (c.inviteStatus === 'ACTIVE' || c.status === 'ACTIVE' || c.status === 'available' || c.status === 'assigned'); });
-        const availableCount = codes.filter(function (c) {
-          return c && (c.status === 'available' || (c.inviteStatus === 'ACTIVE' && !c.assignedEmail && !c.sent_to_email));
+        const poolHasAssignment = function (c) {
+          return Boolean(c && (c.assignedEmail || c.sent_to_email));
+        };
+        const availableCount = data.available != null ? data.available : codes.filter(function (c) {
+          return c && ((c.status === 'available' && !poolHasAssignment(c)) || ((c.status === 'ACTIVE' || c.inviteStatus === 'ACTIVE') && !poolHasAssignment(c)));
         }).length;
-        const assignedCount = codes.filter(function (c) {
-          return c && (c.status === 'assigned' || (c.inviteStatus === 'ACTIVE' && (c.assignedEmail || c.sent_to_email)));
+        const assignedCount = data.assigned != null ? data.assigned : codes.filter(function (c) {
+          return c && (c.status === 'assigned' || ((c.status === 'ACTIVE' || c.inviteStatus === 'ACTIVE') && poolHasAssignment(c)));
         }).length;
         const activeEl = document.getElementById('pool-available');
         const assignedEl = document.getElementById('pool-assigned');
         const usedEl = document.getElementById('pool-signed-up');
         if (activeEl) activeEl.textContent = availableCount;
         if (assignedEl) assignedEl.textContent = assignedCount;
-        if (usedEl) usedEl.textContent = data.used != null ? data.used : codes.filter(function (c) { return c && (c.status === 'signed_up' || c.inviteStatus === 'USED'); }).length;
+        if (usedEl) usedEl.textContent = data.used != null ? data.used : codes.filter(function (c) { return c && (c.status === 'signed_up' || c.status === 'USED' || c.inviteStatus === 'USED'); }).length;
         window.__ACTIVE_INVITE_CODES__ = activeCodes;
         if (!body) return;
         if (!codes.length) {
@@ -2663,7 +2666,7 @@
                 : '')
             : '<button class="btn btn-secondary btn-sm" onclick="copyToClipboard(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'))">Copy</button>') +
             (upgradeBtns ? ' ' + upgradeBtns : '');
-          return '<tr><td><code>' + escHtml(c.code) + '</code></td><td>' + escHtml(POOL_STATUS_LABELS[status] || status) +
+          return '<tr><td><code>' + escHtml(c.code) + '</code></td><td>' + escHtml((unused && sentEmail && (status === 'ACTIVE' || status === 'available')) ? 'Assigned' : (POOL_STATUS_LABELS[status] || status)) +
             '</td><td>' + sentTo + '</td><td>' + escHtml(usedBy) +
             '</td><td>' + accountType +
             '</td><td style="white-space:nowrap;">' + actions + '</td></tr>';
@@ -3008,8 +3011,10 @@
             <td>${escHtml(i.sent_to_name || '—')}</td>
             <td>${escHtml(i.sent_to_email || '—')}</td>
             <td><code style="font-size:0.75rem;">${escHtml(typeof i.recipient_metadata === 'object' ? JSON.stringify(i.recipient_metadata) : (i.recipient_metadata || '{}'))}</code></td>
-            <td>${i.claimed_by_user_id
-              ? `<span class="badge badge-green">User #${i.claimed_by_user_id}</span><br><small>${i.claimed_at ? new Date(i.claimed_at).toLocaleString() : ''}</small>`
+            <td>${(i.claimed_by_user_id || Number(i.uses_count) >= Number(i.max_uses))
+              ? (i.claimed_by_user_id
+                ? `<span class="badge badge-green">User #${i.claimed_by_user_id}</span><br><small>${i.claimed_at ? new Date(i.claimed_at).toLocaleString() : ''}</small>`
+                : `<span class="badge badge-green">Used</span><br><small>${i.claimed_at ? new Date(i.claimed_at).toLocaleString() : ''}</small>`)
               : '<span class="badge badge-yellow">Unclaimed</span>'}</td>
             <td>${i.last_emailed_at
               ? escHtml(new Date(i.last_emailed_at).toLocaleString())

@@ -663,12 +663,16 @@ router.get('/invite-codes', requireAdmin, async (req, res) => {
     const filtered = wanted ? withLinks.filter((code) => code.status === wanted) : withLinks;
     const count = (status) => withLinks.filter((code) => code.status === status).length;
     const activeCodes = withLinks.filter((code) => code.status === INVITE_STATUS.ACTIVE);
+    const assigned = activeCodes.filter((code) => Boolean(code.assignedEmail || code.sent_to_email)).length;
+    const available = activeCodes.length - assigned;
     return res.json({
       success: true,
       size: ADMIN_POOL_SIZE,
       prefix: INVITE_CODE_PREFIX,
       shared: true,
       active: count(INVITE_STATUS.ACTIVE),
+      available,
+      assigned,
       used: count(INVITE_STATUS.USED),
       revoked: count(INVITE_STATUS.REVOKED),
       codes: filtered,
@@ -682,6 +686,8 @@ router.get('/invite-codes', requireAdmin, async (req, res) => {
       codes: [],
       activeCodes: [],
       active: 0,
+      available: 0,
+      assigned: 0,
       used: 0,
       revoked: 0
     });
