@@ -81,7 +81,7 @@ function createMasterCronPgRepository(pool, dispatcher) {
             [row.user_id, row.target_audit_month, nextStrikes, revokeWaiver]
           );
 
-          await client.query(
+          const governanceUpdate = await client.query(
             `
             UPDATE user_governance_profiles
             SET
@@ -97,6 +97,13 @@ function createMasterCronPgRepository(pool, dispatcher) {
             `,
             [row.user_id, nextStrikes, revokeWaiver]
           );
+
+          if (revokeWaiver && governanceUpdate.rowCount > 0) {
+            await client.query(
+              `UPDATE users SET subscription_waived = FALSE WHERE id = $1`,
+              [row.user_id]
+            );
+          }
 
           await client.query(
             `
@@ -303,7 +310,7 @@ function createMasterCronPgRepository(pool, dispatcher) {
           ]
         );
 
-        await client.query(
+        const governanceUpdate = await client.query(
           `
           UPDATE user_governance_profiles
           SET
@@ -325,6 +332,13 @@ function createMasterCronPgRepository(pool, dispatcher) {
           `,
           [params.userId, params.newStrikeCount, params.revokeWaiverPermanently]
         );
+
+        if (params.revokeWaiverPermanently && governanceUpdate.rowCount > 0) {
+          await client.query(
+            `UPDATE users SET subscription_waived = FALSE WHERE id = $1`,
+            [params.userId]
+          );
+        }
 
         await client.query(
           `
