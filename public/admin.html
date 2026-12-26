@@ -1100,6 +1100,75 @@
           </div>
         </div>
 
+        <style>
+          #cohortPacketTable code { white-space: nowrap; }
+          #cohortPacketTable td { overflow-wrap: break-word; }
+          @media (max-width: 768px) {
+            #cohort-packet-invites .form-row { align-items: stretch; }
+            #cohort-packet-invites .form-row select { width: 100%; min-height: 44px; }
+            #cohortPacketRefresh, #cohortPacketTable button { min-height: 44px; }
+            #cohortPacketTable, #cohortPacketTable tbody { display: block; width: 100%; }
+            #cohortPacketTable thead { display: none; }
+            #cohortPacketTable tbody tr {
+              display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+              border: 1px solid #3f3f46; border-radius: 8px; margin-bottom: 12px; padding: 4px;
+            }
+            #cohortPacketTable tbody td { display: block; min-width: 0 !important; border: 0; padding: 8px; }
+            #cohortPacketTable tbody td[data-label]::before {
+              content: attr(data-label); display: block; margin-bottom: 3px;
+              color: #a1a1aa; font-size: 11px; text-transform: uppercase;
+            }
+            #cohortPacketTable tbody td[colspan] { grid-column: 1 / -1; }
+          }
+        </style>
+        <div class="section" id="cohort-packet-invites">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; gap:12px; flex-wrap:wrap;">
+            <div>
+              <h2>Cohort Packet Invites</h2>
+              <p style="font-size:13px;color:#a1a1aa;margin:6px 0 0;">Founder and Prime 100 welcome letters and agreements sent from the form above, plus packets created for existing beta accounts. Recipients receive waived subscription access only after signing.</p>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" id="cohortPacketRefresh">↻ Refresh</button>
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label for="cohortPacketCohort">Cohort</label>
+              <select id="cohortPacketCohort">
+                <option value="">All beta cohorts</option>
+                <option value="FOUNDER">Founder Beta</option>
+                <option value="PRIME100">Prime 100 Beta</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="cohortPacketStatus">Status</label>
+              <select id="cohortPacketStatus">
+                <option value="">All statuses</option>
+                <option value="PENDING">Pending</option>
+                <option value="CLAIMED">Claimed — awaiting signature</option>
+                <option value="SIGNED">Signed</option>
+                <option value="EXPIRED">Expired</option>
+                <option value="REVOKED">Revoked</option>
+              </select>
+            </div>
+          </div>
+          <p id="cohortPacketSummary" role="status" aria-live="polite" style="font-size:13px;color:#a1a1aa;margin:6px 0 12px;"></p>
+          <div class="table-wrap" style="max-height:420px;overflow:auto;">
+            <table id="cohortPacketTable">
+              <thead>
+                <tr>
+                  <th>Code</th>
+                  <th>Cohort</th>
+                  <th>Status</th>
+                  <th>Invited recipient</th>
+                  <th>Account</th>
+                  <th>Dates</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="cohortPacketBody"><tr><td colspan="7">Loading…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
         <h3 style="font-size:14px;color:#71717a;text-transform:uppercase;letter-spacing:1px;margin:28px 0 12px;">Other ways to invite</h3>
 
         <div class="section">
@@ -2603,6 +2672,160 @@
     const POOL_STATUS_LABELS = { ACTIVE: 'Available', USED: 'Used', REVOKED: 'Revoked', available: 'Available', assigned: 'Assigned', signed_up: 'Used', revoked: 'Revoked' };
     window.__ACTIVE_INVITE_CODES__ = [];
 
+    let cohortPacketInvites = [];
+    let cohortPacketRequest = 0;
+    let cohortPacketLoaded = false;
+
+    function renderCohortPacketInvites() {
+      const body = document.getElementById('cohortPacketBody');
+      if (!body || !cohortPacketLoaded) return;
+      const cohort = document.getElementById('cohortPacketCohort').value;
+      const status = document.getElementById('cohortPacketStatus').value;
+      const labels = {
+        PENDING: ['Pending', 'badge-gray'],
+        CLAIMED: ['Claimed — awaiting signature', 'badge-yellow'],
+        SIGNED: ['Signed', 'badge-green'],
+        EXPIRED: ['Expired', 'badge-gray'],
+        REVOKED: ['Revoked', 'badge-red']
+      };
+      const rows = cohortPacketInvites.filter(function (invite) {
+        return (!cohort || invite.cohort === cohort) && (!status || invite.status === status);
+      });
+      body.replaceChildren();
+      const summary = document.getElementById('cohortPacketSummary');
+      summary.textContent = rows.length + ' of ' + cohortPacketInvites.length + ' cohort packet invites';
+
+      function message(text) {
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 7;
+        td.textContent = text;
+        tr.appendChild(td);
+        body.appendChild(tr);
+      }
+      if (!rows.length) {
+        message(cohortPacketInvites.length ? 'No cohort packet invites match these filters.' : 'No cohort packet invites yet.');
+        return;
+      }
+
+      rows.forEach(function (invite) {
+        const tr = document.createElement('tr');
+        function cell(text) {
+          const td = document.createElement('td');
+          const columnLabels = ['Code', 'Cohort', 'Status', 'Invited recipient', 'Account', 'Dates'];
+          const column = tr.children.length;
+          if (columnLabels[column]) td.setAttribute('data-label', columnLabels[column]);
+          if (text != null) td.textContent = text;
+          tr.appendChild(td);
+          return td;
+        }
+        function detail(td, text) {
+          if (!text) return;
+          const small = document.createElement('small');
+          small.style.display = 'block';
+          small.style.color = '#a1a1aa';
+          small.textContent = text;
+          td.appendChild(small);
+        }
+        function person(name, email, fallback) {
+          const td = cell(name || email || fallback);
+          if (name && email && name.toLowerCase() !== email.toLowerCase()) detail(td, email);
+          return td;
+        }
+        function date(value) {
+          if (!value) return '';
+          const d = new Date(value);
+          return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString();
+        }
+
+        const code = document.createElement('code');
+        code.textContent = invite.code || '—';
+        cell().appendChild(code);
+        cell(invite.cohort === 'FOUNDER' ? 'Founder Beta' : 'Prime 100 Beta');
+        const label = labels[invite.status] || [invite.status || 'Unknown', 'badge-gray'];
+        const badge = document.createElement('span');
+        badge.className = 'badge ' + label[1];
+        badge.style.whiteSpace = 'normal';
+        badge.textContent = label[0];
+        cell().appendChild(badge);
+        person(invite.invitedName, invite.invitedEmail, '—');
+        const account = invite.account;
+        if (account) {
+          const td = person(account.name, account.email, 'Unknown user');
+          if (account.linkedBy === 'email') detail(td, 'Matches invited email');
+        } else {
+          cell(invite.status === 'CLAIMED' || invite.status === 'SIGNED' ? 'Unknown user' : '—');
+        }
+        const dates = cell();
+        detail(dates, date(invite.createdAt) ? 'Created ' + date(invite.createdAt) : '');
+        if (invite.signedAt) detail(dates, 'Signed ' + date(invite.signedAt));
+        else if (invite.expiresAt) detail(dates, (invite.status === 'EXPIRED' ? 'Expired ' : 'Expires ') + date(invite.expiresAt));
+        if (!dates.childNodes.length) dates.textContent = '—';
+        const actions = cell();
+        if (invite.code && (invite.status === 'PENDING' || invite.status === 'CLAIMED')) {
+          const copy = document.createElement('button');
+          copy.type = 'button';
+          copy.className = 'btn btn-secondary btn-sm';
+          copy.textContent = 'Copy';
+          copy.addEventListener('click', function () { copyToClipboard(invite.code); });
+          actions.appendChild(copy);
+        }
+        body.appendChild(tr);
+      });
+    }
+
+    async function loadCohortPacketInvites() {
+      const body = document.getElementById('cohortPacketBody');
+      if (!body) return;
+      const request = ++cohortPacketRequest;
+      cohortPacketLoaded = false;
+      body.innerHTML = '<tr><td colspan="7">Loading…</td></tr>';
+      document.getElementById('cohortPacketSummary').textContent = '';
+      const data = await adminJson('/api/invites/admin/packets');
+      if (request !== cohortPacketRequest) return;
+      if (!data || !data.success || !Array.isArray(data.invites)) {
+        cohortPacketInvites = [];
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 7;
+        td.style.color = '#fca5a5';
+        td.textContent = !data ? 'Unlock admin tools to view cohort packet invites.'
+          : (data.error || 'Could not load cohort packet invites.');
+        tr.appendChild(td);
+        body.replaceChildren(tr);
+        return;
+      }
+      cohortPacketInvites = data.invites.filter(function (invite) {
+        return invite && (invite.cohort === 'FOUNDER' || invite.cohort === 'PRIME100')
+          && !/^FIN-REV-/i.test(String(invite.code || ''));
+      });
+      cohortPacketLoaded = true;
+      renderCohortPacketInvites();
+    }
+
+    document.getElementById('cohortPacketRefresh').addEventListener('click', loadCohortPacketInvites);
+    document.getElementById('cohortPacketCohort').addEventListener('change', renderCohortPacketInvites);
+    document.getElementById('cohortPacketStatus').addEventListener('change', renderCohortPacketInvites);
+
+    function prime100UsedByHtml(c) {
+      const clean = function (v) { return v == null ? '' : String(v).trim(); };
+      const emailOf = function (v) {
+        const value = clean(v);
+        return value.indexOf('@') !== -1 ? value : '';
+      };
+      const name = clean(c.used_by_name);
+      const email = emailOf(c.used_by_email) || emailOf(c.claimed_by_email) || emailOf(c.usedBy);
+      if (name) {
+        return escHtml(name) + (email && email.toLowerCase() !== name.toLowerCase()
+          ? '<br><small>' + escHtml(email) + '</small>'
+          : '');
+      }
+      if (email) return escHtml(email);
+      const used = ['USED', 'signed_up'].indexOf(c.status || c.inviteStatus) !== -1;
+      if (used || clean(c.usedBy) || clean(c.claimed_by_user_id)) return 'Unknown user';
+      return '—';
+    }
+
     async function loadBetaPool() {
       const body = document.getElementById('poolCodesBody');
       if (body) body.innerHTML = '<tr><td colspan="6">Loading…</td></tr>';
@@ -2653,7 +2876,7 @@
           const sentTo = c.sent_to_name || c.assignedName
             ? escHtml(c.sent_to_name || c.assignedName) + (sentEmail ? '<br><small>' + escHtml(sentEmail) + '</small>' : '')
             : escHtml(sentEmail || '—');
-          const usedBy = c.claimed_by_email || c.usedBy || '—';
+          const usedBy = prime100UsedByHtml(c);
           const upgradeUserId = (c.claimed_by_user_id != null && c.claimed_by_user_id !== '')
             ? c.claimed_by_user_id
             : (c.usedBy && /^\d+$/.test(String(c.usedBy).trim()) ? c.usedBy : '');
@@ -2671,7 +2894,7 @@
             : '<button class="btn btn-secondary btn-sm" onclick="copyToClipboard(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'))">Copy</button>') +
             (upgradeBtns ? ' ' + upgradeBtns : '');
           return '<tr><td><code>' + escHtml(c.code) + '</code></td><td>' + escHtml((unused && sentEmail && (status === 'ACTIVE' || status === 'available')) ? 'Assigned' : (POOL_STATUS_LABELS[status] || status)) +
-            '</td><td>' + sentTo + '</td><td>' + escHtml(usedBy) +
+            '</td><td>' + sentTo + '</td><td>' + usedBy +
             '</td><td>' + accountType +
             '</td><td style="white-space:nowrap;">' + actions + '</td></tr>';
         }).join('') || '<tr><td colspan="6">No codes yet. Generate the shared list of 100.</td></tr>';
@@ -2841,6 +3064,7 @@
         if (data.success && nameEl) nameEl.value = '';
         loadBetaInviteTracking();
         loadBetaPool();
+        loadCohortPacketInvites();
         loadBenefitLetters();
       } finally {
         if (btn) btn.disabled = false;
@@ -3229,7 +3453,7 @@
         if (tabName === 'education') loadEducationAdmin();
         if (tabName === 'shop-save') loadShopAdmin();
         if (tabName === 'nda') loadNdaStatus();
-        if (tabName === 'beta-invites') { loadBetaPool(); loadBetaInviteTracking(); loadBenefitLetters(); }
+        if (tabName === 'beta-invites') { loadBetaPool(); loadCohortPacketInvites(); loadBetaInviteTracking(); loadBenefitLetters(); }
         if (tabName === 'resources') loadResourcesAdmin();
         if (tabName === 'feed') loadFeedAdmin();
         if (tabName === 'waitlist') loadWaitlist();

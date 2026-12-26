@@ -663,7 +663,9 @@ router.get('/invite-codes', requireAdmin, async (req, res) => {
     const wanted = String((req.query && req.query.status) || '').toUpperCase();
     const base = appBaseUrl();
     const { attachAccountTypesToInviteCodes } = require('../lib/accountType');
-    const enriched = await attachAccountTypesToInviteCodes(db, codes);
+    const withAccountTypes = await attachAccountTypesToInviteCodes(db, codes);
+    const { attachInviteCodeRedeemers } = require('../lib/inviteCodeUsers');
+    const enriched = await attachInviteCodeRedeemers(db, withAccountTypes);
     const withLinks = enriched.map((code) => ({ ...code, signup_url: signupUrlForCode(code.code, base) }));
     const filtered = wanted ? withLinks.filter((code) => code.status === wanted) : withLinks;
     const count = (status) => withLinks.filter((code) => code.status === status).length;
