@@ -1056,7 +1056,7 @@
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; gap:12px; flex-wrap:wrap;">
             <div>
               <h2>Prime 100 Codes</h2>
-              <p style="font-size:13px;color:#a1a1aa;margin:6px 0 0;">One hundred single-use <code>FIN-REV</code> codes. Click Email on a code to assign it to someone, the same way Founder codes work. Recall takes an unused assigned code back so it can be sent again. A used code cannot be recalled, and the person's account is left alone. The admin is not paid.</p>
+              <p style="font-size:13px;color:#a1a1aa;margin:6px 0 0;">One hundred single-use <code>P100-</code> beta codes. Click Email on a code to assign it to someone, the same way Founder codes work. Recall takes an unused assigned code back so it can be sent again. A used code cannot be recalled, and the person's account is left alone. The admin is not paid.</p>
             </div>
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
               <button class="btn btn-primary btn-sm" onclick="generateSharedInviteCodes()">Generate 100 Codes</button>
@@ -2616,9 +2616,12 @@
           window.__ACTIVE_INVITE_CODES__ = [];
           return;
         }
-        const codes = Array.isArray(data.codes) ? data.codes.filter(Boolean) : [];
+        const isPrimeBetaCode = function (c) {
+          return Boolean(c && /^P100-/i.test(String(c.code || '')));
+        };
+        const codes = Array.isArray(data.codes) ? data.codes.filter(isPrimeBetaCode) : [];
         const activeCodes = Array.isArray(data.activeCodes)
-          ? data.activeCodes.filter(Boolean)
+          ? data.activeCodes.filter(isPrimeBetaCode)
           : codes.filter(function (c) { return c && (c.inviteStatus === 'ACTIVE' || c.status === 'ACTIVE' || c.status === 'available' || c.status === 'assigned'); });
         const poolHasAssignment = function (c) {
           return Boolean(c && (c.assignedEmail || c.sent_to_email));
@@ -2719,13 +2722,13 @@
       const resultEl = document.getElementById('poolResult');
       if (resultEl) {
         resultEl.style.color = '#a1a1aa';
-        resultEl.textContent = 'Generating shared FIN-REV codes…';
+        resultEl.textContent = 'Generating shared P100 codes…';
       }
       try {
         const data = await adminJson('/api/admin/invite-codes/generate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ count: 100, prefix: 'FIN-REV' })
+          body: JSON.stringify({ count: 100, prefix: 'P100' })
         });
         if (!data) {
           if (resultEl) {
@@ -5093,6 +5096,19 @@
       }
     }
 
+    function adminCohortLabel(value) {
+      const key = String(value || '').trim().toUpperCase();
+      return key === 'PRIME100' || key === 'PRIME_100' ? 'PRIME100' : value;
+    }
+
+    function adminInviteCohort(user) {
+      let meta = user && user.invite_metadata;
+      if (typeof meta === 'string') {
+        try { meta = JSON.parse(meta); } catch (_) { meta = null; }
+      }
+      return meta && typeof meta === 'object' && meta.cohort ? adminCohortLabel(meta.cohort) : '';
+    }
+
     function renderUserDetails(data) {
       const { user, referrer, transaction_count, subscriptions, affiliate,
               direct_referral_children, affiliate_tree_children, debt_count, portfolio_count } = data;
@@ -5178,7 +5194,8 @@
           <table style="width:100%; border-collapse:collapse; font-size:13px;">
             <tr><td style="padding:5px 0; color:#52525b; width:48%;">Subscription</td><td>${subInfo}</td></tr>
             <tr><td style="padding:5px 0; color:#52525b;">Pricing tier</td><td>${pricingLabel}</td></tr>
-            <tr><td style="padding:5px 0; color:#52525b;">Cohort</td><td>${esc(user.cohort || 'STANDARD')}</td></tr>
+            <tr><td style="padding:5px 0; color:#52525b;">Cohort</td><td>${esc(adminCohortLabel(user.cohort || 'STANDARD'))}</td></tr>
+            ${adminInviteCohort(user) ? `<tr><td style="padding:5px 0; color:#52525b;">Invite cohort</td><td>${esc(adminInviteCohort(user))}</td></tr>` : ''}
             <tr><td style="padding:5px 0; color:#52525b;">Transactions</td><td>${transaction_count}</td></tr>
             <tr><td style="padding:5px 0; color:#52525b;">Debts</td><td>${debt_count}</td></tr>
             <tr><td style="padding:5px 0; color:#52525b;">Portfolio accts</td><td>${portfolio_count}</td></tr>

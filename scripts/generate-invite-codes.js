@@ -8,7 +8,7 @@
  *   node scripts/generate-invite-codes.js --shared --count=100 --email=admin@factsmoney.com
  *
  * Flags:
- *   --shared           Top up the shared 100-code admin list (FIN-REV-XXXX-XXXX)
+ *   --shared           Top up the shared 100-code admin list (P100-XXXX-XXXX)
  *   --count=N          Number of codes (default 1, max 500)
  *   --name="..."       Recipient full name / organization
  *   --email="..."      Recipient email

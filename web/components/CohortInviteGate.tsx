@@ -8,7 +8,7 @@ export interface InvitePacketResponse {
   code: string;
   cohortType: CohortType;
   cohortTitle: string;
-  status: 'PENDING' | 'SIGNED' | 'EXPIRED' | 'REVOKED';
+  status: 'PENDING' | 'CLAIMED' | 'SIGNED' | 'EXPIRED' | 'REVOKED';
   expiresAt: string | null;
   signedAt: string | null;
   filledSeats: number;

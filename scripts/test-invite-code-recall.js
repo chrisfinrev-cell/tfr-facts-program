@@ -97,8 +97,33 @@ function founderMemoryDb(seed) {
 
 async function main() {
   const db = inviteMemoryDb();
-  const batch = await generateInviteCodes(db, 2, 'FIN-REV', 'admin@factsmoney.com');
+  const batch = await generateInviteCodes(db, 2, undefined, 'admin@factsmoney.com');
+  batch.forEach((row) => assert.ok(/^P100-/.test(row.code), row.code));
   const code = batch[0].code;
+
+  db.rows.push({
+    id: 1000,
+    code: 'FIN-REV-ABCD-2345',
+    status: 'ACTIVE',
+    created_by: 'admin',
+    used_by: null,
+    created_at: new Date(),
+    used_at: null,
+    assigned_name: null,
+    assigned_email: null,
+    assigned_at: null
+  });
+  const launch = 'FIN-REV-ABCD-2345';
+  const launchRow = db.rows[db.rows.length - 1];
+  let launchBefore = { ...launchRow };
+  assert.strictEqual((await assignInviteCodeRecipient(db, launch, { name: 'Launch', email: 'launch@example.com' })).ok, false);
+  assert.strictEqual((await recallAssignedInviteCode(db, launch)).ok, false);
+  assert.strictEqual(await redeemInviteCode(db, launch, '30'), null);
+  assert.deepStrictEqual(launchRow, launchBefore);
+  launchRow.assigned_email = 'launch@example.com';
+  launchBefore = { ...launchRow };
+  assert.strictEqual((await recallAssignedInviteCode(db, launch)).ok, false);
+  assert.deepStrictEqual(launchRow, launchBefore);
 
   const assigned = await assignInviteCodeRecipient(db, code, { name: 'Ada', email: 'ada@example.com' });
   assert.strictEqual(assigned.ok, true);

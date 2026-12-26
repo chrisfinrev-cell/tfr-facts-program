@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS cohort_invites (
   invited_name VARCHAR(255),
   invited_email VARCHAR(255) NOT NULL,
   invited_by_user_id BIGINT REFERENCES users(id),
-  status VARCHAR(24) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'SIGNED', 'EXPIRED', 'REVOKED')),
+  status VARCHAR(24) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'CLAIMED', 'SIGNED', 'EXPIRED', 'REVOKED')),
   welcome_letter_version VARCHAR(32) NOT NULL DEFAULT '2026-12-v4',
   agreement_version VARCHAR(32) NOT NULL DEFAULT '2026-12-v4',
   expires_at TIMESTAMPTZ,

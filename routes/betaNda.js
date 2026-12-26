@@ -87,6 +87,10 @@ router.get('/api/auth/invite-context', async (req, res) => {
   }
 
   const db = getDb(req);
+  const launch = require('../lib/inviteCodes');
+  if (launch.isLaunchInviteCode(code)) {
+    return res.status(400).json({ code: 'INVITE_RESERVED_FOR_LAUNCH', error: launch.LAUNCH_INVITE_ERROR });
+  }
   try {
     const inviterRelationshipTag = await resolveInviterRelationshipTag(db, code);
     const showPersonalContactDisclosure = isPersonalContactTag(inviterRelationshipTag);
@@ -141,6 +145,10 @@ router.post('/api/auth/register-beta', async (req, res) => {
   }
 
   const normalizedCode = normalizeInviteCodeInput(inviteCode);
+  const launch = require('../lib/inviteCodes');
+  if (launch.isLaunchInviteCode(normalizedCode)) {
+    return res.status(400).json({ code: 'INVITE_RESERVED_FOR_LAUNCH', error: launch.LAUNCH_INVITE_ERROR });
+  }
   let assignedTag = normalizeRelationshipTag(relationshipTag);
   const clientSentTag = relationshipTag != null && String(relationshipTag).trim() !== '';
   const displayNameInput = name || fullName;
@@ -154,7 +162,7 @@ router.post('/api/auth/register-beta', async (req, res) => {
     let inviteMetadata = {};
     let inviterRelationshipTag = 'STANDARD';
 
-    // A0) Shared admin invite_codes (FIN-REV list)
+    // A0) Shared admin invite_codes (P100 beta list)
     const sharedInvite = await findInviteCode(db, normalizedCode);
     if (sharedInvite) {
       if (sharedInvite.status !== 'ACTIVE') {
@@ -319,7 +327,7 @@ router.post('/api/auth/register-beta', async (req, res) => {
       inviteMetadata = Object.assign({}, readMeta(inviteMetadata), {
         pool: 'admin',
         letter: 'hundred',
-        cohort: 'PRIME_100'
+        cohort: 'PRIME100'
       });
     } else {
       const stored = readMeta(inviteMetadata);
@@ -332,7 +340,7 @@ router.post('/api/auth/register-beta', async (req, res) => {
           ? 'FAMILY'
           : 'CLOSE_CONTACT';
       }
-      inviteMetadata = stored;
+      inviteMetadata = require('../lib/cohortNormalization').normalizeCohortMetadata(stored);
     }
 
     const passwordHash = await bcrypt.hash(password, 10);

@@ -500,6 +500,11 @@ async function deliverInviteRows(db, rows) {
   const base = appBaseUrl();
   const deliveries = [];
   for (const invite of rows) {
+    const launch = require('../lib/inviteCodes');
+    if (launch.isLaunchInviteCode(invite.code)) {
+      deliveries.push({ id: invite.id, sent: false, skipped: true, error: launch.LAUNCH_INVITE_ERROR });
+      continue;
+    }
     const email = invite.sent_to_email ? String(invite.sent_to_email).trim().toLowerCase() : '';
     if (!email) {
       deliveries.push({ id: invite.id, code: invite.code, sent: false, skipped: true });
@@ -648,7 +653,7 @@ function inviteCodeSignupShape(row, base) {
   };
 }
 
-// Shared list of 100 FIN-REV codes. Every administrator sees and copies the same list.
+// Shared list of 100 P100 beta codes. Every administrator sees and copies the same list.
 router.get('/invite-codes', requireAdmin, async (req, res) => {
   const db = getDb(req);
   try {
@@ -699,6 +704,10 @@ router.post('/invite-codes/generate', requireAdmin, async (req, res) => {
   const db = getDb(req);
   const body = req.body || {};
   try {
+    const launch = require('../lib/inviteCodes');
+    if (body.prefix && launch.isLaunchInviteCode(`${String(body.prefix).trim()}-X`)) {
+      return res.status(400).json({ success: false, error: launch.LAUNCH_INVITE_ERROR });
+    }
     const row = await loadAdminUser(req);
     const createdBy = adminCreatedBy(req, row);
     const requested = parseInt(body.count, 10);
@@ -781,6 +790,10 @@ router.post('/beta-pool/assign', requireAdmin, async (req, res) => {
     return res.status(400).json({ error: 'Enter the email of the person getting this code.' });
   }
   try {
+    const launch = require('../lib/inviteCodes');
+    if (body.code && launch.isLaunchInviteCode(body.code)) {
+      return res.status(409).json({ error: launch.LAUNCH_INVITE_ERROR });
+    }
     const row = await loadAdminUser(req);
     await ensureSharedInvitePool(db, adminCreatedBy(req, row));
     let invite = null;
@@ -846,6 +859,11 @@ router.post('/beta-invites/:id/send', requireAdmin, async (req, res) => {
   }
 
   try {
+    const existingInvite = await db.query('SELECT code FROM beta_invites WHERE id = $1', [inviteId]);
+    const launch = require('../lib/inviteCodes');
+    if (existingInvite.rows[0] && launch.isLaunchInviteCode(existingInvite.rows[0].code)) {
+      return res.status(409).json({ success: false, error: launch.LAUNCH_INVITE_ERROR });
+    }
     if (emailOverride) {
       await db.query('UPDATE beta_invites SET sent_to_email = $1 WHERE id = $2', [emailOverride, inviteId]);
     }
@@ -899,6 +917,10 @@ router.post('/beta-codes/send', requireAdmin, async (req, res) => {
       return res.status(400).json({ error: 'That master code has no uses left.' });
     }
 
+    const launch = require('../lib/inviteCodes');
+    if (launch.isLaunchInviteCode(found.rows[0].code)) {
+      return res.status(409).json({ success: false, error: launch.LAUNCH_INVITE_ERROR });
+    }
     const letterKey = body.letter === 'material' ? 'material' : 'hundred';
     const savedLetter = await resolveLetterCopy(db, letterKey);
     const result = await sendBetaInviteEmail({
@@ -1021,7 +1043,7 @@ router.get('/tracking', requireAdmin, async (req, res) => {
     const letters = (await listResolvedLetters(db)).map((letter) => {
       const sampleCode = letter.key === 'founder'
         ? 'FOUNDER-XXXX-XXXX'
-        : (letter.key === 'hundred' ? 'FIN-REV-XXXX-XXXX' : 'FACTS-XXXX-XXXX');
+        : (letter.key === 'hundred' ? 'P100-XXXX-XXXX' : 'FACTS-XXXX-XXXX');
       const built = buildBetaInviteEmail({
         to: 'guest@example.com',
         name: 'Friend',
@@ -1044,10 +1066,13 @@ router.get('/tracking', requireAdmin, async (req, res) => {
     return res.json({
       success: true,
       letters,
-      founderCodes,
+      founderCodes: founderCodes.filter((invite) => !require('../lib/inviteCodes').isLaunchInviteCode(invite.code)),
       founderError,
-      masterCodes: masterCodes.rows,
-      targetedInvites: targetedInvites.rows,
+      masterCodes: masterCodes.rows.filter((invite) => !require('../lib/inviteCodes').isLaunchInviteCode(invite.code)),
+      targetedInvites: targetedInvites.rows.filter((invite) => !require('../lib/inviteCodes').isLaunchInviteCode(invite.code)).map((invite) => ({
+        ...invite,
+        recipient_metadata: require('../lib/cohortNormalization').normalizeCohortMetadata(invite.recipient_metadata)
+      })),
       userLineage: userLineage.rows
     });
   } catch (err) {
@@ -2987,7 +3012,7 @@ router.get('/users/:id/details', requireAuth, async (req, res) => {
 
     if (!userRes.rows.length) return res.status(404).json({ success: false, error: 'User not found' });
 
-    const user = userRes.rows[0];
+    const user = require('../lib/cohortNormalization').normalizeAdminUserCohort(userRes.rows[0]);
     user.disclosure_badges = disclosureBadges(user);
     // Fetch the parent user info if they have a referrer
     let referrer = null;

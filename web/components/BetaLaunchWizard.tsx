@@ -210,10 +210,13 @@ export const BetaLaunchWizard: React.FC = () => {
                 type="text"
                 value={formData.referralCode}
                 onChange={(e) => setFormData((prev) => ({ ...prev, referralCode: e.target.value }))}
-                placeholder="e.g. FACTS-XXXX-XXXX"
+                placeholder="e.g. P100-XXXX-XXXX"
                 className="w-full rounded-xl border border-slate-800 bg-slate-900 p-3 text-sm text-white focus:border-amber-400 focus:outline-none"
               />
             )}
+            <p className="mt-2 text-xs text-slate-400">
+              Enter a FOUNDER-* or P100-* beta code.
+            </p>
           </div>
 
           <button

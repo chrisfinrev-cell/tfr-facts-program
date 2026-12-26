@@ -47,7 +47,7 @@ function memoryDb() {
         return { rows: [row] };
       }
       if (/SELECT COUNT\(\*\)::int AS n FROM invite_codes WHERE status = 'ACTIVE'/i.test(text)) {
-        return { rows: [{ n: rows.filter((row) => row.status === 'ACTIVE').length }] };
+        return { rows: [{ n: rows.filter((row) => row.status === 'ACTIVE' && (!text.includes("LIKE 'P100-%'") || row.code.startsWith('P100-'))).length }] };
       }
       if (/FROM invite_codes[\s\S]*WHERE UPPER\(code\) = \$1/i.test(text) && /UPDATE/i.test(text) === false) {
         const match = rows.find((row) => String(row.code).toUpperCase() === String(params[0]).toUpperCase());
@@ -63,11 +63,11 @@ function memoryDb() {
         match.used_at = new Date();
         return { rows: [match] };
       }
-      if (/FROM invite_codes/i.test(text) && /WHERE status = \$1/i.test(text)) {
-        return { rows: rows.filter((row) => row.status === params[0]) };
+      if (/FROM invite_codes/i.test(text) && /(?:WHERE|AND) status = \$1/i.test(text)) {
+        return { rows: rows.filter((row) => row.status === params[0] && (!text.includes("LIKE 'P100-%'") || row.code.startsWith('P100-'))) };
       }
       if (/FROM invite_codes/i.test(text)) {
-        return { rows: rows.slice() };
+        return { rows: rows.filter((row) => !text.includes("LIKE 'P100-%'") || row.code.startsWith('P100-')) };
       }
       return { rows: [] };
     }
@@ -76,6 +76,7 @@ function memoryDb() {
 
 async function main() {
   const sample = formatInviteCode();
+  assert.strictEqual(INVITE_CODE_PREFIX, 'P100');
   assert.ok(new RegExp(`^${INVITE_CODE_PREFIX}-[A-Z0-9]{4}-[A-Z0-9]{4}$`).test(sample), sample);
 
   assert.strictEqual(inviteIsClaimed({ claimed_by_user_id: null, uses_count: 0, max_uses: 1 }), false);
@@ -86,12 +87,14 @@ async function main() {
   assert.strictEqual(inviteStatus({ claimed_by_user_id: null, uses_count: 0, max_uses: 1 }), 'available');
 
   const db = memoryDb();
-  const batch = await generateInviteCodes(db, 100, 'FIN-REV', 'admin@factsmoney.com');
+  await assert.rejects(generateInviteCodes(db, 1, 'FIN-REV', 'admin@factsmoney.com'), /reserved for the official launch/);
+  assert.strictEqual(db.rows.length, 0);
+  const batch = await generateInviteCodes(db, 100, undefined, 'admin@factsmoney.com');
   assert.strictEqual(batch.length, 100);
   const unique = new Set(batch.map((row) => row.code));
   assert.strictEqual(unique.size, 100);
   batch.forEach((row) => {
-    assert.ok(/^FIN-REV-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(row.code), row.code);
+    assert.ok(/^P100-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(row.code), row.code);
     assert.strictEqual(row.status, 'ACTIVE');
     assert.strictEqual(row.createdBy, 'admin@factsmoney.com');
     assert.strictEqual(row.usedBy, null);
@@ -127,6 +130,28 @@ async function main() {
   const topped = await ensureSharedInvitePool(db, 'admin@factsmoney.com');
   assert.strictEqual(topped.created.length, 1);
   assert.strictEqual(topped.codes.filter((row) => row.status === 'ACTIVE').length, 100);
+
+  db.rows.push({
+    id: 1000,
+    code: 'FIN-REV-ABCD-2345',
+    status: 'ACTIVE',
+    created_by: 'admin',
+    used_by: null,
+    created_at: new Date(),
+    used_at: null
+  });
+  const launchRow = db.rows[db.rows.length - 1];
+  const launchBefore = { ...launchRow };
+  assert.strictEqual(await findInviteCode(db, 'fin-rev-abcd-2345'), null);
+  assert.strictEqual(await findActiveInviteCode(db, 'fin-rev-abcd-2345'), null);
+  assert.strictEqual(await redeemInviteCode(db, launchRow.code, '43'), null);
+  assert.ok((await listActiveInviteCodes(db)).every((row) => row.code.startsWith('P100-')));
+  await redeemInviteCode(db, batch[1].code, '44');
+  const separated = await ensureSharedInvitePool(db, 'admin@factsmoney.com');
+  assert.strictEqual(separated.created.length, 1);
+  assert.ok(separated.created[0].code.startsWith('P100-'));
+  assert.ok(separated.codes.every((row) => row.code.startsWith('P100-')));
+  assert.deepStrictEqual(launchRow, launchBefore);
 
   const masterRows = [];
   const masterDb = {

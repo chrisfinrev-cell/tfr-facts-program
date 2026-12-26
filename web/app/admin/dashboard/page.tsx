@@ -87,7 +87,10 @@ async function adminFetch<T>(path: string, init?: RequestInit): Promise<T> {
 
 function metaLabel(meta: Record<string, unknown> | null | undefined) {
   if (!meta || typeof meta !== 'object') return '—';
-  const tier = (meta.tier || meta.affiliate_tier || meta.cohort) as string | undefined;
+  const rawTier = (meta.tier || meta.affiliate_tier || meta.cohort) as string | undefined;
+  const tier = typeof rawTier === 'string' && ['PRIME100', 'PRIME_100'].includes(rawTier.trim().toUpperCase())
+    ? 'PRIME100'
+    : rawTier;
   const campaign = meta.campaign as string | undefined;
   if (tier || campaign) {
     return [tier ? `tier:${tier}` : null, campaign ? `campaign:${campaign}` : null]

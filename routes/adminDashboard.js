@@ -99,7 +99,14 @@ router.get('/invites', async (req, res) => {
       ORDER BY bi.created_at DESC
       LIMIT 1000
     `);
-    return res.json({ success: true, invites: invites.rows });
+    const { normalizeCohortMetadata } = require('../lib/cohortNormalization');
+    return res.json({
+      success: true,
+      invites: invites.rows.filter((invite) => !require('../lib/inviteCodes').isLaunchInviteCode(invite.code)).map((invite) => ({
+        ...invite,
+        recipient_metadata: normalizeCohortMetadata(invite.recipient_metadata)
+      }))
+    });
   } catch (error) {
     console.error('[adminDashboard/invites]', error.message);
     return res.status(500).json({ error: 'Failed to load invites.' });
@@ -186,7 +193,8 @@ router.get('/users', async (req, res) => {
         params
       );
     }
-    const enriched = users.rows.map((u) => ({
+    const { normalizeAdminUserCohort } = require('../lib/cohortNormalization');
+    const enriched = users.rows.map(normalizeAdminUserCohort).map((u) => ({
       ...u,
       cohort: u.cohort || 'STANDARD',
       cohort_authorized_tier: u.cohort_authorized_tier || 'NONE',
@@ -295,7 +303,8 @@ router.get('/invites.csv', async (req, res) => {
       ORDER BY created_at DESC
       LIMIT 5000
     `);
-    const csv = invitesToCsv(invites.rows);
+    const { isLaunchInviteCode } = require('../lib/inviteCodes');
+    const csv = invitesToCsv(invites.rows.filter((invite) => !isLaunchInviteCode(invite.code)));
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="beta-invites.csv"');
     return res.status(200).send(csv);
