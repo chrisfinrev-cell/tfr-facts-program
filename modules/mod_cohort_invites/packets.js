@@ -139,7 +139,7 @@ function buildCohortPacket(params) {
 }
 
 function packet(cohortType, extras) {
-  const key = String(cohortType || '').trim().toUpperCase();
+  const key = require('../../lib/cohortNormalization').normalizeCohortName(String(cohortType || '').trim().toUpperCase());
   if (key !== 'FOUNDER' && key !== 'PRIME100') return null;
   const built = buildCohortPacket({
     cohortType: key,

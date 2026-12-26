@@ -724,6 +724,10 @@ router.post('/signup', async (req, res) => {
     let pendingInviteCode = null;
     let pendingBeta = null;
     let pendingCohort = null;
+    const launch = require('../lib/inviteCodes');
+    if (suppliedInvite && launch.isLaunchInviteCode(suppliedInvite)) {
+      return res.status(400).json({ code: 'INVITE_RESERVED_FOR_LAUNCH', error: launch.LAUNCH_INVITE_ERROR });
+    }
     if (suppliedInvite) {
       const sharedInvite = await findInviteCode(pool, suppliedInvite);
       if (sharedInvite) {
@@ -819,14 +823,15 @@ router.post('/signup', async (req, res) => {
       const cohortType = pendingCohort && pendingCohort.row
         ? String(pendingCohort.row.cohort_type || '').toUpperCase()
         : '';
+      const { isPrime100 } = require('../lib/cohortNormalization');
       const founderCode = claimedMeta.pool === 'founder'
         || claimedMeta.letter === 'founder'
         || cohortType === 'FOUNDER';
       const primeHundredCode = Boolean(pendingInviteCode)
         || claimedMeta.pool === 'admin'
         || claimedMeta.letter === 'hundred'
-        || cohortType === 'PRIME100'
-        || cohortType === 'PRIME_100';
+        || isPrime100(claimedMeta.cohort)
+        || isPrime100(cohortType);
       if (requestedTag === 'FAMILY' || requestedTag === 'CLOSE_CONTACT' || pendingInviteCode || pendingCohort || founderCode || primeHundredCode) {
         await client.query('SAVEPOINT material_connection');
         try {

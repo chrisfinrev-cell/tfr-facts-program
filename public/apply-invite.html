@@ -35,7 +35,8 @@
     <p>Already have a FACTS account? Paste the Founder or Prime 100 code from your invite email to attach the seat without creating a second account.</p>
     <form id="apply-form">
       <label for="invite-code">Invite code</label>
-      <input id="invite-code" name="invite-code" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="FOUNDER-XXXX-XXXX or FIN-REV-XXXX-XXXX" required>
+      <input id="invite-code" name="invite-code" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="FOUNDER-XXXX-XXXX or P100-XXXX-XXXX" aria-describedby="invite-code-help" required>
+      <p id="invite-code-help">Enter a <code>FOUNDER-*</code> or <code>P100-*</code> beta code.</p>
       <button type="submit" id="submit-btn">Apply code</button>
     </form>
     <div id="status" class="msg" hidden></div>

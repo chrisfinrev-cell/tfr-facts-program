@@ -49,6 +49,7 @@ async function ensureTables(db) {
         ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         ADD COLUMN IF NOT EXISTS signed_at TIMESTAMPTZ
     `);
+    await require('../../lib/cohortNormalization').ensureClaimedCohortStatus(db);
     tablesReady = true;
   } catch (err) {
     tablesReady = false;
@@ -58,6 +59,7 @@ async function ensureTables(db) {
 
 function normalizeCohort(value) {
   const key = String(value || '').trim().toUpperCase();
+  if (key === 'PRIME_100') return 'PRIME100';
   return key === 'FOUNDER' || key === 'PRIME100' ? key : null;
 }
 
@@ -213,20 +215,27 @@ async function cohortForUser(db, userId) {
      LIMIT 1`,
     [userId]
   );
-  if (signed.rows[0]) return signed.rows[0].cohort_type;
+  if (signed.rows[0]) return normalizeCohort(signed.rows[0].cohort_type) || signed.rows[0].cohort_type;
   const pending = await db.query(
     `SELECT cohort_type
      FROM cohort_invites
-     WHERE status = 'PENDING'
+     WHERE status IN ('PENDING', 'CLAIMED')
        AND (
          invited_by_user_id = $1
          OR LOWER(invited_email) = LOWER((SELECT email FROM users WHERE id = $1))
+         OR (
+           status = 'CLAIMED'
+           AND id::text = (
+             SELECT to_jsonb(u) -> 'invite_metadata' ->> 'cohortInviteId'
+             FROM users u WHERE u.id = $1
+           )
+         )
        )
      ORDER BY CASE cohort_type WHEN 'FOUNDER' THEN 0 ELSE 1 END, id DESC
      LIMIT 1`,
     [userId]
   );
-  if (pending.rows[0]) return pending.rows[0].cohort_type;
+  if (pending.rows[0]) return normalizeCohort(pending.rows[0].cohort_type) || pending.rows[0].cohort_type;
   return userCohortFromMeta(row.invite_metadata);
 }
 
@@ -244,8 +253,9 @@ async function hasSigned(db, userId, cohort) {
   return result.rows.length > 0;
 }
 
-async function ensureReservedInvite(db, userId, cohort) {
+async function ensureReservedInvite(db, userId, requestedCohort) {
   await ensureTables(db);
+  const cohort = normalizeCohort(requestedCohort) || requestedCohort;
   const user = await db.query('SELECT email, name FROM users WHERE id = $1', [userId]);
   if (!user.rows[0] || !user.rows[0].email) {
     const error = new Error('Account not found.');
@@ -254,14 +264,36 @@ async function ensureReservedInvite(db, userId, cohort) {
   }
   const email = String(user.rows[0].email).trim().toLowerCase();
   const existing = await db.query(
-    `SELECT id, code, status
-     FROM cohort_invites
-     WHERE cohort_type = $1
-       AND status = 'PENDING'
-       AND LOWER(invited_email) = LOWER($2)
-     ORDER BY id DESC
+    `SELECT i.id, i.code, i.status
+     FROM cohort_invites i
+     WHERE (CASE WHEN UPPER(i.cohort_type) = 'PRIME_100' THEN 'PRIME100' ELSE i.cohort_type END) = $1
+       AND i.status IN ('PENDING', 'CLAIMED')
+       AND (
+         LOWER(i.invited_email) = LOWER($2)
+         OR (
+           i.status = 'CLAIMED'
+           AND i.id::text = (
+             SELECT to_jsonb(u) -> 'invite_metadata' ->> 'cohortInviteId'
+             FROM users u WHERE u.id = $3
+           )
+         )
+       )
+       AND (
+         i.status <> 'CLAIMED'
+         OR NOT EXISTS (
+           SELECT 1 FROM users other
+           WHERE other.id <> $3
+             AND to_jsonb(other) -> 'invite_metadata' ->> 'cohortInviteId' = i.id::text
+         )
+       )
+     ORDER BY
+       CASE WHEN i.id::text = (
+         SELECT to_jsonb(u) -> 'invite_metadata' ->> 'cohortInviteId'
+         FROM users u WHERE u.id = $3
+       ) THEN 0 ELSE 1 END,
+       i.id DESC
      LIMIT 1`,
-    [cohort, email]
+    [cohort, email, userId]
   );
   if (existing.rows[0]) return existing.rows[0];
   const signed = await db.query(
@@ -318,6 +350,7 @@ async function signInvite(db, {
       [code]
     );
     const invite = inviteResult.rows[0];
+    if (invite) invite.cohort_type = normalizeCohort(invite.cohort_type) || invite.cohort_type;
     if (!invite || invite.status === 'EXPIRED' || invite.status === 'REVOKED') {
       const error = new Error('This invite code is not active.');
       error.status = 404;

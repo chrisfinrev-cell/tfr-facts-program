@@ -7,6 +7,15 @@ const {
   dispatchSignedAgreementCopies
 } = require('./emailService');
 const { ensureTables } = require('./store');
+const { normalizeCohortName } = require('../../lib/cohortNormalization');
+
+function claimedInviteId(raw) {
+  let meta = raw;
+  if (typeof raw === 'string') {
+    try { meta = JSON.parse(raw); } catch (_err) { meta = {}; }
+  }
+  return meta && meta.cohortInviteId != null ? String(meta.cohortInviteId) : null;
+}
 
 function toSignedAtIso(value) {
   if (value instanceof Date && !Number.isNaN(value.getTime())) {
@@ -59,13 +68,17 @@ async function requireSignedCohortGate(pool, userId) {
         OR id IN (
           SELECT invite_id FROM cohort_agreements_signed WHERE user_id = $1
         )
+        OR (
+          status = 'CLAIMED'
+          AND id::text = $3
+        )
      ORDER BY created_at DESC
      LIMIT 1`,
-    [id, row.email]
+    [id, row.email, claimedInviteId(row.invite_metadata)]
   );
 
   let needsGate = invRes.rowCount > 0;
-  let cohort = invRes.rows[0] ? invRes.rows[0].cohort_type : null;
+  let cohort = invRes.rows[0] ? normalizeCohortName(invRes.rows[0].cohort_type) : null;
   if (!needsGate) {
     const meta = row.invite_metadata && typeof row.invite_metadata === 'object'
       ? row.invite_metadata
@@ -111,14 +124,14 @@ async function requireSignedCohortGate(pool, userId) {
     allowed: true,
     ok: true,
     required: true,
-    cohort: signedRes.rows[0].cohort_type || cohort
+    cohort: normalizeCohortName(signedRes.rows[0].cohort_type) || cohort
   };
 }
 
 async function handleSendCohortInvite(pool, req) {
   await ensureTables(pool);
   const body = req.body || {};
-  const cohortType = String(body.cohortType || body.cohort || body.cohort_type || '').trim().toUpperCase();
+  const cohortType = normalizeCohortName(String(body.cohortType || body.cohort || body.cohort_type || '').trim().toUpperCase());
   const recipientEmail = String(body.recipientEmail || body.email || '').trim().toLowerCase();
   const recipientName = String(body.recipientName || body.name || '').trim() || null;
   if ((cohortType !== 'FOUNDER' && cohortType !== 'PRIME100') || !recipientEmail) {
@@ -133,6 +146,10 @@ async function handleSendCohortInvite(pool, req) {
     return { status: 409, json: { error: `${cohortType} seat cap (${cap}) has already been reached.` } };
   }
   const code = (body.customCode && String(body.customCode).trim().toUpperCase()) || generateInviteCode(cohortType);
+  const { isLaunchInviteCode, LAUNCH_INVITE_ERROR } = require('../../lib/inviteCodes');
+  if (isLaunchInviteCode(code)) {
+    return { status: 400, json: { error: LAUNCH_INVITE_ERROR } };
+  }
   const expiresDays = body.expiresInDays && Number(body.expiresInDays) > 0 ? Number(body.expiresInDays) : 14;
   const insertRes = await pool.query(
     `INSERT INTO cohort_invites (
@@ -183,7 +200,7 @@ async function handleGetCohortInvite(pool, codeParam) {
     return { status: 404, json: { error: 'Invite code not found.' } };
   }
   const invite = invRes.rows[0];
-  const cohortType = invite.cohort_type;
+  const cohortType = normalizeCohortName(invite.cohort_type);
   const cap = cohortType === 'FOUNDER' ? 10 : 100;
   const countRes = await pool.query(
     `SELECT COUNT(*)::int AS cnt FROM cohort_agreements_signed WHERE cohort_type = $1`,
@@ -295,6 +312,7 @@ async function handleSignCohortInvite(pool, req) {
       };
     }
     const invite = inviteRes.rows[0];
+    invite.cohort_type = normalizeCohortName(invite.cohort_type);
     if (invite.status === 'REVOKED' || (invite.expires_at && new Date(invite.expires_at) < new Date())) {
       await client.query('ROLLBACK');
       return {
