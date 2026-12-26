@@ -86,6 +86,23 @@ router.get('/mine', async (req, res) => {
   }
 });
 
+router.get('/admin/packets', async (req, res) => {
+  const { applyPrivateCache } = require('../../lib/privateCache');
+  applyPrivateCache(res);
+  const id = req.session && req.session.userId;
+  if (!id) return res.status(401).json({ error: 'Unauthorized. Please log in.' });
+  try {
+    const db = getDb(req);
+    const allowed = await userCanOpenAdmin(db, id);
+    if (!allowed) return res.status(403).json({ error: 'Forbidden: Admin access required.' });
+    const { listAdminCohortInvites } = require('./adminList');
+    return res.json({ success: true, invites: await listAdminCohortInvites(db) });
+  } catch (err) {
+    console.error('[cohort-invites] admin list failed:', err && err.code ? err.code : 'unknown error');
+    return res.status(500).json({ success: false, error: 'Could not load cohort packet invites.' });
+  }
+});
+
 router.get('/:code', async (req, res) => {
   try {
     const db = getDb(req);
