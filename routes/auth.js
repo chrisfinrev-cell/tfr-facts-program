@@ -726,7 +726,8 @@ router.post('/signup', async (req, res) => {
     let pendingCohort = null;
     const launch = require('../lib/inviteCodes');
     if (suppliedInvite && launch.isLaunchInviteCode(suppliedInvite)) {
-      return res.status(400).json({ code: 'INVITE_RESERVED_FOR_LAUNCH', error: launch.LAUNCH_INVITE_ERROR });
+      // Official launch codes use their own toggle and never enter the beta flow.
+      return require('../modules/mod_official_launch/signup').signup(req, res, pool, suppliedInvite);
     }
     if (suppliedInvite) {
       const sharedInvite = await findInviteCode(pool, suppliedInvite);

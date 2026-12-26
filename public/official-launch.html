@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Official Launch Signup — FACTS</title>
+  <style>
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; min-height: 100vh; background: #0a0f1a; color: #f1f5f9; font-family: "Segoe UI", system-ui, sans-serif; line-height: 1.5; padding: 40px 16px 100px; }
+    main { max-width: 480px; margin: 0 auto; background: #111827; border: 1px solid #293548; border-radius: 16px; padding: 32px; }
+    .brand { color: #fbbf24; font-weight: 700; letter-spacing: .12em; text-decoration: none; }
+    h1 { font-size: 1.8rem; line-height: 1.2; margin: 12px 0; }
+    p { color: #cbd5e1; }
+    .field { margin: 18px 0; }
+    label { display: block; font-size: .92rem; margin-bottom: 6px; }
+    input[type=text], input[type=email], input[type=password] { width: 100%; min-height: 46px; padding: 10px 12px; border-radius: 8px; border: 1px solid #475569; background: #0a0f1a; color: #fff; font: inherit; }
+    .check { display: flex; gap: 10px; align-items: flex-start; margin: 18px 0; }
+    .check input { width: 20px; height: 20px; margin: 2px 0 0; flex-shrink: 0; }
+    button { width: 100%; min-height: 48px; border: 0; border-radius: 8px; background: #fbbf24; color: #111827; font: inherit; font-weight: 700; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    :focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
+    .notice { padding: 12px 14px; border-radius: 8px; background: #1f2937; border: 1px solid #475569; color: #e5e7eb; }
+    .notice.open { background: #064e3b; border-color: #047857; }
+    .error { background: #450a0a; border-color: #b91c1c; color: #fee2e2; }
+    .retry { margin-top: 10px; background: transparent; color: #fbbf24; border: 1px solid #475569; }
+    .hint { font-size: .82rem; color: #a1a1aa; margin: 5px 0 0; }
+    a { color: #fbbf24; }
+    .links { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 24px; font-size: .9rem; }
+    @media (max-width: 480px) { body { padding: 16px 12px 100px; } main { padding: 22px 18px; } h1 { font-size: 1.55rem; } }
+  </style>
+</head>
+<body>
+<main>
+  <a class="brand" href="/">FACTS</a>
+  <h1>Official Launch Signup</h1>
+  <p>Create your account with an official launch code.</p>
+  <div id="status" class="notice" role="status" aria-live="polite">Checking official launch availability…</div>
+  <button type="button" id="retry" class="retry" hidden>Try again</button>
+  <div id="error" class="notice error" role="alert" hidden></div>
+
+  <form id="signup-form">
+    <div class="field">
+      <label for="invite-code">Official launch code</label>
+      <input id="invite-code" name="invite_code" type="text" placeholder="FIN-REV-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" required maxlength="64">
+    </div>
+    <div class="field">
+      <label for="name">Name (optional)</label>
+      <input id="name" name="name" type="text" autocomplete="name" maxlength="255">
+    </div>
+    <div class="field">
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" autocomplete="email" required maxlength="255">
+    </div>
+    <div class="field">
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="new-password" minlength="10" required aria-describedby="password-help">
+      <p id="password-help" class="hint">At least 10 characters, including a letter and a number.</p>
+    </div>
+    <div class="field">
+      <label for="confirm-password">Confirm password</label>
+      <input id="confirm-password" name="confirm-password" type="password" autocomplete="new-password" required>
+    </div>
+    <label class="check">
+      <input id="disclaimer" type="checkbox" required>
+      <span>I acknowledge that FACTS is an educational platform and is not a bank, RIA, or broker-dealer.</span>
+    </label>
+    <button id="submit" type="submit" disabled>Create Account</button>
+  </form>
+  <div class="links">
+    <a href="/login.html">Already have an account? Log in</a>
+    <a href="/signup.html">Have a beta code?</a>
+  </div>
+</main>
+<script>
+(function () {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const params = new URLSearchParams(window.location.search);
+  const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+  $('invite-code').value = (params.get('code') || params.get('invite') || params.get('ref') || hash.get('code') || '').trim();
+  let enabled = false;
+  let submitting = false;
+
+  function error(message) {
+    $('error').textContent = message;
+    $('error').hidden = !message;
+  }
+
+  function controls() {
+    $('submit').disabled = !enabled || submitting;
+    $('submit').textContent = submitting ? 'Creating account…' : 'Create Account';
+  }
+
+  async function loadStatus() {
+    $('retry').hidden = true;
+    try {
+      const response = await fetch('/api/mod_official_launch/status', { cache: 'no-store', credentials: 'same-origin' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Could not check official launch availability.');
+      enabled = data.enabled === true;
+      $('status').className = 'notice' + (enabled ? ' open' : '');
+      $('status').textContent = enabled
+        ? 'Official launch signup is open.'
+        : 'Official launch signup is not open yet. Your launch code has not been used.';
+      if (!enabled) $('retry').hidden = false;
+    } catch (err) {
+      enabled = false;
+      $('status').className = 'notice error';
+      $('status').textContent = 'Could not check official launch availability. Please try again.';
+      $('retry').hidden = false;
+    }
+    controls();
+  }
+
+  $('retry').addEventListener('click', () => { error(''); loadStatus(); });
+
+  $('signup-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (submitting) return;
+    error('');
+    const password = $('password').value;
+    if (password.length < 10 || !/[a-zA-Z]/.test(password) || !/[0-9]/.test(password)) {
+      error('Password must be at least 10 characters and include a letter and a number.');
+      return;
+    }
+    if (password !== $('confirm-password').value) {
+      error('Passwords do not match.');
+      return;
+    }
+    submitting = true;
+    controls();
+    try {
+      const response = await fetch('/api/mod_official_launch/signup', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          invite_code: $('invite-code').value.trim(),
+          name: $('name').value.trim(),
+          email: $('email').value.trim(),
+          password: password,
+          disclaimer_accepted: $('disclaimer').checked
+        })
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.success) {
+        if (data.code === 'INVITE_RESERVED_FOR_LAUNCH') await loadStatus();
+        throw new Error(data.error || 'Could not create your account. Please try again.');
+      }
+      try { sessionStorage.removeItem('facts_pending_invite'); } catch (_) {}
+      fetch('/api/mod_affiliate/on-register', {
+        method: 'POST',
+        credentials: 'same-origin',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: data.userId })
+      }).catch(() => {});
+      window.location.href = data.redirect || '/phase-zero';
+    } catch (err) {
+      error(err instanceof TypeError ? 'Could not connect to the server. Please try again.' : err.message);
+      submitting = false;
+      controls();
+    }
+  });
+
+  loadStatus();
+})();
+</script>
+</body>
+</html>
