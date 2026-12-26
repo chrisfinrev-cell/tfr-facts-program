@@ -141,6 +141,9 @@ describe('inactive free account cleanup job', () => {
     const client = {
       async query(sql, params) {
         const text = String(sql);
+        if (text.includes('/* invited-beta-cleanup */')) {
+          return { rows: [], rowCount: 0 };
+        }
         if (/DELETE FROM users WHERE id = \$1/i.test(text)) {
           deleted.push(params[0]);
           return { rowCount: 1, rows: [] };
