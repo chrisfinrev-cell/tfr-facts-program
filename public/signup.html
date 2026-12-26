@@ -587,6 +587,25 @@
                 .catch(function () {});
         }
 
+        // Show official launch instructions only while an administrator has enabled it.
+        fetch('/api/mod_official_launch/status', { cache: 'no-store' })
+            .then(function (res) { return res.ok ? res.json() : null; })
+            .then(function (data) {
+                if (!data || data.enabled !== true) return;
+                var help = document.getElementById('invite-code-help');
+                if (!help) return;
+                help.appendChild(document.createTextNode(' Official launch codes are now active. '));
+                var link = document.createElement('a');
+                var current = document.getElementById('invite-code').value.trim();
+                link.href = '/official-launch' + (current ? '?code=' + encodeURIComponent(current) : '');
+                link.textContent = 'Use a FIN-REV-* code for official launch signup';
+                link.style.color = 'inherit';
+                link.style.textDecoration = 'underline';
+                help.appendChild(link);
+                help.appendChild(document.createTextNode('.'));
+            })
+            .catch(function () {});
+
         var noticeCode = inviteParam || refCode;
         if (noticeCode) {
             fetch('/api/auth/invite-context?code=' + encodeURIComponent(noticeCode))

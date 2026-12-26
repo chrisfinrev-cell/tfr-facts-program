@@ -453,4 +453,34 @@ INSERT INTO categories (slug, name, sort_order) VALUES
   ('legacy', 'Legacy', 6)
 ON CONFLICT (slug) DO NOTHING;
 
+-- Official launch codes: separate toggle, redemption history, and admin audit.
+-- Existing FIN-REV-* codes remain in their original invite tables.
+CREATE SCHEMA IF NOT EXISTS mod_official_launch;
+CREATE TABLE IF NOT EXISTS mod_official_launch.settings (
+  id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  updated_at TIMESTAMPTZ,
+  updated_by VARCHAR(255)
+);
+INSERT INTO mod_official_launch.settings (id, enabled)
+VALUES (1, FALSE) ON CONFLICT (id) DO NOTHING;
+CREATE TABLE IF NOT EXISTS mod_official_launch.redemptions (
+  id SERIAL PRIMARY KEY,
+  source_table VARCHAR(32) NOT NULL,
+  source_id TEXT NOT NULL,
+  code VARCHAR(64) NOT NULL,
+  user_id INTEGER NOT NULL,
+  user_email VARCHAR(255) NOT NULL,
+  redeemed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (source_table, source_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS mod_official_launch.admin_events (
+  id SERIAL PRIMARY KEY,
+  action VARCHAR(32) NOT NULL,
+  admin_user_id INTEGER,
+  admin_email VARCHAR(255),
+  details JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 COMMIT;

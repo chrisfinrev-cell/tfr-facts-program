@@ -140,7 +140,7 @@ function applyPhaseZeroNavigationGate(app, db) {
   // must finish onboarding (login/signup land here via redirect).
   var PZ_BYPASS_PATHS = [
     '/', '/index.html', '/login', '/login.html', '/signup', '/signup.html',
-    '/admin', '/admin.html',
+    '/admin', '/admin.html', '/admin/official-launch', '/official-launch', '/official-launch.html',
     '/bleed-calculator', '/stolen-calculator', '/facts-funnel', '/forensic-scan',
     '/phase-zero', '/phase-zero.html', '/phase-zero-widget.js',
     '/lockout', '/lockout.html',

@@ -43,6 +43,7 @@ Express.js + PostgreSQL (Neon) + vanilla JS frontend, served as static HTML from
 - `mod_shopping.prices` — normalized price entries (store_id, product_id, price DECIMAL, unit, upc, contribution_type, purchased_at, created_at — set server-side).
 - `mod_shopping.sweep_history` — bucket sweep records (bucket, amount_cents, trip_savings_cents, store_id).
 - `mod_shopping.receipt_scans` — receipt image scan records (r2_key, image_url, parsed_items JSONB, total_cents, purchase_date, item_count).
+- `mod_official_launch.settings`, `mod_official_launch.redemptions`, `mod_official_launch.admin_events` — official launch toggle (default off), FIN-REV-* redemptions, and admin audit. Existing codes remain in their original tables. See `docs/official-launch-codes.md`.
 - Dozens of domain tables (debts, brokerage, household, gamification, etc.) — see MODULES.md.
 
 ## External integrations

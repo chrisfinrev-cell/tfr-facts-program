@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Official Launch Codes — FACTS Admin</title>
+  <style>
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; background: #0a0f1a; color: #f1f5f9; font-family: "Segoe UI", system-ui, sans-serif; line-height: 1.5; }
+    main { max-width: 1180px; margin: 0 auto; padding: 28px 24px 60px; }
+    a { color: #fbbf24; }
+    header { margin-bottom: 24px; }
+    h1 { font-size: 2rem; margin: 10px 0 6px; }
+    h2 { font-size: 1.2rem; margin: 0 0 10px; }
+    p { margin: 6px 0; }
+    .muted { color: #a1a1aa; font-size: .92rem; }
+    section { background: #111827; border: 1px solid #293548; border-radius: 14px; padding: 22px; margin-bottom: 20px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+    .actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    button, input, select { font: inherit; min-height: 44px; border-radius: 8px; }
+    button { cursor: pointer; padding: 9px 16px; border: 1px solid #475569; background: #1f2937; color: #f8fafc; font-weight: 600; }
+    button:hover:not(:disabled) { border-color: #fbbf24; }
+    button.primary { background: #fbbf24; border-color: #fbbf24; color: #111827; }
+    button.danger { color: #fecaca; border-color: #7f1d1d; background: transparent; }
+    button:disabled, input:disabled, select:disabled { opacity: .5; cursor: not-allowed; }
+    input, select { background: #0a0f1a; color: #f1f5f9; border: 1px solid #475569; padding: 8px 12px; max-width: 100%; }
+    input[type=number] { width: 100px; }
+    :focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
+    label { font-size: .9rem; color: #cbd5e1; }
+    .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: .8rem; font-weight: 700; background: #374151; color: #e5e7eb; white-space: nowrap; }
+    .on, .ACTIVE { background: #064e3b; color: #6ee7b7; }
+    .USED { background: #1e3a8a; color: #bfdbfe; }
+    .REVOKED, .EXPIRED { background: #450a0a; color: #fecaca; }
+    .ASSIGNED { background: #422006; color: #fde68a; }
+    .stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 20px; }
+    .stat { background: #111827; border: 1px solid #293548; border-radius: 12px; padding: 16px; }
+    .stat strong { display: block; font-size: 1.7rem; }
+    .message { padding: 12px 16px; border-radius: 8px; margin-bottom: 18px; background: #064e3b; border: 1px solid #047857; }
+    .message.error { background: #450a0a; border-color: #b91c1c; color: #fee2e2; }
+    .table-wrap { overflow-x: auto; margin-top: 16px; }
+    table { width: 100%; border-collapse: collapse; text-align: left; font-size: .9rem; }
+    th, td { padding: 12px 10px; border-bottom: 1px solid #293548; vertical-align: top; overflow-wrap: anywhere; }
+    th { color: #a1a1aa; font-weight: 600; white-space: nowrap; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #fde68a; }
+    td button { margin: 0 4px 4px 0; padding: 6px 10px; font-size: .82rem; }
+    .filters { margin-top: 18px; }
+    #search { flex: 1; min-width: 180px; }
+    @media (max-width: 700px) {
+      main { padding: 18px 12px 40px; }
+      h1 { font-size: 1.55rem; }
+      section { padding: 16px; }
+      .stats { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+      .stat { padding: 12px; }
+      .stat:last-child { grid-column: 1 / -1; }
+      table, tbody, tr, td { display: block; width: 100%; }
+      thead { display: none; }
+      tbody tr { border: 1px solid #293548; border-radius: 10px; margin-bottom: 12px; padding: 6px 10px; }
+      td { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 0; text-align: right; }
+      td::before { content: attr(data-label); color: #a1a1aa; text-align: left; flex: 0 0 34%; }
+      td > span { min-width: 0; }
+      td.empty { display: block; text-align: left; }
+      td.empty::before { content: none; }
+      .filters { align-items: stretch; }
+      #search { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <a href="/admin">← Back to Admin</a>
+    <h1>Official Launch Codes</h1>
+    <p class="muted">Manage <code>FIN-REV-*</code> codes for official launch signup. These codes are separate from Founder and Prime 100 beta codes.</p>
+  </header>
+
+  <div id="message" class="message" role="status" aria-live="polite" hidden></div>
+  <div id="load-error" class="message error" role="alert" hidden>
+    <span id="load-error-text"></span>
+    <button type="button" id="retry">Try again</button>
+  </div>
+
+  <section aria-labelledby="toggle-title">
+    <div class="row">
+      <div>
+        <h2>Official launch signup <span id="launch-status" class="badge">Loading…</span></h2>
+        <p id="launch-description" class="muted">Checking the current launch setting…</p>
+        <p id="launch-updated" class="muted"></p>
+      </div>
+      <button type="button" id="launch-toggle" role="switch" aria-checked="false" aria-label="Official launch signup" class="primary" disabled>Enable launch codes</button>
+    </div>
+    <p class="muted" style="margin-top:14px;">Signup page: <a href="/official-launch" target="_blank" rel="noopener">/official-launch</a></p>
+  </section>
+
+  <div class="stats" aria-label="Launch code counts">
+    <div class="stat"><span class="muted">Total</span><strong id="count-total">—</strong></div>
+    <div class="stat"><span class="muted">Available</span><strong id="count-available">—</strong></div>
+    <div class="stat"><span class="muted">Assigned</span><strong id="count-assigned">—</strong></div>
+    <div class="stat"><span class="muted">Used</span><strong id="count-used">—</strong></div>
+    <div class="stat"><span class="muted">Inactive</span><strong id="count-inactive">—</strong></div>
+  </div>
+
+  <section aria-labelledby="codes-title">
+    <div class="row">
+      <h2>Launch codes</h2>
+      <form id="generate-form" class="actions">
+        <label for="generate-count">Number of new codes</label>
+        <input id="generate-count" type="number" min="1" max="100" step="1" value="10" required disabled>
+        <button type="submit" id="generate" class="primary" disabled>Generate codes</button>
+      </form>
+    </div>
+    <p class="muted">New codes are single-use. Generating codes does not change the launch setting.</p>
+    <div class="actions filters">
+      <input id="search" type="search" placeholder="Search codes, names, or emails" aria-label="Search launch codes">
+      <select id="filter" aria-label="Filter by status">
+        <option value="">All statuses</option>
+        <option value="ACTIVE">Available</option>
+        <option value="ASSIGNED">Assigned</option>
+        <option value="USED">Used</option>
+        <option value="REVOKED">Revoked</option>
+        <option value="EXPIRED">Expired</option>
+        <option value="BETA_ONLY">Beta cohort only</option>
+      </select>
+      <button type="button" id="refresh">Refresh</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Code</th><th>Status</th><th>Uses</th><th>Assigned to</th><th>Used by</th><th>Actions</th></tr></thead>
+        <tbody id="codes"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section aria-labelledby="history-title">
+    <h2>Official launch redemptions</h2>
+    <p class="muted">New redemptions are recorded here. Earlier usage remains on each code above.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Code</th><th>Account</th><th>Redeemed</th></tr></thead>
+        <tbody id="history"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section aria-labelledby="events-title">
+    <h2>Recent administrator changes</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Change</th><th>Administrator</th><th>Time</th></tr></thead>
+        <tbody id="events"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script>
+(function () {
+  'use strict';
+  const API = '/api/mod_official_launch/admin';
+  const $ = (id) => document.getElementById(id);
+  let data = null;
+  let busy = false;
+
+  async function request(path, method, body) {
+    const options = { method: method || 'GET', credentials: 'same-origin', cache: 'no-store', headers: {} };
+    if (body !== undefined) {
+      options.headers['Content-Type'] = 'application/json';
+      options.body = JSON.stringify(body);
+    }
+    let response;
+    try {
+      response = await fetch(API + path, options);
+    } catch (_) {
+      throw new Error('Could not connect to the server. Check your connection and try again.');
+    }
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const error = new Error(result.error || 'The request failed. Please try again.');
+      error.status = response.status;
+      throw error;
+    }
+    return result;
+  }
+
+  function showMessage(text, error) {
+    $('message').textContent = text;
+    $('message').className = 'message' + (error ? ' error' : '');
+    $('message').hidden = !text;
+  }
+
+  function date(value) {
+    if (!value) return '';
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? '' : d.toLocaleString();
+  }
+
+  function displayStatus(code) {
+    return code.status === 'ACTIVE' && code.assignedEmail ? 'ASSIGNED' : code.status;
+  }
+
+  const labels = {
+    ACTIVE: 'Available', ASSIGNED: 'Assigned', USED: 'Used',
+    REVOKED: 'Revoked', EXPIRED: 'Expired', BETA_ONLY: 'Beta cohort only'
+  };
+
+  function emptyRow(tbody, columns, text) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = columns;
+    td.className = 'empty muted';
+    td.textContent = text;
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+  }
+
+  function addRow(tbody, headings, values) {
+    const tr = document.createElement('tr');
+    values.forEach((value, index) => {
+      const td = document.createElement('td');
+      td.dataset.label = headings[index];
+      const content = document.createElement('span');
+      if (value instanceof Node) content.appendChild(value);
+      else content.textContent = value == null || value === '' ? '—' : String(value);
+      td.appendChild(content);
+      tr.appendChild(td);
+    });
+    tbody.appendChild(tr);
+    return tr;
+  }
+
+  function button(text, className, action) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = text;
+    if (className) b.className = className;
+    b.disabled = busy;
+    b.addEventListener('click', action);
+    return b;
+  }
+
+  async function copy(text, message) {
+    try {
+      await navigator.clipboard.writeText(text);
+      showMessage(message, false);
+    } catch (_) {
+      showMessage('Could not copy automatically. Select and copy the code manually.', true);
+    }
+  }
+
+  function setControls() {
+    const disabled = busy || !data;
+    $('launch-toggle').disabled = disabled;
+    $('generate').disabled = disabled;
+    $('generate-count').disabled = disabled;
+    $('refresh').disabled = busy;
+    document.querySelectorAll('#codes button').forEach((b) => { b.disabled = disabled; });
+  }
+
+  function renderCodes() {
+    const tbody = $('codes');
+    tbody.replaceChildren();
+    if (!data) {
+      emptyRow(tbody, 6, 'Launch codes are unavailable.');
+      return;
+    }
+    const query = $('search').value.trim().toLowerCase();
+    const filter = $('filter').value;
+    const codes = data.codes.filter((c) => {
+      if (filter && displayStatus(c) !== filter) return false;
+      return !query || [c.code, c.assignedName, c.assignedEmail, c.usedBy, c.usedByEmail]
+        .some((v) => String(v || '').toLowerCase().includes(query));
+    });
+    if (!codes.length) {
+      emptyRow(tbody, 6, data.codes.length ? 'No launch codes match these filters.' : 'No official launch codes yet. Generate codes to get started.');
+      return;
+    }
+    codes.forEach((c) => {
+      const code = document.createElement('code');
+      code.textContent = c.code;
+      const codeWrap = document.createElement('span');
+      codeWrap.appendChild(code);
+      if (c.source !== 'invite_codes') {
+        const legacy = document.createElement('small');
+        legacy.className = 'muted';
+        legacy.style.display = 'block';
+        legacy.textContent = 'Legacy record: ' + c.source;
+        codeWrap.appendChild(legacy);
+      }
+      const status = displayStatus(c);
+      const badge = document.createElement('span');
+      badge.className = 'badge ' + status;
+      badge.textContent = labels[status] || status;
+
+      const used = document.createElement('span');
+      used.textContent = c.usedByEmail || (c.usedBy ? 'User ' + c.usedBy : '—');
+      if (c.usedAt) {
+        const when = document.createElement('small');
+        when.className = 'muted';
+        when.style.display = 'block';
+        when.textContent = date(c.usedAt);
+        used.appendChild(when);
+      }
+
+      const actions = document.createElement('span');
+      actions.appendChild(button('Copy', '', () => copy(c.code, 'Copied ' + c.code + '.')));
+      if (c.status === 'ACTIVE') {
+        actions.appendChild(button('Copy link', '', () => copy(
+          window.location.origin + '/official-launch?code=' + encodeURIComponent(c.code),
+          'Copied the signup link for ' + c.code + '.'
+        )));
+      }
+      if (c.source === 'invite_codes' && (c.status === 'ACTIVE' || c.status === 'EXPIRED')) {
+        actions.appendChild(button('Revoke', 'danger', () => {
+          if (!window.confirm('Revoke ' + c.code + '? It will no longer work for signup.')) return;
+          mutate('/codes/' + encodeURIComponent(c.source) + '/' + encodeURIComponent(c.id) + '/revoke',
+            'POST', {}, () => 'Revoked ' + c.code + '.');
+        }));
+      }
+      const assigned = [c.assignedName, c.assignedEmail].filter(Boolean).join(' · ');
+      addRow(tbody, ['Code', 'Status', 'Uses', 'Assigned to', 'Used by', 'Actions'],
+        [codeWrap, badge, c.uses + ' / ' + c.maxUses, assigned, used, actions]);
+    });
+  }
+
+  function render() {
+    const history = $('history');
+    const events = $('events');
+    history.replaceChildren();
+    events.replaceChildren();
+    if (!data) {
+      $('launch-status').textContent = 'Unknown';
+      $('launch-status').className = 'badge';
+      $('launch-description').textContent = 'Refresh to load the current launch setting.';
+      $('launch-updated').textContent = '';
+      ['total', 'available', 'assigned', 'used', 'inactive'].forEach((k) => { $('count-' + k).textContent = '—'; });
+      renderCodes();
+      setControls();
+      return;
+    }
+    const s = data.settings;
+    $('launch-status').textContent = s.enabled ? 'On' : 'Off';
+    $('launch-status').className = 'badge' + (s.enabled ? ' on' : '');
+    $('launch-toggle').setAttribute('aria-checked', String(s.enabled));
+    $('launch-toggle').textContent = s.enabled ? 'Disable launch codes' : 'Enable launch codes';
+    $('launch-toggle').className = s.enabled ? 'danger' : 'primary';
+    $('launch-description').textContent = s.enabled
+      ? 'Valid FIN-REV-* codes can be used to create an official launch account.'
+      : 'FIN-REV-* codes cannot be redeemed. Existing accounts and usage history are preserved.';
+    $('launch-updated').textContent = s.updatedAt
+      ? 'Last changed ' + date(s.updatedAt) + (s.updatedBy ? ' by ' + s.updatedBy : '') + '.'
+      : 'Official launch signup is off by default.';
+
+    const c = data.counts;
+    $('count-total').textContent = c.total;
+    $('count-available').textContent = c.available;
+    $('count-assigned').textContent = c.assigned;
+    $('count-used').textContent = c.used;
+    $('count-inactive').textContent = c.revoked + c.expired + (c.betaOnly || 0);
+
+    data.redemptions.forEach((r) => addRow(history, ['Code', 'Account', 'Redeemed'], [r.code, r.email, date(r.redeemedAt)]));
+    if (!data.redemptions.length) emptyRow(history, 3, 'No official launch redemptions yet.');
+    data.events.forEach((e) => {
+      let change = e.action;
+      if (e.action === 'enabled') change = 'Enabled official launch codes';
+      if (e.action === 'disabled') change = 'Disabled official launch codes';
+      if (e.action === 'generated') change = 'Generated ' + e.details.count + ' launch code' + (e.details.count === 1 ? '' : 's');
+      if (e.action === 'revoked') change = 'Revoked ' + e.details.code;
+      addRow(events, ['Change', 'Administrator', 'Time'], [change, e.adminEmail || '—', date(e.createdAt)]);
+    });
+    if (!data.events.length) emptyRow(events, 3, 'No administrator changes yet.');
+    renderCodes();
+    setControls();
+  }
+
+  async function load() {
+    try {
+      data = await request('');
+      $('load-error').hidden = true;
+    } catch (err) {
+      data = null;
+      $('load-error-text').textContent = err.message + ' ';
+      $('load-error').hidden = false;
+    }
+    render();
+  }
+
+  async function mutate(path, method, body, success) {
+    if (busy) return;
+    busy = true;
+    showMessage('', false);
+    setControls();
+    try {
+      const result = await request(path, method, body);
+      showMessage(success(result), false);
+    } catch (err) {
+      showMessage(err.message, true);
+    }
+    await load();
+    busy = false;
+    render();
+  }
+
+  $('launch-toggle').addEventListener('click', () => {
+    if (!data || busy) return;
+    const enabled = !data.settings.enabled;
+    mutate('/toggle', 'PUT', { enabled }, () => enabled
+      ? 'Official launch codes are enabled.'
+      : 'Official launch codes are disabled. New redemptions are blocked.');
+  });
+
+  $('generate-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const count = Number($('generate-count').value);
+    if (!Number.isInteger(count) || count < 1 || count > 100) {
+      showMessage('Enter a whole number of codes between 1 and 100.', true);
+      return;
+    }
+    mutate('/codes', 'POST', { count }, (r) => 'Generated ' + r.codes.length + ' official launch code' + (r.codes.length === 1 ? '' : 's') + '.');
+  });
+
+  async function refresh() {
+    if (busy) return;
+    busy = true;
+    showMessage('', false);
+    setControls();
+    await load();
+    busy = false;
+    render();
+  }
+  $('refresh').addEventListener('click', refresh);
+  $('retry').addEventListener('click', refresh);
+  $('search').addEventListener('input', renderCodes);
+  $('filter').addEventListener('change', renderCodes);
+  load();
+})();
+</script>
+<script src="/js/facts-logout.js" defer></script>
+</body>
+</html>

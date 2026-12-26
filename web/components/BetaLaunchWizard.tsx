@@ -96,7 +96,35 @@ export const BetaLaunchWizard: React.FC = () => {
     };
   }, [formData.referralCode]);
 
+  const [launchEnabled, setLaunchEnabled] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/mod_official_launch/status', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled) setLaunchEnabled(data?.enabled === true);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const handleNextFromCode = () => {
+    const normalized = formData.referralCode
+      .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+      .replace(/[\u2010-\u2015\u2212]/g, '-')
+      .trim()
+      .toUpperCase()
+      .replace(/[\s_]+/g, '-')
+      .replace(/[^A-Z0-9-]/g, '')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '');
+    if (normalized.startsWith('FIN-REV-')) {
+      window.location.href = '/official-launch?code=' + encodeURIComponent(normalized);
+      return;
+    }
     if (IS_BETA_MODE) {
       setCurrentStep('nda');
     } else {
@@ -216,6 +244,7 @@ export const BetaLaunchWizard: React.FC = () => {
             )}
             <p className="mt-2 text-xs text-slate-400">
               Enter a FOUNDER-* or P100-* beta code.
+              {launchEnabled && ' Official launch codes (FIN-REV-*) are also active.'}
             </p>
           </div>
 

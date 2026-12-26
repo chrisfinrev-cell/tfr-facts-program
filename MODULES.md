@@ -159,6 +159,10 @@ CREATE TABLE IF NOT EXISTS mod_yourmodule.yourdata (
 
 ---
 
+### Official Launch Codes Module
+
+`modules/mod_official_launch/` provides the dedicated Official Launch Codes admin panel at `/admin/official-launch` and API at `/api/mod_official_launch`. The module is mounted so administrators can open the panel; official launch redemption is stored separately and defaults to off. See `docs/official-launch-codes.md`.
+
 ## Core API Contract (Cross-Module Communication)
 
 **Modules MUST NOT do direct cross-schema table joins.**
