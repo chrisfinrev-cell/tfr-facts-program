@@ -135,6 +135,19 @@ router.get('/api/auth/invite-context', async (req, res) => {
   }
 });
 
+async function withSavepoint(client, name, fn) {
+  await client.query(`SAVEPOINT ${name}`);
+  try {
+    const result = await fn();
+    await client.query(`RELEASE SAVEPOINT ${name}`);
+    return result;
+  } catch (err) {
+    await client.query(`ROLLBACK TO SAVEPOINT ${name}`);
+    await client.query(`RELEASE SAVEPOINT ${name}`);
+    throw err;
+  }
+}
+
 // --- 1. POST /api/auth/register-beta ---
 router.post('/api/auth/register-beta', async (req, res) => {
   const { email, password, inviteCode, name, fullName, relationshipTag } = req.body || {};
@@ -149,11 +162,47 @@ router.post('/api/auth/register-beta', async (req, res) => {
   if (launch.isLaunchInviteCode(normalizedCode)) {
     return res.status(400).json({ code: 'INVITE_RESERVED_FOR_LAUNCH', error: launch.LAUNCH_INVITE_ERROR });
   }
+  if (typeof email !== 'string' || !email.trim()
+      || typeof password !== 'string' || typeof inviteCode !== 'string') {
+    return res.status(400).json({ error: 'Email, password, and invite code must be valid text values.' });
+  }
+
   let assignedTag = normalizeRelationshipTag(relationshipTag);
   const clientSentTag = relationshipTag != null && String(relationshipTag).trim() !== '';
   const displayNameInput = name || fullName;
 
+  let client = null;
+  let inTransaction = false;
+  let brokenClient = null;
+
+  async function rollback() {
+    if (client && inTransaction) {
+      inTransaction = false;
+      try {
+        await client.query('ROLLBACK');
+      } catch (err) {
+        brokenClient = err;
+      }
+    }
+  }
+
+  function release() {
+    if (client) {
+      const current = client;
+      client = null;
+      current.release(brokenClient || undefined);
+    }
+  }
+
+  async function rejectRedemption() {
+    await rollback();
+    release();
+    return res.status(400).json({ error: INVALID_INVITE_ERROR });
+  }
+
   try {
+    let masterCode = null;
+    let referralQuotaUserId = null;
     let referrerId = null;
     let claimedInvite = null;
     let affiliateCode = null;
@@ -248,10 +297,8 @@ router.post('/api/auth/register-beta', async (req, res) => {
       );
 
       if (masterCodeRes.rows.length > 0) {
-        await db.query('UPDATE beta_codes SET uses_count = uses_count + 1 WHERE id = $1', [
-          masterCodeRes.rows[0].id
-        ]);
-        affiliateCode = masterCodeRes.rows[0].code;
+        masterCode = masterCodeRes.rows[0];
+        affiliateCode = masterCode.code;
       } else {
         // C) User referral code lineage — closed while beta is admin-invite only.
         const betaInviteOnly = String(process.env.BETA_INVITE_ONLY || 'true').toLowerCase() !== 'false';
@@ -290,10 +337,7 @@ router.post('/api/auth/register-beta', async (req, res) => {
           referredByCode = userCodeRes.rows[0].referral_code;
           affiliateCode = normalizedCode;
           inviterRelationshipTag = normalizeRelationshipTag(userCodeRes.rows[0].relationship_tag);
-          await db.query(
-            'UPDATE users SET monthly_invites_remaining = monthly_invites_remaining - 1 WHERE id = $1',
-            [referrerId]
-          );
+          referralQuotaUserId = referrerId;
         }
       }
     }
@@ -349,9 +393,19 @@ router.post('/api/auth/register-beta', async (req, res) => {
       (claimedInvite && claimedInvite.sent_to_name) ||
       null;
 
+    // Schema checks run before the registration transaction begins.
+    if (claimedCohort) {
+      await require('../lib/cohortNormalization').ensureClaimedCohortStatus(db);
+    }
+
+    client = await db.connect();
+    await client.query('BEGIN');
+    inTransaction = true;
+    const tx = client;
+
     let newUserRes;
     try {
-      newUserRes = await db.query(
+      newUserRes = await withSavepoint(tx, 'registration_user', () => tx.query(
         `INSERT INTO users (
             email, name, password_hash, referral_code, referrer_id, is_beta_tester,
             affiliate_code, referred_by_code, affiliate_tier, invite_metadata, relationship_tag,
@@ -373,46 +427,71 @@ router.post('/api/auth/register-beta', async (req, res) => {
           forceExcluded,
           forceExcluded ? 0 : 5
         ]
-      );
+      ));
     } catch (columnErr) {
+      if (!columnErr || columnErr.code !== '42703') throw columnErr;
       console.warn('Attribution columns missing; inserting base user row.', columnErr.message);
-      newUserRes = await db.query(
+      newUserRes = await withSavepoint(tx, 'registration_base_user', () => tx.query(
         `INSERT INTO users (email, name, password_hash, referral_code, referrer_id, is_beta_tester)
          VALUES ($1, $2, $3, $4, $5, TRUE)
          RETURNING id, email, nda_accepted_at`,
         [emailLower, displayName, passwordHash, newUserReferralCode, storedReferrerId]
-      );
+      ));
     }
 
     const newUser = newUserRes.rows[0];
 
     if (sharedInvite) {
-      const redeemed = await redeemInviteCode(db, sharedInvite.code, newUser.id);
-      if (!redeemed) {
-        return res.status(400).json({ error: INVALID_INVITE_ERROR });
-      }
+      const redeemed = await redeemInviteCode(tx, sharedInvite.code, newUser.id);
+      if (!redeemed) return await rejectRedemption();
     }
 
     if (claimedInvite) {
-      await db.query(
+      const redeemed = await tx.query(
         `UPDATE beta_invites
          SET uses_count = uses_count + 1,
              claimed_by_user_id = COALESCE(claimed_by_user_id, $2),
              claimed_at = COALESCE(claimed_at, NOW())
-         WHERE id = $1`,
+         WHERE id = $1
+           AND uses_count < max_uses
+           AND (claimed_by_user_id IS NULL OR max_uses > 1)
+         RETURNING id`,
         [claimedInvite.id, newUser.id]
       );
+      if (!redeemed.rows.length) return await rejectRedemption();
     }
 
     if (claimedCohort) {
-      const bound = await bindCohortInviteToUser(db, claimedCohort.row.id, newUser.id, emailLower);
-      if (!bound) {
-        return res.status(400).json({ error: INVALID_INVITE_ERROR });
-      }
+      const bound = await bindCohortInviteToUser(
+        tx, claimedCohort.row.id, newUser.id, emailLower, { schemaReady: true }
+      );
+      if (!bound) return await rejectRedemption();
+    }
+
+    if (masterCode) {
+      const redeemed = await tx.query(
+        `UPDATE beta_codes
+            SET uses_count = uses_count + 1
+          WHERE id = $1 AND uses_count < max_uses
+          RETURNING id`,
+        [masterCode.id]
+      );
+      if (!redeemed.rows.length) return await rejectRedemption();
+    }
+
+    if (referralQuotaUserId) {
+      const redeemed = await tx.query(
+        `UPDATE users
+            SET monthly_invites_remaining = monthly_invites_remaining - 1
+          WHERE id = $1 AND monthly_invites_remaining > 0
+          RETURNING id`,
+        [referralQuotaUserId]
+      );
+      if (!redeemed.rows.length) return await rejectRedemption();
     }
 
     try {
-      await db.query(
+      await withSavepoint(tx, 'registration_profile', () => tx.query(
         `INSERT INTO user_profiles (user_id, display_name, preferences)
          VALUES ($1, $2, $3::jsonb)
          ON CONFLICT (user_id) DO UPDATE
@@ -424,32 +503,41 @@ router.post('/api/auth/register-beta', async (req, res) => {
           displayName,
           JSON.stringify({ invite: inviteMetadata || {}, affiliate_tier: affiliateTier })
         ]
-      );
+      ));
     } catch (_) {
       // user_profiles optional
     }
 
     try {
-      const { isAdminIncomeBlockedUser } = require('../config/adminIncomePolicy');
-      const roleRes = await db.query(
-        `SELECT is_admin, is_creator, email, affiliate_tier, is_affiliate_disabled, income_programs_blocked
-         FROM users WHERE id = $1`,
-        [newUser.id]
-      );
-      const eligible =
-        !forceExcluded &&
-        isAffiliateEligible(roleRes.rows[0]) &&
-        !isAdminIncomeBlockedUser(roleRes.rows[0]);
-      if (eligible) {
-        await db.query(
-          `INSERT INTO affiliate_houses (user_id, house_number, status) VALUES ($1, 1, 'active'), ($1, 2, 'active')
-           ON CONFLICT (user_id, house_number) DO NOTHING`,
+      await withSavepoint(tx, 'registration_affiliate_houses', async () => {
+        const { isAdminIncomeBlockedUser } = require('../config/adminIncomePolicy');
+        const roleRes = await tx.query(
+          `SELECT is_admin, is_creator, email, affiliate_tier, is_affiliate_disabled, income_programs_blocked
+           FROM users WHERE id = $1`,
           [newUser.id]
         );
-      }
+        const eligible =
+          !forceExcluded &&
+          isAffiliateEligible(roleRes.rows[0]) &&
+          !isAdminIncomeBlockedUser(roleRes.rows[0]);
+        if (eligible) {
+          await tx.query(
+            `INSERT INTO affiliate_houses (user_id, house_number, status) VALUES ($1, 1, 'active'), ($1, 2, 'active')
+             ON CONFLICT (user_id, house_number) DO NOTHING`,
+            [newUser.id]
+          );
+        }
+      });
     } catch (houseErr) {
       console.warn('affiliate_houses bootstrap skipped:', houseErr.message);
     }
+
+    const committed = await tx.query('COMMIT');
+    inTransaction = false;
+    if (committed.command !== 'COMMIT') {
+      throw new Error('Registration transaction did not commit.');
+    }
+    release();
 
     req.session.userId = newUser.id;
     req.session.ndaAcceptedAt = newUser.nda_accepted_at;
@@ -484,8 +572,13 @@ router.post('/api/auth/register-beta', async (req, res) => {
       requiresNda: !newUser.nda_accepted_at
     });
   } catch (err) {
+    await rollback();
+    release();
     console.error('Beta registration error:', err);
     return res.status(500).json({ error: 'Internal server error during registration.' });
+  } finally {
+    await rollback();
+    release();
   }
 });
 
