@@ -526,14 +526,16 @@ test('failed protection lookups and blocked deletions retain accounts and roll b
   try {
     await pool.query('INSERT INTO cleanup_blocker VALUES ($1)', [first.id]);
     const blocked = await call();
-    assert.strictEqual(blocked.status, 500, JSON.stringify(blocked.data));
-    assert.strictEqual(blocked.data.failed, 1);
+    assert.strictEqual(blocked.status, 200, JSON.stringify(blocked.data));
+    assert.strictEqual(blocked.data.deleted, 0);
+    assert.strictEqual(blocked.data.kept, 1);
     assert.ok(await exists(first));
     assert.strictEqual((await pool.query('SELECT 1 FROM orphan_pool WHERE user_id=$1', [first.id])).rowCount, 1);
     assert.strictEqual((await pool.query(`SELECT 1 FROM mod_cron.items WHERE job='inactive-account-cleanup'`)).rowCount, 0);
   } finally {
     await pool.query('DROP TABLE cleanup_blocker');
   }
+  await nextDayCleanup();
 
   fault = { match: (sql) => sql.includes('INSERT INTO mod_cron.items') && sql.includes("'completed'") && sql.includes('user_id') };
   const auditFailure = await call();
@@ -624,7 +626,8 @@ test('waived Founders and Prime 100 members with fewer than three lifetime strik
     }
     const three = await user(`three-${cohort}`);
     await governance(three, cohort, 3);
-    removed.push(three);
+    // Governance history is saved data, even when the waiver protection has ended.
+    kept.push(three);
 
     const logged = await user(`logged-${cohort}`);
     await governance(logged, cohort, 0);
@@ -635,7 +638,7 @@ test('waived Founders and Prime 100 members with fewer than three lifetime strik
         [logged.id, `2026-0${i}`, i]
       );
     }
-    removed.push(logged);
+    kept.push(logged);
   }
 
   // Existing unsigned invitation protection remains independent of strikes.
@@ -769,10 +772,13 @@ test('financial records, referral links, and shared ownership retain inactive ac
      VALUES ($1, $2, $1, 1, 'company', 1)`, [company, organic.id]
   );
   await pool.query(`INSERT INTO affiliate_houses (user_id, house_number) VALUES ($1, 1), ($1, 2)`, [organic.id]);
-  const solo = await pool.query(`INSERT INTO households (name, owner_id) VALUES ('Solo', $1) RETURNING id`, [organic.id]);
-  await pool.query('INSERT INTO household_members (household_id, user_id) VALUES ($1, $2)', [solo.rows[0].id, organic.id]);
-  await pool.query(`INSERT INTO workspaces (owner_user_id, name, kind) VALUES ($1, 'Solo', 'PERSONAL')`, [organic.id]);
+  await pool.query(`INSERT INTO workspaces (owner_user_id, name, kind) VALUES ($1, 'Personal Household', 'PERSONAL')`, [organic.id]);
   removed.push(organic);
+
+  const soloOwner = await user('solo-household');
+  const solo = await pool.query(`INSERT INTO households (name, owner_id) VALUES ('Solo', $1) RETURNING id`, [soloOwner.id]);
+  await pool.query('INSERT INTO household_members (household_id, user_id) VALUES ($1, $2)', [solo.rows[0].id, soloOwner.id]);
+  kept.push(soloOwner);
 
   const assigned = await user('organic-assigned');
   const recipient = await affiliate(active);
@@ -858,5 +864,301 @@ test('missing or failed retention checks prevent deletion', async () => {
     assert.strictEqual(result.status, 500, JSON.stringify(result.data));
     assert.ok(await exists(u));
     fault = null;
+  }
+});
+
+test('saved user data in every previously uncovered category retains inactive accounts', async () => {
+  const direct = [
+    'user_benefits_data', 'user_documents', 'audit_items', 'generated_dispute_letters',
+    'import_batches', 'user_annual_calibrations', 'user_reserve_protocol',
+    'affiliate_heartbeats', 'auto_mode_schedules'
+  ];
+  const renamed = [];
+  const created = [];
+  try {
+    for (const table of [...direct, 'household_invites', 'household_fi_calculator']) {
+      const present = (await pool.query('SELECT to_regclass($1) AS oid', [`public.${table}`])).rows[0].oid;
+      if (present) {
+        await pool.query(`ALTER TABLE public.${table} RENAME TO saved_backup_${table}`);
+        renamed.push(table);
+      }
+      if (direct.includes(table)) {
+        await pool.query(`CREATE TABLE public.${table} (
+          id SERIAL PRIMARY KEY,
+          user_id INTEGER REFERENCES public.users(id) ON DELETE CASCADE,
+          content TEXT DEFAULT 'saved'
+        )`);
+      } else if (table === 'household_invites') {
+        await pool.query(`CREATE TABLE public.household_invites (
+          id SERIAL PRIMARY KEY,
+          household_id INTEGER REFERENCES public.households(id) ON DELETE CASCADE,
+          email TEXT, status TEXT DEFAULT 'pending'
+        )`);
+      } else {
+        await pool.query(`CREATE TABLE public.household_fi_calculator (
+          id SERIAL PRIMARY KEY,
+          household_id INTEGER REFERENCES public.households(id) ON DELETE CASCADE,
+          total_monthly_expenses NUMERIC
+        )`);
+      }
+      created.push(table);
+    }
+
+    const kept = [];
+    for (const table of direct) {
+      const u = await user(table);
+      await pool.query(`INSERT INTO public.${table} (user_id) VALUES ($1)`, [u.id]);
+      kept.push(u);
+    }
+    const owner = await user('household-owner', { last_login: new Date() });
+    kept.push(owner);
+    const household = (await pool.query(
+      `INSERT INTO households (name, owner_id) VALUES ('Household', $1) RETURNING id`, [owner.id]
+    )).rows[0].id;
+    const invitee = await user('household-invitee');
+    await pool.query(
+      `INSERT INTO household_invites (household_id, email) VALUES ($1, $2)`,
+      [household, invitee.email.toUpperCase()]
+    );
+    kept.push(invitee);
+
+    const calculatorOwner = await user('household-calculator');
+    const ownHousehold = (await pool.query(
+      `INSERT INTO households (name, owner_id) VALUES ('Calculator', $1) RETURNING id`, [calculatorOwner.id]
+    )).rows[0].id;
+    await pool.query(
+      `INSERT INTO household_fi_calculator (household_id, total_monthly_expenses) VALUES ($1, 500)`,
+      [ownHousehold]
+    );
+    kept.push(calculatorOwner);
+
+    const eligible = await user('no-saved-data');
+    const legacy = await require('../lib/inactiveFreeAccountCleanup').runInactiveFreeAccountCleanup(
+      pool, { execute: false, log() {} }
+    );
+    assert.strictEqual(legacy.errors, 0);
+    assert.deepStrictEqual(legacy.candidatesDetail.map((u) => u.id), [eligible.id]);
+    await verifyRetention(kept, [eligible]);
+    for (const table of direct) {
+      assert.strictEqual((await pool.query(`SELECT COUNT(*)::int AS n FROM public.${table}`)).rows[0].n, 1, table);
+    }
+    assert.strictEqual((await pool.query('SELECT COUNT(*)::int AS n FROM household_invites')).rows[0].n, 1);
+    assert.strictEqual((await pool.query('SELECT COUNT(*)::int AS n FROM household_fi_calculator')).rows[0].n, 1);
+  } finally {
+    for (const table of created.reverse()) await pool.query(`DROP TABLE public.${table} CASCADE`);
+    for (const table of renamed.reverse()) {
+      await pool.query(`ALTER TABLE public.saved_backup_${table} RENAME TO ${table}`);
+    }
+  }
+});
+
+test('unknown related tables retain accounts across schemas and relationship types', async () => {
+  await pool.query(`
+    CREATE SCHEMA cleanup_unknown;
+    CREATE TABLE cleanup_unknown.cascade_data (user_id INTEGER REFERENCES public.users(id) ON DELETE CASCADE);
+    CREATE TABLE cleanup_unknown.null_data (linked INTEGER REFERENCES public.users(id) ON DELETE SET NULL);
+    CREATE TABLE cleanup_unknown.restrict_data (linked INTEGER REFERENCES public.users(id) ON DELETE RESTRICT);
+    CREATE TABLE cleanup_unknown.no_foreign_key (user_id INTEGER);
+    CREATE TABLE cleanup_unknown.email_data (recipient_email TEXT);
+    CREATE TABLE cleanup_unknown.workspace_data (
+      id SERIAL PRIMARY KEY, workspace_id UUID REFERENCES public.workspaces(id) ON DELETE CASCADE
+    );
+    CREATE TABLE cleanup_unknown.profile_link (
+      id SERIAL PRIMARY KEY, account INTEGER REFERENCES public.users(id) ON DELETE CASCADE
+    );
+    CREATE TABLE cleanup_unknown.indirect_data (
+      house_id INTEGER REFERENCES public.affiliate_houses(id) ON DELETE CASCADE
+    );
+    CREATE TABLE cleanup_unknown.implicit_workspace (workspace_id UUID);
+    CREATE TABLE cleanup_unknown.composite_data (
+      house_id INTEGER, user_id INTEGER,
+      FOREIGN KEY (house_id) REFERENCES public.affiliate_houses(id) ON DELETE CASCADE
+    );
+  `);
+  try {
+    const kept = [];
+    async function add(label, fn) {
+      const u = await user(label);
+      await fn(u);
+      kept.push(u);
+    }
+    for (const [table, column] of [
+      ['cascade_data', 'user_id'], ['null_data', 'linked'],
+      ['restrict_data', 'linked'], ['no_foreign_key', 'user_id']
+    ]) {
+      await add(table, (u) => pool.query(`INSERT INTO cleanup_unknown.${table} (${column}) VALUES ($1)`, [u.id]));
+    }
+    await add('email', (u) => pool.query('INSERT INTO cleanup_unknown.email_data VALUES ($1)', [u.email]));
+    for (const table of ['workspace_data', 'implicit_workspace']) {
+      await add(table, async (u) => {
+        const w = await pool.query(
+          `INSERT INTO workspaces (owner_user_id, name, kind)
+           VALUES ($1, 'Personal Household', 'PERSONAL') RETURNING id`, [u.id]
+        );
+        await pool.query(`INSERT INTO cleanup_unknown.${table} (workspace_id) VALUES ($1)`, [w.rows[0].id]);
+      });
+    }
+    await add('indirect', async (u) => {
+      const h = await pool.query(
+        'INSERT INTO affiliate_houses (user_id, house_number) VALUES ($1, 1) RETURNING id', [u.id]
+      );
+      await pool.query('INSERT INTO cleanup_unknown.indirect_data VALUES ($1)', [h.rows[0].id]);
+    });
+    await add('unknown-column-name', (u) => pool.query(
+      'INSERT INTO cleanup_unknown.profile_link (account) VALUES ($1)', [u.id]
+    ));
+
+    const eligible = await user('empty-unknown-tables');
+    await verifyRetention(kept, [eligible]);
+    assert.strictEqual((await pool.query('SELECT COUNT(*)::int AS n FROM cleanup_unknown.cascade_data')).rows[0].n, 1);
+  } finally {
+    await pool.query('DROP SCHEMA cleanup_unknown CASCADE');
+  }
+});
+
+test('only default profile and automatic records are deleted', async () => {
+  const client = await pool.connect();
+  try {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS user_profiles (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        display_name TEXT, preferences JSONB DEFAULT '{}'::jsonb, day_zero_snapshot JSONB
+      );
+      CREATE TABLE IF NOT EXISTS nda_acceptances (
+        id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        nda_version TEXT, accepted_at TIMESTAMPTZ DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS workspace_bucket_configs (
+        workspace_id UUID PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+        nec_pct NUMERIC DEFAULT 50, vel_pct NUMERIC DEFAULT 10, res_pct NUMERIC DEFAULT 10,
+        gro_pct NUMERIC DEFAULT 10, lif_pct NUMERIC DEFAULT 10, leg_pct NUMERIC DEFAULT 10
+      );
+      INSERT INTO categories (slug, name, sort_order) VALUES ('necessities', 'Necessities', 1)
+        ON CONFLICT (slug) DO NOTHING;
+    `);
+  } finally {
+    client.release();
+  }
+  const category = (await pool.query(`SELECT id FROM categories WHERE slug='necessities'`)).rows[0].id;
+  async function defaults(label) {
+    const u = await user(label);
+    await pool.query(
+      `INSERT INTO user_profiles (user_id, display_name, preferences)
+       VALUES ($1, $2, '{"invite":{},"affiliate_tier":null}')`, [u.id, label]
+    );
+    await pool.query(`INSERT INTO nda_acceptances (user_id, nda_version) VALUES ($1, '1')`, [u.id]);
+    const w = (await pool.query(
+      `INSERT INTO workspaces (owner_user_id, name, kind)
+       VALUES ($1, 'Personal Household', 'PERSONAL') RETURNING id`, [u.id]
+    )).rows[0].id;
+    await pool.query('INSERT INTO workspace_bucket_configs (workspace_id) VALUES ($1)', [w]);
+    await pool.query(
+      'INSERT INTO user_allocations (user_id, category_id, percentage) VALUES ($1, $2, 50)', [u.id, category]
+    );
+    await pool.query(
+      `INSERT INTO user_events (user_id, event_type, created_at)
+       VALUES ($1, 'login', NOW() - INTERVAL '8 months')`, [u.id]
+    );
+    return { u, w };
+  }
+
+  try {
+    const eligible = await defaults('defaults');
+    await pool.query(`ALTER TABLE beta_invites ADD CONSTRAINT cleanup_test_beta_claim
+      FOREIGN KEY (claimed_by_user_id) REFERENCES users(id) ON DELETE SET NULL`);
+    await pool.query(
+      `INSERT INTO beta_invites (code, recipient_metadata, claimed_by_user_id)
+       VALUES ('GENERAL-DEFAULTS', '{}', $1)`, [eligible.u.id]
+    );
+    const kept = [];
+    const changes = [
+      ['custom-allocation', ({ u }) => pool.query('UPDATE user_allocations SET percentage=60 WHERE user_id=$1', [u.id])],
+      ['custom-workspace', ({ w }) => pool.query('UPDATE workspace_bucket_configs SET nec_pct=60, vel_pct=0 WHERE workspace_id=$1', [w])],
+      ['named-workspace', ({ w }) => pool.query(`UPDATE workspaces SET name='My workspace' WHERE id=$1`, [w])],
+      ['profile-snapshot', ({ u }) => pool.query(`UPDATE user_profiles SET day_zero_snapshot='{"income":100}' WHERE user_id=$1`, [u.id])],
+      ['profile-preference', ({ u }) => pool.query(`UPDATE user_profiles SET preferences='{"saved":true}' WHERE user_id=$1`, [u.id])],
+      ['recent-activity', ({ u }) => pool.query(`INSERT INTO user_activity_events (user_id, event_type) VALUES ($1, 'login')`, [u.id])]
+    ];
+    for (const [label, change] of changes) {
+      const fixture = await defaults(label);
+      await change(fixture);
+      kept.push(fixture.u);
+    }
+
+    await pool.query('ALTER TABLE user_profiles ADD COLUMN future_saved_data TEXT');
+    const future = await defaults('future-column');
+    await pool.query(`UPDATE user_profiles SET future_saved_data='saved' WHERE user_id=$1`, [future.u.id]);
+    kept.push(future.u);
+
+    await verifyRetention(kept, [eligible.u]);
+    for (const table of ['user_profiles', 'nda_acceptances', 'user_allocations', 'user_events']) {
+      assert.strictEqual((await pool.query(`SELECT 1 FROM ${table} WHERE user_id=$1`, [eligible.u.id])).rowCount, 0, table);
+    }
+    assert.strictEqual((await pool.query('SELECT 1 FROM workspaces WHERE id=$1', [eligible.w])).rowCount, 0);
+    const invitation = (await pool.query(`SELECT claimed_by_user_id FROM beta_invites WHERE code='GENERAL-DEFAULTS'`)).rows;
+    assert.strictEqual(invitation.length, 1);
+    assert.strictEqual(invitation[0].claimed_by_user_id, null);
+  } finally {
+    await pool.query('ALTER TABLE beta_invites DROP CONSTRAINT IF EXISTS cleanup_test_beta_claim');
+    await pool.query('ALTER TABLE user_profiles DROP COLUMN IF EXISTS future_saved_data');
+    await pool.query('DELETE FROM user_activity_events');
+  }
+});
+
+test('unknown data added after scanning, concurrent writes, and failed discovery retain accounts', async () => {
+  await pool.query('CREATE TABLE cleanup_late_data (user_id INTEGER)');
+  try {
+    live();
+    const raced = await user('late-data');
+    race = (id) => pool.query('INSERT INTO cleanup_late_data VALUES ($1)', [id]);
+    let result = await call();
+    assert.strictEqual(result.status, 200, JSON.stringify(result.data));
+    assert.strictEqual(result.data.deleted, 0);
+    assert.ok(await exists(raced));
+    await nextDayCleanup();
+
+    const locked = await user('locked-data');
+    const writer = await pool.connect();
+    try {
+      await writer.query('BEGIN');
+      await writer.query('INSERT INTO cleanup_late_data VALUES ($1)', [locked.id]);
+      result = await call();
+      assert.strictEqual(result.data.deleted, 0, JSON.stringify(result.data));
+      assert.ok(await exists(locked));
+      await writer.query('COMMIT');
+    } finally {
+      await writer.query('ROLLBACK');
+      writer.release();
+    }
+    await nextDayCleanup();
+
+    const failed = await user('failed-discovery');
+    for (const marker of ['/* saved-data-cleanup-catalog */', '/* saved-data-cleanup */']) {
+      fault = { match: (sql) => sql.includes(marker) };
+      result = await call();
+      assert.ok(result.status >= 500, JSON.stringify(result.data));
+      assert.ok(await exists(failed));
+      fault = null;
+      await nextDayCleanup();
+    }
+  } finally {
+    fault = null;
+    await pool.query('DROP TABLE cleanup_late_data');
+  }
+});
+
+test('deletion triggers retain accounts because their effects are unknown', async () => {
+  const u = await user('trigger');
+  await pool.query(`
+    CREATE FUNCTION cleanup_test_trigger() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RETURN OLD; END $$;
+    CREATE TRIGGER cleanup_test_trigger BEFORE DELETE ON users
+      FOR EACH ROW EXECUTE FUNCTION cleanup_test_trigger();
+  `);
+  try {
+    await verifyRetention([u], []);
+  } finally {
+    await pool.query('DROP TRIGGER cleanup_test_trigger ON users');
+    await pool.query('DROP FUNCTION cleanup_test_trigger()');
   }
 });
