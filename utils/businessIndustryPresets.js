@@ -42,7 +42,11 @@ const ALLOWED_PRESET_CODES = Object.freeze([
   'cannabis'
 ]);
 
-const FRANCHISOR_FEE_RATES = Object.freeze([6, 5, 4, 3]);
+const DEFAULT_FRANCHISOR_CONFIG = Object.freeze({
+  royalty_pct: 6,
+  marketing_pct: 1,
+  innovation_pct: 1
+});
 
 const BUSINESS_BUCKET_LABELS = Object.freeze({
   NEC: 'Operations',
@@ -59,23 +63,28 @@ const SAMPLE_DEPOSIT_CENTS = 100000;
 
 const CANONICAL_BUCKET_ORDER = Object.freeze(['NEC', 'VEL', 'RES', 'GRO', 'LIF', 'LEG']);
 
-function canonicalBucketIndex(key) {
-  const index = CANONICAL_BUCKET_ORDER.indexOf(key);
-  return index === -1 ? CANONICAL_BUCKET_ORDER.length : index;
+/**
+ * Every leftover business cent goes to Operations (NEC).
+ */
+function assignLeftoverCents(entries, leftover) {
+  if (leftover === 0) return;
+  const operations = entries.find((entry) => entry.key === 'NEC');
+  if (!operations || leftover < 0) {
+    throw new Error('Unable to assign leftover cents to Operations.');
+  }
+  operations.flooredCents += leftover;
 }
 
-/**
- * Leftover cents go to the bucket with the largest configured percentage.
- * Equal percentages break by canonical order: NEC, VEL, RES, GRO, LIF, LEG.
- */
-function assignLeftoverCents(entries, leftover, pctOf) {
-  if (leftover <= 0 || entries.length === 0) return;
-  const ranked = [...entries].sort((a, b) => {
-    const pctDiff = Number(pctOf(b)) - Number(pctOf(a));
-    if (pctDiff !== 0) return pctDiff;
-    return canonicalBucketIndex(a.key) - canonicalBucketIndex(b.key);
-  });
-  ranked[0].flooredCents += leftover;
+function roundingAudit(totalCents, floored) {
+  const flooredCents = {};
+  for (const key of CANONICAL_BUCKET_ORDER) flooredCents[key] = Number(floored[key] || 0);
+  const adjustment = totalCents - CANONICAL_BUCKET_ORDER.reduce((sum, key) => sum + flooredCents[key], 0);
+  return {
+    method: 'floor_remainder_to_operations',
+    floored_cents: flooredCents,
+    adjustment_bucket: 'NEC',
+    adjustment_cents: adjustment
+  };
 }
 
 function pctToHundredths(value) {
@@ -88,42 +97,28 @@ function assertPositiveCents(depositCents) {
   }
 }
 
-/**
- * Largest-remainder split of integer cents by percentage weights that sum to 100.
- * @param {number} totalCents
- * @param {Array<{ key: string, pct: number }>} weights
- * @returns {Record<string, number>}
- */
 function percentsFromWeights(totalPct, items) {
   const totalH = pctToHundredths(totalPct);
   const weightSum = items.reduce((sum, item) => sum + item.w, 0);
-  const rows = items.map((item, index) => {
+  const rows = items.map((item) => {
     const exact = (totalH * item.w) / weightSum;
-    const floored = Math.floor(exact + 1e-9);
-    return { key: item.key, index, hundredths: floored, remainder: exact - floored };
+    return { key: item.key, flooredCents: Math.floor(exact + 1e-9) };
   });
-  let leftover = totalH - rows.reduce((sum, row) => sum + row.hundredths, 0);
-  const ranked = [...rows].sort((a, b) => {
-    if (b.remainder !== a.remainder) return b.remainder - a.remainder;
-    return a.index - b.index;
-  });
-  for (let i = 0; i < leftover; i += 1) {
-    ranked[i % ranked.length].hundredths += 1;
-  }
-  return rows.map((row) => ({ key: row.key, pct: row.hundredths / 100 }));
+  const leftover = totalH - rows.reduce((sum, row) => sum + row.flooredCents, 0);
+  assignLeftoverCents(rows, leftover);
+  return rows.map((row) => ({ key: row.key, pct: row.flooredCents / 100 }));
 }
 
-function splitCentsByPercents(totalCents, weights) {
+function splitCentsWithAudit(totalCents, weights) {
   assertPositiveCents(totalCents);
-  const entries = weights.map((item, index) => {
+  if (!Number.isSafeInteger(totalCents)) {
+    throw new Error('depositCents must be a safe positive integer.');
+  }
+  const entries = weights.map((item) => {
     const bps = pctToHundredths(item.pct);
-    const exactNumerator = totalCents * bps;
     return {
       key: item.key,
-      index,
-      pct: Number(item.pct),
-      flooredCents: Math.floor(exactNumerator / 10000),
-      remainder: exactNumerator % 10000
+      flooredCents: Number((BigInt(totalCents) * BigInt(bps)) / 10000n)
     };
   });
 
@@ -132,13 +127,18 @@ function splitCentsByPercents(totalCents, weights) {
     throw new Error(`Bucket percentages must equal 100.00% (got ${bpsSum / 100}%).`);
   }
 
-  const allocatedSum = entries.reduce((sum, item) => sum + item.flooredCents, 0);
-  const remaining = totalCents - allocatedSum;
-  assignLeftoverCents(entries, remaining, (item) => item.pct);
+  const floored = {};
+  for (const item of entries) floored[item.key] = item.flooredCents;
+  const rounding = roundingAudit(totalCents, floored);
+  assignLeftoverCents(entries, rounding.adjustment_cents);
 
   const allocations = {};
   for (const item of entries) allocations[item.key] = item.flooredCents;
-  return allocations;
+  return { allocations, rounding };
+}
+
+function splitCentsByPercents(totalCents, weights) {
+  return splitCentsWithAudit(totalCents, weights).allocations;
 }
 
 function bucketsFromBusinessConfig(cfg) {
@@ -152,120 +152,201 @@ function bucketsFromBusinessConfig(cfg) {
   ];
 }
 
-function configFromBucketCents(cents, depositCents) {
-  const pct = (key) => Math.round((cents[key] / depositCents) * 10000) / 100;
-  // Percent rows must still sum to 100.00 for the CHECK constraint.
-  const raw = {
-    nec_pct: pct('NEC'),
-    vel_pct: pct('VEL'),
-    res_pct: pct('RES'),
-    gro_pct: pct('GRO'),
-    lif_pct: pct('LIF'),
-    leg_pct: 0
-  };
-  const keys = ['nec_pct', 'vel_pct', 'res_pct', 'gro_pct', 'lif_pct'];
-  const sum = keys.reduce((s, k) => s + pctToHundredths(raw[k]), 0);
-  if (sum !== 10000) {
-    const drift = 10000 - sum;
-    // Apply hundredths drift to the largest bucket so the stored percents stay valid.
-    let largest = keys[0];
-    for (const k of keys) {
-      if (raw[k] > raw[largest]) largest = k;
-    }
-    raw[largest] = (pctToHundredths(raw[largest]) + drift) / 100;
-  }
-  return raw;
-}
-
 function splitStandardBusiness(depositCents, cfg = BUSINESS_BUCKETS) {
   return splitCentsByPercents(depositCents, bucketsFromBusinessConfig(cfg));
 }
 
+function firstDefined(obj, keys) {
+  for (const key of keys) {
+    if (obj[key] !== undefined) return obj[key];
+  }
+  return undefined;
+}
+
+function componentHundredths(value, name) {
+  const validType = typeof value === 'number' ||
+    (typeof value === 'string' && /^\d+(\.\d+)?$/.test(value.trim()));
+  const n = Number(value);
+  if (!validType || !Number.isFinite(n) || n < 0 || n > 100) {
+    throw new Error(`${name} must be a number from 0 to 100.`);
+  }
+  const hundredths = Math.round(n * 100);
+  if (Math.abs(n * 100 - hundredths) > 1e-7) {
+    throw new Error(`${name} must have at most two decimal places.`);
+  }
+  return hundredths;
+}
+
+/**
+ * All components are percentages of gross sales.
+ * Legacy deposits used franchise_fee_pct as the total; its royalty was the
+ * portion remaining after Marketing and Innovation.
+ */
+function normalizeFranchisorConfig(config) {
+  const newKeys = ['royalty_pct', 'royaltyPct', 'marketing_pct', 'marketingPct', 'innovation_pct', 'innovationPct', 'total_franchise_fee_pct', 'totalFranchiseFeePct'];
+  const legacyKeys = ['franchise_fee_pct', 'franchiseFeePct', 'gross_marketing_pct', 'grossMarketingPct', 'gross_innovation_pct', 'grossInnovationPct'];
+  const hasNew = newKeys.some((key) => config[key] !== undefined);
+  const hasLegacy = legacyKeys.some((key) => config[key] !== undefined);
+  if (hasNew && hasLegacy) {
+    throw new Error('Use either royalty, marketing, and innovation components or the legacy franchise fields, not both.');
+  }
+
+  let royalty;
+  let marketing;
+  let innovation;
+  if (hasLegacy) {
+    const feeValue = firstDefined(config, ['franchise_fee_pct', 'franchiseFeePct']);
+    const mktValue = firstDefined(config, ['gross_marketing_pct', 'grossMarketingPct']);
+    const innValue = firstDefined(config, ['gross_innovation_pct', 'grossInnovationPct']);
+    const fee = componentHundredths(feeValue == null ? 6 : feeValue, 'franchise_fee_pct');
+    marketing = componentHundredths(mktValue == null ? 1 : mktValue, 'gross_marketing_pct');
+    innovation = componentHundredths(innValue == null ? 0 : innValue, 'gross_innovation_pct');
+    royalty = fee - marketing - innovation;
+    if (royalty < 0) {
+      throw new Error('Gross carve-outs must not exceed franchise_fee_pct.');
+    }
+  } else {
+    const source = hasNew ? config : DEFAULT_FRANCHISOR_CONFIG;
+    const r = firstDefined(source, ['royalty_pct', 'royaltyPct']);
+    const m = firstDefined(source, ['marketing_pct', 'marketingPct']);
+    const i = firstDefined(source, ['innovation_pct', 'innovationPct']);
+    royalty = componentHundredths(r, 'royalty_pct');
+    marketing = componentHundredths(m, 'marketing_pct');
+    innovation = componentHundredths(i, 'innovation_pct');
+  }
+
+  const total = royalty + marketing + innovation;
+  if (total <= 0 || total > 10000) {
+    throw new Error('total_franchise_fee_pct must be greater than 0 and at most 100.');
+  }
+  const suppliedTotal = firstDefined(config, ['total_franchise_fee_pct', 'totalFranchiseFeePct']);
+  if (suppliedTotal !== undefined &&
+      componentHundredths(suppliedTotal, 'total_franchise_fee_pct') !== total) {
+    throw new Error('total_franchise_fee_pct must equal royalty_pct + marketing_pct + innovation_pct.');
+  }
+
+  return {
+    royalty_pct: royalty / 100,
+    marketing_pct: marketing / 100,
+    innovation_pct: innovation / 100,
+    total_franchise_fee_pct: total / 100
+  };
+}
+
+// Royalty is divided using the existing relative weights 40:30:10.
+function franchiseNumerators(config) {
+  const r = BigInt(pctToHundredths(config.royalty_pct));
+  const m = BigInt(pctToHundredths(config.marketing_pct));
+  const i = BigInt(pctToHundredths(config.innovation_pct));
+  return {
+    denominator: (r + m + i) * 80n,
+    weights: {
+      NEC: r * 40n,
+      VEL: r * 30n,
+      RES: r * 10n,
+      GRO: m * 80n,
+      LIF: i * 80n,
+      LEG: 0n
+    }
+  };
+}
+
+function distributeFranchise(amount, numeratorScale, denominator, weights) {
+  const floored = {};
+  for (const key of CANONICAL_BUCKET_ORDER) {
+    floored[key] = Number((BigInt(amount) * numeratorScale * weights[key]) / denominator);
+  }
+  return floored;
+}
+
+function finishFranchise(totalCents, floored) {
+  const rounding = roundingAudit(totalCents, floored);
+  const allocations = { ...rounding.floored_cents };
+  allocations.NEC += rounding.adjustment_cents;
+  return { allocations, rounding };
+}
+
+function franchiseBucketConfig(config) {
+  const { denominator, weights } = franchiseNumerators(config);
+  const floored = distributeFranchise(10000, 1n, denominator, weights);
+  const { allocations } = finishFranchise(10000, floored);
+  const out = {};
+  for (const key of CANONICAL_BUCKET_ORDER) out[`${key.toLowerCase()}_pct`] = allocations[key] / 100;
+  return out;
+}
+
 /**
  * Franchisor gross-anchored carve-out.
- * Deposit D = G × franchise_fee_pct.
- * Carve-out share of deposit = gross_carve_out_pct / franchise_fee_pct.
- * Remaining net deposit splits across Operations, Taxes, and Reserves.
+ * Deposit D = G × total_franchise_fee_pct.
+ * If grossCents is supplied, D is the nearest cent (half up).
  */
 function computeFranchisorDepositSplit(input) {
-  const depositCents = Number(input && input.depositCents);
-  const franchiseFeePct = Number(input && input.franchiseFeePct);
-  const grossMarketingPct = Number((input && input.grossMarketingPct) || 0);
-  const grossInnovationPct = Number((input && input.grossInnovationPct) || 0);
-
-  assertPositiveCents(depositCents);
-
-  if (!FRANCHISOR_FEE_RATES.includes(franchiseFeePct)) {
-    throw new Error('franchiseFeePct must be 6, 5, 4, or 3.');
-  }
-  if (!Number.isFinite(grossMarketingPct) || grossMarketingPct < 0) {
-    throw new Error('grossMarketingPct must be a non-negative number.');
-  }
-  if (!Number.isFinite(grossInnovationPct) || grossInnovationPct < 0) {
-    throw new Error('grossInnovationPct must be a non-negative number.');
-  }
-  if (grossMarketingPct + grossInnovationPct >= franchiseFeePct) {
-    throw new Error(
-      'Gross carve-outs must stay below franchise_fee_pct. Carve-outs that equal or exceed the fee are rejected.'
-    );
+  input = input || {};
+  const hasGross = input.grossCents !== undefined && input.grossCents !== null;
+  if (hasGross && input.depositCents !== undefined && input.depositCents !== null) {
+    throw new Error('Provide either grossCents or depositCents, not both.');
   }
 
-  const feeH = pctToHundredths(franchiseFeePct);
-  const mktH = pctToHundredths(grossMarketingPct);
-  const innH = pctToHundredths(grossInnovationPct);
+  const config = normalizeFranchisorConfig(input);
+  const totalH = BigInt(pctToHundredths(config.total_franchise_fee_pct));
+  const { denominator, weights } = franchiseNumerators(config);
 
-  // Exact carve-out cents = D × gross_pct / fee_pct
-  const exact = {
-    GRO: (depositCents * mktH) / feeH,
-    LIF: (depositCents * innH) / feeH
-  };
-  const carveExact = exact.GRO + exact.LIF;
-  const remainderExact = depositCents - carveExact;
-
-  // Remaining buckets keep the standard-business relative weights 40:30:10.
-  const remWeights = [
-    { key: 'NEC', w: 40 },
-    { key: 'VEL', w: 30 },
-    { key: 'RES', w: 10 }
-  ];
-  const remWeightSum = 80;
-  exact.NEC = (remainderExact * 40) / remWeightSum;
-  exact.VEL = (remainderExact * 30) / remWeightSum;
-  exact.RES = (remainderExact * 10) / remWeightSum;
-  exact.LEG = 0;
-
-  const keys = ['NEC', 'VEL', 'RES', 'GRO', 'LIF', 'LEG'];
-  const entries = keys.map((key, index) => {
-    const value = exact[key] || 0;
-    return {
-      key,
-      index,
-      pct: depositCents > 0 ? (value / depositCents) * 100 : 0,
-      flooredCents: Math.floor(value + 1e-9),
-      remainder: value - Math.floor(value + 1e-9)
+  let depositCents;
+  let floored;
+  let grossCents = null;
+  let grossConversion = null;
+  if (hasGross) {
+    grossCents = input.grossCents;
+    if (!Number.isSafeInteger(grossCents) || grossCents <= 0) {
+      throw new Error('grossCents must be a positive integer.');
+    }
+    const grossFeeNumerator = BigInt(grossCents) * totalH;
+    depositCents = Number((grossFeeNumerator + 5000n) / 10000n);
+    if (depositCents <= 0) {
+      throw new Error('Gross sales produce a franchise fee smaller than one cent.');
+    }
+    // Compute each bucket directly from gross sales.
+    floored = distributeFranchise(grossCents, 1n, 80n * 10000n, weights);
+    grossConversion = {
+      gross_cents: grossCents,
+      exact_fee_cents: Number(grossFeeNumerator) / 10000,
+      deposit_cents: depositCents,
+      conversion_adjustment_cents: depositCents - Number(grossFeeNumerator) / 10000,
+      method: 'nearest_cent_half_up'
     };
-  });
+  } else {
+    depositCents = input.depositCents;
+    if (!Number.isSafeInteger(depositCents) || depositCents <= 0) {
+      throw new Error('depositCents must be a positive integer.');
+    }
+    floored = distributeFranchise(depositCents, 1n, denominator, weights);
+  }
 
-  const allocated = entries.reduce((sum, item) => sum + item.flooredCents, 0);
-  const leftover = depositCents - allocated;
-  assignLeftoverCents(entries, leftover, (item) => item.pct);
-
-  const allocations = {};
-  for (const item of entries) allocations[item.key] = item.flooredCents;
-
-  const sum = keys.reduce((s, k) => s + allocations[k], 0);
-  if (sum !== depositCents) {
-    throw new Error(`Franchisor split drifted by ${sum - depositCents} cents.`);
+  const { allocations, rounding } = finishFranchise(depositCents, floored);
+  if (rounding.adjustment_cents < 0) {
+    throw new Error('Franchisor split exceeded the deposit.');
   }
 
   return {
     depositCents,
-    franchiseFeePct,
-    grossMarketingPct,
-    grossInnovationPct,
-    marketingShareOfDeposit: grossMarketingPct / franchiseFeePct,
-    innovationShareOfDeposit: grossInnovationPct / franchiseFeePct,
+    grossCents,
+    components: config,
+    franchiseFeePct: config.total_franchise_fee_pct,
+    grossMarketingPct: config.marketing_pct,
+    grossInnovationPct: config.innovation_pct,
+    royaltyShareOfDeposit: config.royalty_pct / config.total_franchise_fee_pct,
+    marketingShareOfDeposit: config.marketing_pct / config.total_franchise_fee_pct,
+    innovationShareOfDeposit: config.innovation_pct / config.total_franchise_fee_pct,
     allocations,
+    audit: {
+      version: 'franchise_components_v2',
+      basis: hasGross ? 'gross_sales' : 'franchise_deposit',
+      components: { ...config },
+      royalty_split_weights: { NEC: 40, VEL: 30, RES: 10 },
+      gross_conversion: grossConversion,
+      rounding,
+      allocations: { ...allocations }
+    },
     labels: BUSINESS_BUCKET_LABELS
   };
 }
@@ -289,9 +370,14 @@ function splitHealthInsurance(depositCents, groupSize) {
     { key: 'GRO', w: 10 },
     { key: 'LIF', w: 10 }
   ];
+  const restRows = restWeights.map((item) => ({
+    key: item.key,
+    pct: Math.floor((pctToHundredths(rest) * item.w) / 60) / 100
+  }));
+  const restSum = restRows.reduce((sum, item) => sum + pctToHundredths(item.pct), 0);
   const weights = [
-    { key: 'NEC', pct: floor },
-    ...percentsFromWeights(rest, restWeights),
+    { key: 'NEC', pct: (pctToHundredths(floor) + pctToHundredths(rest) - restSum) / 100 },
+    ...restRows,
     { key: 'LEG', pct: 0 }
   ];
   // LEG 0 would make percents miss 100; split only the five business buckets.
@@ -301,7 +387,7 @@ function splitHealthInsurance(depositCents, groupSize) {
     five
   );
   allocations.LEG = 0;
-  return { floorPct: floor, restCapPct: rest, allocations };
+  return { floorPct: floor, restCapPct: rest, allocations, weights };
 }
 
 function defaultStatutoryCarveOut(code) {
@@ -344,7 +430,7 @@ function splitStatutory(depositCents, code, carveOutPct) {
   ];
   const allocations = splitCentsByPercents(depositCents, weights);
   allocations.LEG = 0;
-  return { carveOutPct: carve, taxReservePct: taxPct, allocations };
+  return { carveOutPct: carve, taxReservePct: taxPct, allocations, weights };
 }
 
 function normalizePresetCode(code) {
@@ -365,23 +451,7 @@ function validatePresetConfig(code, rawConfig) {
   }
 
   if (preset === 'franchisor') {
-    const franchiseFeePct = Number(config.franchise_fee_pct ?? config.franchiseFeePct ?? 6);
-    const grossMarketingPct = Number(config.gross_marketing_pct ?? config.grossMarketingPct ?? 1);
-    const grossInnovationPct = Number(config.gross_innovation_pct ?? config.grossInnovationPct ?? 0);
-    if (!FRANCHISOR_FEE_RATES.includes(franchiseFeePct)) {
-      throw new Error('franchise_fee_pct must be 6, 5, 4, or 3.');
-    }
-    if (grossMarketingPct < 0 || grossInnovationPct < 0) {
-      throw new Error('Gross carve-out percentages must be non-negative.');
-    }
-    if (grossMarketingPct + grossInnovationPct >= franchiseFeePct) {
-      throw new Error('Gross carve-outs must stay below franchise_fee_pct.');
-    }
-    return {
-      franchise_fee_pct: franchiseFeePct,
-      gross_marketing_pct: grossMarketingPct,
-      gross_innovation_pct: grossInnovationPct
-    };
+    return normalizeFranchisorConfig(config);
   }
 
   if (preset === 'health_insurance') {
@@ -431,92 +501,99 @@ function validatePresetConfig(code, rawConfig) {
   return config;
 }
 
-function previewPresetSplit(code, rawConfig, depositCents = SAMPLE_DEPOSIT_CENTS) {
+function previewPresetSplit(code, rawConfig, depositCents = SAMPLE_DEPOSIT_CENTS, options = {}) {
   const preset = normalizePresetCode(code);
   const config = validatePresetConfig(preset, rawConfig);
-  assertPositiveCents(depositCents);
+  const hasGross = options && options.grossCents !== undefined && options.grossCents !== null;
+  if (hasGross && preset !== 'franchisor') {
+    throw new Error('grossCents is supported only for the franchisor preset.');
+  }
+  if (!hasGross) assertPositiveCents(depositCents);
 
+  const base = { preset, config, depositCents };
+  let result;
   if (preset === 'franchisor') {
     const split = computeFranchisorDepositSplit({
-      depositCents,
-      franchiseFeePct: config.franchise_fee_pct,
-      grossMarketingPct: config.gross_marketing_pct,
-      grossInnovationPct: config.gross_innovation_pct
+      ...config,
+      ...(hasGross ? { grossCents: options.grossCents } : { depositCents })
     });
     return {
-      preset,
-      config,
-      depositCents,
+      ...base,
+      depositCents: split.depositCents,
       allocations: split.allocations,
-      buckets: configFromBucketCents(split.allocations, depositCents),
+      buckets: franchiseBucketConfig(config),
       franchisor: {
+        ...config,
         franchiseFeePct: split.franchiseFeePct,
+        royaltyShareOfDeposit: split.royaltyShareOfDeposit,
         marketingShareOfDeposit: split.marketingShareOfDeposit,
         innovationShareOfDeposit: split.innovationShareOfDeposit
       },
+      audit: split.audit,
       labels: BUSINESS_BUCKET_LABELS
     };
   }
 
+  let weights;
+  let extra = {};
+  let buckets;
   if (preset === 'health_insurance') {
     const split = splitHealthInsurance(depositCents, config.group_size);
-    return {
-      preset,
-      config,
-      depositCents,
-      allocations: split.allocations,
-      buckets: configFromBucketCents(split.allocations, depositCents),
-      health: { floorPct: split.floorPct, restCapPct: split.restCapPct },
-      labels: BUSINESS_BUCKET_LABELS
-    };
-  }
-
-  if (preset === 'private_foundation') {
-    const allocations = splitStandardBusiness(depositCents, BUSINESS_BUCKETS);
-    const floorCents = Math.round(config.annual_base_cents * 0.05);
-    return {
-      preset,
-      config,
-      depositCents,
-      allocations,
-      buckets: { ...BUSINESS_BUCKETS },
+    weights = split.weights;
+    extra = { health: { floorPct: split.floorPct, restCapPct: split.restCapPct } };
+  } else if (preset === 'private_foundation') {
+    weights = bucketsFromBusinessConfig(BUSINESS_BUCKETS);
+    buckets = { ...BUSINESS_BUCKETS };
+    extra = {
       foundation: {
         distributionFloorPct: 5,
         annualBaseCents: config.annual_base_cents,
-        distributionFloorCents: floorCents,
+        distributionFloorCents: Math.round(config.annual_base_cents * 0.05),
         trackedSeparately: true
-      },
-      labels: BUSINESS_BUCKET_LABELS
+      }
     };
-  }
-
-  if (STATUTORY_CODES.includes(preset)) {
+  } else if (STATUTORY_CODES.includes(preset)) {
     const split = splitStatutory(depositCents, preset, config.statutory_carve_out_pct);
-    return {
-      preset,
-      config,
-      depositCents,
-      allocations: split.allocations,
-      buckets: configFromBucketCents(split.allocations, depositCents),
+    weights = split.weights;
+    extra = {
       statutory: {
         carveOutPct: split.carveOutPct,
         taxReservePct: split.taxReservePct
-      },
-      labels: BUSINESS_BUCKET_LABELS
+      }
+    };
+  } else {
+    weights = bucketsFromBusinessConfig(BUSINESS_BUCKETS);
+    buckets = { ...BUSINESS_BUCKETS };
+    extra = {
+      standardNote:
+        'standard_business uses BUSINESS_BUCKETS 40/30/10/10/10/0 on NEC/VEL/RES/GRO/LIF/LEG.'
     };
   }
 
-  const allocations = splitStandardBusiness(depositCents, BUSINESS_BUCKETS);
-  return {
-    preset: 'standard_business',
-    config: {},
-    depositCents,
+  const split = splitCentsWithAudit(depositCents, weights);
+  const allocations = { ...split.allocations, LEG: 0 };
+  if (!buckets) {
+    buckets = {};
+    for (const key of CANONICAL_BUCKET_ORDER) {
+      const weight = weights.find((item) => item.key === key);
+      buckets[`${key.toLowerCase()}_pct`] = weight ? Number(weight.pct) : 0;
+    }
+  }
+  result = {
+    ...base,
     allocations,
-    buckets: { ...BUSINESS_BUCKETS },
-    labels: BUSINESS_BUCKET_LABELS,
-    standardNote:
-      'standard_business uses BUSINESS_BUCKETS 40/30/10/10/10/0 on NEC/VEL/RES/GRO/LIF/LEG.'
+    buckets,
+    ...extra,
+    audit: {
+      version: 'business_presets_v2',
+      basis: 'deposit',
+      components: { ...config },
+      rounding: split.rounding,
+      allocations: { ...allocations }
+    },
+    labels: BUSINESS_BUCKET_LABELS
   };
+  return result;
 }
 
 function personalBucketsUnchanged() {
@@ -525,7 +602,7 @@ function personalBucketsUnchanged() {
 
 module.exports = {
   ALLOWED_PRESET_CODES,
-  FRANCHISOR_FEE_RATES,
+  DEFAULT_FRANCHISOR_CONFIG,
   BUSINESS_BUCKET_LABELS,
   SAMPLE_DEPOSIT_CENTS,
   computeFranchisorDepositSplit,

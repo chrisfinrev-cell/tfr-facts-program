@@ -330,27 +330,15 @@
 
   // ── Business FACTS Coupled Allocation Sliders ──────────────────────────
   const BIZ_BUCKETS = [
-    { key: 'operations',  label: 'Operations',  icon: '🏢', min: 30, max: 50, default: 40, color: '#60a5fa' },
-    { key: 'reserves',    label: 'Reserves',     icon: '🛡️', min: 3,  max: 10, default: 10, color: '#34d399' },
-    { key: 'taxes',       label: 'Taxes',        icon: '📋', min: 25, max: 30, default: 30, color: '#f87171' },
-    { key: 'marketing',   label: 'Marketing',    icon: '📣', min: 5,  max: 10, default: 10, color: '#a78bfa' },
-    { key: 'innovation',  label: 'Innovation',   icon: '💡', min: 5,  max: 10, default: 10, color: '#fbbf24' }
+    { key: 'operations',  bucket: 'NEC', label: 'Operations',  icon: '🏢', min: 0, max: 100, default: 40, color: '#60a5fa' },
+    { key: 'reserves',    bucket: 'RES', label: 'Reserves',     icon: '🛡️', min: 0, max: 100, default: 10, color: '#34d399' },
+    { key: 'taxes',       bucket: 'VEL', label: 'Taxes',        icon: '📋', min: 0, max: 100, default: 30, color: '#f87171' },
+    { key: 'marketing',   bucket: 'GRO', label: 'Marketing',    icon: '📣', min: 0, max: 100, default: 10, color: '#a78bfa' },
+    { key: 'innovation',  bucket: 'LIF', label: 'Innovation',   icon: '💡', min: 0, max: 100, default: 10, color: '#fbbf24' }
   ];
-
-  function loadBizAllocDefaults() {
-    try {
-      const saved = localStorage.getItem('facts_biz_alloc');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        BIZ_BUCKETS.forEach(b => {
-          if (typeof parsed[b.key] === 'number') b.default = parsed[b.key];
-        });
-      }
-    } catch (e) { /* use defaults */ }
-  }
+  let bizAllocWorkspace = null;
 
   function renderBizAllocSliders() {
-    loadBizAllocDefaults();
     const container = document.getElementById('biz-alloc-rows');
     if (!container) return;
 
@@ -363,14 +351,16 @@
         <div class="biz-alloc-range-wrap">
           <span class="biz-alloc-range-label">${b.min}%</span>
           <input type="range" class="biz-alloc-range" id="ba-range-${b.key}"
-            min="${b.min}" max="${b.max}" step="1" value="${b.default}"
+            min="${b.min}" max="${b.max}" step="0.01" value="${b.default}"
             oninput="onBizSliderChange('${b.key}', this.value, 'range')"
             style="--track-color: ${b.color};">
           <span class="biz-alloc-range-label">${b.max}%</span>
         </div>
         <input type="number" class="biz-alloc-input" id="ba-input-${b.key}"
-          min="${b.min}" max="${b.max}" step="1" value="${b.default}"
-          oninput="onBizSliderChange('${b.key}', this.value, 'input')">
+          aria-label="${b.label} percentage"
+          min="${b.min}" max="${b.max}" step="0.01" value="${b.default}"
+          oninput="onBizSliderChange('${b.key}', this.value, 'input')"
+          style="min-height:44px;">
         <span class="biz-alloc-pct">%</span>
       </div>
     `).join('');
@@ -382,19 +372,15 @@
     const bucket = BIZ_BUCKETS.find(b => b.key === key);
     if (!bucket) return;
 
-    let val = parseInt(rawVal) || 0;
-    // Clamp to min/max
-    val = Math.max(bucket.min, Math.min(bucket.max, val));
+    let val = parseFloat(rawVal) || 0;
+    val = Math.max(bucket.min, Math.min(bucket.max, Math.round(val * 100) / 100));
 
-    // Sync slider ↔ text input
     const rangeEl = document.getElementById('ba-range-' + key);
     const inputEl = document.getElementById('ba-input-' + key);
     if (source === 'range' && inputEl) inputEl.value = val;
     if (source === 'input' && rangeEl) rangeEl.value = val;
 
-    // Also update the internal default so save captures correct value
     bucket.default = val;
-
     updateBizAllocTotal();
   }
 
@@ -402,14 +388,14 @@
     const vals = {};
     BIZ_BUCKETS.forEach(b => {
       const el = document.getElementById('ba-input-' + b.key);
-      vals[b.key] = el ? parseInt(el.value) || 0 : b.default;
+      vals[b.key] = el ? (parseFloat(el.value) || 0) : b.default;
     });
     return vals;
   }
 
   function updateBizAllocTotal() {
     const vals = getBizAllocValues();
-    const total = Object.values(vals).reduce((s, v) => s + v, 0);
+    const total = Math.round(Object.values(vals).reduce((sum, v) => sum + v, 0) * 100) / 100;
     const totalEl = document.getElementById('biz-alloc-total-val');
     const hintEl = document.getElementById('biz-alloc-hint');
     const saveBtn = document.getElementById('biz-alloc-save-btn');
@@ -427,14 +413,15 @@
         hintEl.className = 'biz-alloc-hint invalid';
       }
     }
-    if (saveBtn) saveBtn.disabled = total !== 100;
+    if (saveBtn) {
+      saveBtn.disabled = total !== 100 || !bizAllocWorkspace ||
+        bizAllocWorkspace.kind !== 'BUSINESS' || bizAllocWorkspace.status !== 'ACTIVE';
+    }
 
-    // Update sweep preview percentages if they exist
     updateSweepFromAlloc(vals);
   }
 
   function updateSweepFromAlloc(vals) {
-    // Update the sweep preview labels to reflect custom percentages
     const taxPct = document.querySelector('#alloc-tax')?.closest('.alloc-row')?.querySelector('.alloc-pct');
     const growthPct = document.querySelector('#alloc-growth')?.closest('.alloc-row')?.querySelector('.alloc-pct');
     const innovPct = document.querySelector('#alloc-innovation')?.closest('.alloc-row')?.querySelector('.alloc-pct');
@@ -443,25 +430,77 @@
     if (taxPct) taxPct.textContent = vals.taxes + '% of Gross';
     if (growthPct) growthPct.textContent = vals.marketing + '% of Gross';
     if (innovPct) innovPct.textContent = vals.innovation + '% of Gross';
-    if (reservePct) reservePct.textContent = (vals.operations + vals.reserves) + '% of Gross (Bucket 3 fill / Wealth Bridge)';
+    if (reservePct) reservePct.textContent = Number((vals.operations + vals.reserves).toFixed(2)) + '% of Gross (Bucket 3 fill / Wealth Bridge)';
   }
 
-  function saveBizAllocations() {
+  async function saveBizAllocations() {
     const vals = getBizAllocValues();
-    const total = Object.values(vals).reduce((s, v) => s + v, 0);
+    const total = Math.round(Object.values(vals).reduce((sum, v) => sum + v, 0) * 100) / 100;
     if (total !== 100) { toast('Allocation must total 100%', 'error'); return; }
+    const workspace = bizAllocWorkspace;
+    if (!workspace || workspace.kind !== 'BUSINESS') {
+      toast('Select a Business workspace before saving.', 'error');
+      return;
+    }
+    const allocations = {};
+    for (const b of BIZ_BUCKETS) {
+      const value = vals[b.key];
+      if (value < 0 || value > 100 || Math.abs(value * 100 - Math.round(value * 100)) > 1e-7) {
+        toast('Each allocation must be from 0 to 100 with at most two decimal places.', 'error');
+        return;
+      }
+      allocations[b.bucket] = value;
+    }
+    const saveBtn = document.getElementById('biz-alloc-save-btn');
+    saveBtn.disabled = true;
     try {
-      localStorage.setItem('facts_biz_alloc', JSON.stringify(vals));
+      const r = await fetch('/api/mod_workspaces/' + encodeURIComponent(workspace.id) + '/allocations', {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ allocations })
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || 'Failed to save allocation');
+      if (window.FactsBusinessPresets) window.FactsBusinessPresets.updateWorkspace(data.workspace);
+      if (bizAllocWorkspace && bizAllocWorkspace.id === workspace.id) {
+        applyBizWorkspace(data.workspace);
+        previewSweep();
+      }
       toast('✅ Business allocation saved!', 'success');
-      // Trigger sweep preview recalc
-      previewSweep();
     } catch (e) {
-      toast('Failed to save allocation', 'error');
+      toast(e.message || 'Failed to save allocation', 'error');
+    } finally {
+      updateBizAllocTotal();
     }
   }
 
+  function applyBizWorkspace(workspace) {
+    bizAllocWorkspace = workspace || null;
+    const section = document.getElementById('biz-alloc-section');
+    if (section) section.hidden = Boolean(workspace && workspace.kind !== 'BUSINESS');
+    const defaults = { operations: 40, reserves: 10, taxes: 30, marketing: 10, innovation: 10 };
+    BIZ_BUCKETS.forEach(b => {
+      const key = b.bucket.toLowerCase();
+      const saved = workspace && workspace.kind === 'BUSINESS' && workspace.buckets
+        ? workspace.buckets[key]
+        : null;
+      b.default = saved != null && Number.isFinite(Number(saved)) ? Number(saved) : defaults[b.key];
+    });
+    renderBizAllocSliders();
+    previewSweep();
+  }
+
+  window.addEventListener('facts:business-allocation-changed', function (event) {
+    applyBizWorkspace(event.detail && event.detail.workspace);
+  });
+
   // Initialize sliders on page load
-  document.addEventListener('DOMContentLoaded', renderBizAllocSliders);
+  document.addEventListener('DOMContentLoaded', function () {
+    const workspace = window.FactsBusinessPresets && window.FactsBusinessPresets.getWorkspace();
+    if (workspace) applyBizWorkspace(workspace);
+    else renderBizAllocSliders();
+  });
 
   async function api(method, path, body) {
     const opts = { method, headers: { 'Authorization': 'Bearer ' + token } };

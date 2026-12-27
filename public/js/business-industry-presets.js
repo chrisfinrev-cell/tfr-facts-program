@@ -85,13 +85,22 @@
     document.head.appendChild(style);
   }
 
+  var previewSequence = 0;
+  var mountSequence = 0;
+  var selectedWorkspace = null;
+
+  function numberInput(id) {
+    var value = el(id).value.trim();
+    return value === '' ? null : Number(value);
+  }
+
   function currentConfig() {
     var code = el('fip-code').value;
     if (code === 'franchisor') {
       return {
-        franchise_fee_pct: Number(el('fip-fee').value),
-        gross_marketing_pct: Number(el('fip-mkt').value),
-        gross_innovation_pct: Number(el('fip-inn').value)
+        royalty_pct: numberInput('fip-fee'),
+        marketing_pct: numberInput('fip-mkt'),
+        innovation_pct: numberInput('fip-inn')
       };
     }
     if (code === 'health_insurance') {
@@ -116,6 +125,21 @@
     if (code === 'cannabis' && !el('fip-stat').dataset.touched) el('fip-stat').value = '15';
     if (code === 'gaming' && !el('fip-stat').dataset.touched) el('fip-stat').value = '10';
     if ((code === 'telecom' || code === 'utilities') && !el('fip-stat').dataset.touched) el('fip-stat').value = '5';
+    el('fip-basis-wrap').className = code === 'franchisor' ? '' : 'fip-hidden';
+    var gross = code === 'franchisor' && el('fip-basis').value === 'gross';
+    el('fip-sample-label').textContent = gross ? 'Sample gross sales ($)' : 'Sample deposit ($)';
+    if (code === 'franchisor') {
+      var cfg = currentConfig();
+      var values = [cfg.royalty_pct, cfg.marketing_pct, cfg.innovation_pct];
+      var valid = values.every(function (v) { return v !== null && Number.isFinite(v); });
+      el('fip-total').textContent = valid
+        ? (Math.round(values.reduce(function (a, b) { return a + b; }, 0) * 100) / 100).toFixed(2) + '%'
+        : '—';
+    }
+  }
+
+  function row(label, value) {
+    return '<div class="fip-row"><span>' + label + '</span><strong>' + value + '</strong></div>';
   }
 
   function renderPreview(preview) {
@@ -127,49 +151,74 @@
 
     var extra = '';
     if (preview.franchisor) {
-      extra = '<div class="fip-row"><span>Marketing share of deposit</span><strong>' +
-        (preview.franchisor.marketingShareOfDeposit * 100).toFixed(2) + '%</strong></div>' +
-        '<div class="fip-row"><span>Innovation share of deposit</span><strong>' +
-        (preview.franchisor.innovationShareOfDeposit * 100).toFixed(2) + '%</strong></div>';
+      var f = preview.franchisor;
+      extra = row('Total franchise fee (% of gross sales)', f.total_franchise_fee_pct.toFixed(2) + '%') +
+        row('Royalty share of deposit', (f.royaltyShareOfDeposit * 100).toFixed(2) + '%') +
+        row('Marketing share of deposit', (f.marketingShareOfDeposit * 100).toFixed(2) + '%') +
+        row('Innovation share of deposit', (f.innovationShareOfDeposit * 100).toFixed(2) + '%');
     }
     if (preview.health) {
-      extra = '<div class="fip-row"><span>Claims / quality floor (Operations)</span><strong>' +
-        preview.health.floorPct + '%</strong></div>' +
-        '<div class="fip-row"><span>Remainder cap</span><strong>' + preview.health.restCapPct + '%</strong></div>';
+      extra = row('Claims / quality floor (Operations)', preview.health.floorPct + '%') +
+        row('Remainder cap', preview.health.restCapPct + '%');
     }
     if (preview.foundation) {
-      extra = '<div class="fip-row"><span>IRC 4942 annual distribution floor</span><strong>' +
-        money(preview.foundation.distributionFloorCents) + '</strong></div>';
+      extra = row('IRC 4942 annual distribution floor', money(preview.foundation.distributionFloorCents));
     }
     if (preview.statutory) {
-      extra = '<div class="fip-row"><span>Statutory carve-out</span><strong>' +
-        preview.statutory.carveOutPct + '%</strong></div>' +
-        '<div class="fip-row"><span>Tax reserve</span><strong>' + preview.statutory.taxReservePct + '%</strong></div>';
+      extra = row('Statutory carve-out', preview.statutory.carveOutPct + '%') +
+        row('Tax reserve', preview.statutory.taxReservePct + '%');
     }
+    var rounding = preview.audit && preview.audit.rounding
+      ? row('Rounding adjustment to Operations', money(preview.audit.rounding.adjustment_cents))
+      : '';
 
     box.innerHTML = '<div class="fip-sub">Sample deposit ' + money(preview.depositCents) +
-      '. Live business keys stay NEC / VEL / RES / GRO / LIF.</div>' + extra + rows;
+      '. Live business keys stay NEC / VEL / RES / GRO / LIF.</div>' + extra + rows + rounding;
   }
 
   function refreshPreview() {
     toggleFields();
-    var depositCents = Math.round(Number(el('fip-sample').value || 1000) * 100);
+    var sequence = ++previewSequence;
+    var cents = Math.round(Number(el('fip-sample').value) * 100);
+    var body = {
+      industry_preset_code: el('fip-code').value,
+      preset_config: currentConfig()
+    };
+    if (body.industry_preset_code === 'franchisor' && el('fip-basis').value === 'gross') {
+      body.grossCents = cents;
+    } else {
+      body.depositCents = cents;
+    }
     return api('/api/mod_workspaces/industry-preset/preview', {
       method: 'POST',
-      body: {
-        industry_preset_code: el('fip-code').value,
-        preset_config: currentConfig(),
-        depositCents: depositCents
-      }
+      body: body
     }).then(function (data) {
+      if (sequence !== previewSequence) return;
       renderPreview(data.preview);
       el('fip-status').textContent = '';
     }).catch(function (err) {
-      el('fip-status').textContent = err.message;
+      if (sequence !== previewSequence) return;
+      if (el('fip-preview')) el('fip-preview').innerHTML = '';
+      if (el('fip-status')) el('fip-status').textContent = err.message;
     });
   }
 
+  function announce(workspace) {
+    selectedWorkspace = workspace;
+    window.dispatchEvent(new CustomEvent('facts:business-allocation-changed', {
+      detail: { workspace: workspace }
+    }));
+  }
+
   function savePreset(workspaceId) {
+    var workspace = selectedWorkspace;
+    var cfg = workspace && (workspace.presetConfig || workspace.preset_config || {});
+    if (cfg && cfg.custom_allocation &&
+        !window.confirm('Replace the custom allocation saved on this Business workspace with this preset?')) {
+      return Promise.resolve();
+    }
+    var button = el('fip-save');
+    button.disabled = true;
     el('fip-status').textContent = 'Saving…';
     return api('/api/mod_workspaces/' + encodeURIComponent(workspaceId) + '/industry-preset', {
       method: 'PATCH',
@@ -177,29 +226,42 @@
         industry_preset_code: el('fip-code').value,
         preset_config: currentConfig()
       }
-    }).then(function () {
+    }).then(function (data) {
+      announce(data.workspace);
+      if (!selectedWorkspace || selectedWorkspace.id !== workspaceId) return;
       return refreshPreview().then(function () {
-        el('fip-status').textContent = 'Preset saved on this Business workspace.';
+        if (selectedWorkspace && selectedWorkspace.id === workspaceId && el('fip-status')) {
+          el('fip-status').textContent = 'Preset saved on this Business workspace.';
+        }
       });
     }).catch(function (err) {
-      el('fip-status').textContent = err.message;
+      if (selectedWorkspace && selectedWorkspace.id === workspaceId && el('fip-status')) {
+        el('fip-status').textContent = err.message;
+      }
+    }).then(function () {
+      button.disabled = false;
     });
   }
 
-  function render(root, workspace) {
+  function render(root, workspace, businesses) {
+    selectedWorkspace = workspace;
     var cfg = workspace.presetConfig || workspace.preset_config || {};
     root.innerHTML =
       '<div class="fip-card">' +
         '<div class="fip-title">Industry and Allocation Preset</div>' +
+        '<div class="fip-sub" id="fip-workspace-name"></div>' +
+        '<div id="fip-workspace-wrap" class="fip-hidden"><label for="fip-workspace">Business workspace</label><select id="fip-workspace"></select></div>' +
         '<div class="fip-sub">Business workspaces only. Personal workspaces stay on the personal 6-bucket standard. Live buckets stay Operations, Taxes, Reserves, Marketing, and Innovation on NEC, VEL, RES, GRO, and LIF.</div>' +
         '<div class="fip-grid">' +
           '<div><label for="fip-code">Industry preset</label><select id="fip-code"></select></div>' +
-          '<div><label for="fip-sample">Sample deposit ($)</label><input id="fip-sample" type="number" min="0.01" step="0.01" value="1000.00"></div>' +
+          '<div id="fip-basis-wrap" class="fip-hidden"><label for="fip-basis">Preview basis</label><select id="fip-basis"><option value="deposit">Franchise fee deposit</option><option value="gross">Gross sales</option></select></div>' +
+          '<div><label id="fip-sample-label" for="fip-sample">Sample deposit ($)</label><input id="fip-sample" type="number" min="0.01" step="0.01" value="1000.00"></div>' +
         '</div>' +
         '<div id="fip-franchisor" class="fip-grid fip-hidden" style="margin-top:12px;">' +
-          '<div><label for="fip-fee">Franchise Fee %</label><select id="fip-fee"><option>6</option><option>5</option><option>4</option><option>3</option></select></div>' +
-          '<div><label for="fip-mkt">Gross Marketing %</label><input id="fip-mkt" type="number" min="0" step="0.01" value="1"></div>' +
-          '<div><label for="fip-inn">Gross Innovation %</label><input id="fip-inn" type="number" min="0" step="0.01" value="0"></div>' +
+          '<div><label for="fip-fee">Gross Royalty %</label><input id="fip-fee" type="number" min="0" max="100" step="0.01" value="6"></div>' +
+          '<div><label for="fip-mkt">Gross Marketing %</label><input id="fip-mkt" type="number" min="0" max="100" step="0.01" value="1"></div>' +
+          '<div><label for="fip-inn">Gross Innovation %</label><input id="fip-inn" type="number" min="0" max="100" step="0.01" value="1"></div>' +
+          '<div><label>Total franchise fee</label><div id="fip-total" class="fip-row">8.00%</div></div>' +
         '</div>' +
         '<div id="fip-health" class="fip-grid fip-hidden" style="margin-top:12px;">' +
           '<div><label for="fip-group">Group size</label><select id="fip-group"><option value="individual">Individual</option><option value="small_group">Small group</option><option value="large_group">Large group</option></select></div>' +
@@ -212,8 +274,28 @@
         '</div>' +
         '<div class="fip-actions"><button type="button" class="fip-save" id="fip-save">Save preset</button></div>' +
         '<div class="fip-preview" id="fip-preview"></div>' +
-        '<div class="fip-status" id="fip-status"></div>' +
+        '<div class="fip-status" id="fip-status" role="status"></div>' +
       '</div>';
+
+    el('fip-workspace-name').textContent = 'Workspace: ' + (workspace.name || 'Business Workspace');
+    if (businesses && businesses.length > 1) {
+      el('fip-workspace-wrap').className = '';
+      businesses.forEach(function (item) {
+        var opt = document.createElement('option');
+        opt.value = item.id;
+        opt.textContent = item.name || 'Business Workspace';
+        el('fip-workspace').appendChild(opt);
+      });
+      el('fip-workspace').value = workspace.id;
+      el('fip-workspace').addEventListener('change', function () {
+        var id = el('fip-workspace').value;
+        var chosen = businesses.find(function (item) { return item.id === id; });
+        if (chosen) {
+          render(root, chosen, businesses);
+          announce(chosen);
+        }
+      });
+    }
 
     var select = el('fip-code');
     CODES.forEach(function (item) {
@@ -223,9 +305,18 @@
       select.appendChild(opt);
     });
     select.value = workspace.industryPresetCode || workspace.industry_preset_code || 'standard_business';
-    if (cfg.franchise_fee_pct) el('fip-fee').value = String(cfg.franchise_fee_pct);
-    if (cfg.gross_marketing_pct != null) el('fip-mkt').value = String(cfg.gross_marketing_pct);
-    if (cfg.gross_innovation_pct != null) el('fip-inn').value = String(cfg.gross_innovation_pct);
+    if (cfg.royalty_pct != null) {
+      el('fip-fee').value = String(cfg.royalty_pct);
+      el('fip-mkt').value = String(cfg.marketing_pct);
+      el('fip-inn').value = String(cfg.innovation_pct);
+    } else if (select.value === 'franchisor') {
+      var legacyFee = cfg.franchise_fee_pct != null ? Number(cfg.franchise_fee_pct) : 6;
+      var legacyMkt = cfg.gross_marketing_pct != null ? Number(cfg.gross_marketing_pct) : 1;
+      var legacyInn = cfg.gross_innovation_pct != null ? Number(cfg.gross_innovation_pct) : 0;
+      el('fip-fee').value = String(Math.round((legacyFee - legacyMkt - legacyInn) * 100) / 100);
+      el('fip-mkt').value = String(legacyMkt);
+      el('fip-inn').value = String(legacyInn);
+    }
     if (cfg.group_size) el('fip-group').value = cfg.group_size;
     if (cfg.annual_base_cents) el('fip-annual').value = String(cfg.annual_base_cents / 100);
     if (cfg.statutory_carve_out_pct != null) {
@@ -233,7 +324,7 @@
       el('fip-stat').dataset.touched = '1';
     }
 
-    ['fip-code', 'fip-sample', 'fip-fee', 'fip-mkt', 'fip-inn', 'fip-group', 'fip-annual', 'fip-stat'].forEach(function (id) {
+    ['fip-code', 'fip-sample', 'fip-basis', 'fip-fee', 'fip-mkt', 'fip-inn', 'fip-group', 'fip-annual', 'fip-stat'].forEach(function (id) {
       el(id).addEventListener('input', refreshPreview);
       el(id).addEventListener('change', refreshPreview);
     });
@@ -242,28 +333,52 @@
     refreshPreview();
   }
 
-  function mount() {
+  function mount(changedId) {
     var root = document.getElementById(ROOT_ID);
     if (!root) return;
     injectStyles();
+    var sequence = ++mountSequence;
     api('/api/mod_workspaces').then(function (data) {
+      if (sequence !== mountSequence) return;
       var workspaces = data.workspaces || [];
-      var business = null;
-      for (var i = 0; i < workspaces.length; i++) {
-        if (workspaces[i].kind === 'BUSINESS') business = workspaces[i];
+      var businesses = workspaces.filter(function (w) { return w.kind === 'BUSINESS'; });
+      var activeId = changedId || data.activeWorkspaceId;
+      var active = workspaces.find(function (w) { return w.id === activeId; });
+      if (changedId && active && active.kind !== 'BUSINESS') {
+        previewSequence++;
+        selectedWorkspace = null;
+        root.innerHTML = '<div class="fip-card"><div class="fip-title">Industry and Allocation Preset</div><div class="fip-sub">Personal workspaces use the personal 6-bucket standard. Switch to a Business workspace to edit its preset.</div></div>';
+        announce(active);
+        return;
       }
+      var business = active && active.kind === 'BUSINESS' ? active : businesses[0];
       if (!business) {
+        selectedWorkspace = null;
         root.innerHTML = '<div class="fip-card"><div class="fip-title">Industry and Allocation Preset</div><div class="fip-sub">A Business workspace is required before a preset can be saved. The sample preview still uses the Business bucket keys.</div></div>';
         return;
       }
-      render(root, business);
+      render(root, business, businesses);
+      announce(business);
     }).catch(function () {
-      root.innerHTML = '';
+      if (sequence === mountSequence) root.innerHTML = '';
     });
   }
 
+  window.FactsBusinessPresets = {
+    getWorkspace: function () { return selectedWorkspace; },
+    updateWorkspace: function (workspace) {
+      if (selectedWorkspace && workspace && selectedWorkspace.id === workspace.id) {
+        selectedWorkspace = workspace;
+      }
+    }
+  };
+
+  window.addEventListener('facts:workspace-changed', function (event) {
+    if (event.detail && event.detail.workspaceId) mount(event.detail.workspaceId);
+  });
+
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', mount);
+    document.addEventListener('DOMContentLoaded', function () { mount(); });
   } else {
     mount();
   }

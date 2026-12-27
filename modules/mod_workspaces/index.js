@@ -23,13 +23,15 @@ const {
   PERSONAL_BUCKETS
 } = require('../../lib/workspaceProvisioner');
 const { ensureLedgerSchema } = require('../mod_ledger/schema');
+const { ensureAuditTable } = require('../../services/workspaceAudit');
 const {
   splitPersonalBuckets,
   pctConfigFromBucketRow
 } = require('../../utils/splitPersonalBuckets');
 const {
   ALLOWED_PRESET_CODES,
-  FRANCHISOR_FEE_RATES,
+  DEFAULT_FRANCHISOR_CONFIG,
+  splitCentsByPercents,
   BUSINESS_BUCKET_LABELS,
   SAMPLE_DEPOSIT_CENTS,
   previewPresetSplit,
@@ -260,7 +262,12 @@ router.post('/owner-draw', requireSession, asyncRoute(async (req, res) => {
 router.get('/industry-presets', requireSession, asyncRoute(async (_req, res) => {
   return res.json({
     codes: ALLOWED_PRESET_CODES,
-    franchisorFeeRates: FRANCHISOR_FEE_RATES,
+    franchisor: {
+      configurable: true,
+      components: ['royalty_pct', 'marketing_pct', 'innovation_pct'],
+      defaults: { ...DEFAULT_FRANCHISOR_CONFIG },
+      rounding: 'floor_remainder_to_operations'
+    },
     labels: BUSINESS_BUCKET_LABELS,
     sampleDepositCents: SAMPLE_DEPOSIT_CENTS,
     mapping: {
@@ -276,14 +283,16 @@ router.get('/industry-presets', requireSession, asyncRoute(async (_req, res) => 
 
 router.post('/industry-preset/preview', requireSession, asyncRoute(async (req, res) => {
   const body = req.body || {};
-  const depositCents = body.depositCents != null
-    ? Math.round(Number(body.depositCents))
-    : SAMPLE_DEPOSIT_CENTS;
+  const depositCents = body.depositCents != null ? body.depositCents : SAMPLE_DEPOSIT_CENTS;
   try {
+    if (body.grossCents != null && body.depositCents != null) {
+      throw new Error('Provide either grossCents or depositCents, not both.');
+    }
     const preview = previewPresetSplit(
       body.industry_preset_code || body.industryPresetCode || 'standard_business',
       body.preset_config || body.presetConfig || {},
-      depositCents
+      depositCents,
+      body.grossCents != null ? { grossCents: body.grossCents } : {}
     );
     return res.json({ success: true, preview });
   } catch (err) {
@@ -291,53 +300,74 @@ router.post('/industry-preset/preview', requireSession, asyncRoute(async (req, r
   }
 }));
 
-router.patch('/:workspaceId/industry-preset', requireSession, asyncRoute(async (req, res) => {
-  const workspaceId = String(req.params.workspaceId || '').trim();
-  if (!workspaceId) return res.status(400).json({ error: 'workspaceId is required.' });
+async function writeAllocationAudit(client, req, workspaceId, action, metadata) {
+  await client.query(
+    `INSERT INTO workspace_access_audit_logs (
+       actor_user_id, attempted_workspace_id, workspace_owner_user_id,
+       action, request_path, metadata
+     ) VALUES ($1, $2, $1, $3, $4, $5::jsonb)`,
+    [req.userId, workspaceId, action, String(req.originalUrl || '').slice(0, 2000), JSON.stringify(metadata)]
+  );
+}
 
-  await ensureWorkspaceSchema(pool);
-
-  const found = await pool.query(
-    `SELECT * FROM workspaces WHERE id = $1 AND owner_user_id = $2`,
-    [workspaceId, req.userId]
+async function lockBusinessWorkspace(client, workspaceId, userId) {
+  const found = await client.query(
+    'SELECT * FROM workspaces WHERE id = $1 AND owner_user_id = $2 FOR UPDATE',
+    [workspaceId, userId]
   );
   const workspace = found.rows[0];
-  if (!workspace) return res.status(404).json({ error: 'Workspace not found.' });
-
+  if (!workspace) {
+    const err = new Error('Workspace not found.');
+    err.httpStatus = 404;
+    throw err;
+  }
   if (workspace.kind !== 'BUSINESS') {
-    return res.status(403).json({
-      error: 'Industry presets apply to Business workspaces only. Personal workspaces stay on the personal standard.'
-    });
+    const err = new Error('Industry presets apply to Business workspaces only. Personal workspaces stay on the personal standard.');
+    err.httpStatus = 403;
+    throw err;
+  }
+  return workspace;
+}
+
+async function readBucketConfig(client, workspaceId) {
+  const cfg = await client.query(
+    `SELECT nec_pct, vel_pct, res_pct, gro_pct, lif_pct, leg_pct
+       FROM workspace_bucket_configs WHERE workspace_id = $1`,
+    [workspaceId]
+  );
+  return cfg.rows[0] || null;
+}
+
+async function saveAllocationChange(req, res, change) {
+  const workspaceId = String(req.params.workspaceId || '').trim();
+  if (!workspaceId) return res.status(400).json({ error: 'workspaceId is required.' });
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(workspaceId)) {
+    return res.status(400).json({ error: 'Invalid workspaceId format.' });
   }
 
-  const body = req.body || {};
-  let preset;
-  let config;
-  try {
-    preset = normalizePresetCode(body.industry_preset_code || body.industryPresetCode);
-    if (!ALLOWED_PRESET_CODES.includes(preset)) {
-      return res.status(400).json({ error: `Unknown industry_preset_code "${preset}".` });
-    }
-    config = validatePresetConfig(preset, body.preset_config || body.presetConfig || {});
-  } catch (err) {
-    return res.status(400).json({ error: err.message });
-  }
-
-  const preview = previewPresetSplit(preset, config, SAMPLE_DEPOSIT_CENTS);
-  const buckets = preview.buckets;
-
+  await ensureWorkspaceSchema(pool);
+  await ensureAuditTable(pool);
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    const previous = await lockBusinessWorkspace(client, workspaceId, req.userId);
+    if (previous.status !== 'ACTIVE') {
+      const err = new Error('Allocations can only be changed on an active Business workspace.');
+      err.httpStatus = 409;
+      throw err;
+    }
+    const previousBuckets = await readBucketConfig(client, workspaceId);
+    const next = change(previous);
     const updated = await client.query(
       `UPDATE workspaces
           SET industry_preset_code = $2,
               preset_config = $3::jsonb,
               updated_at = NOW()
-        WHERE id = $1 AND kind = 'BUSINESS'
+        WHERE id = $1 AND owner_user_id = $4 AND kind = 'BUSINESS'
         RETURNING *`,
-      [workspaceId, preset, JSON.stringify(config)]
+      [workspaceId, next.preset, JSON.stringify(next.config), req.userId]
     );
+    const b = next.buckets;
     await client.query(
       `INSERT INTO workspace_bucket_configs (
          workspace_id, nec_pct, vel_pct, res_pct, gro_pct, lif_pct, leg_pct
@@ -349,34 +379,103 @@ router.patch('/:workspaceId/industry-preset', requireSession, asyncRoute(async (
          gro_pct = EXCLUDED.gro_pct,
          lif_pct = EXCLUDED.lif_pct,
          leg_pct = 0`,
-      [
-        workspaceId,
-        buckets.nec_pct,
-        buckets.vel_pct,
-        buckets.res_pct,
-        buckets.gro_pct,
-        buckets.lif_pct
-      ]
+      [workspaceId, b.nec_pct, b.vel_pct, b.res_pct, b.gro_pct, b.lif_pct]
     );
+    await writeAllocationAudit(client, req, workspaceId, next.action, {
+      previous: {
+        industry_preset_code: previous.industry_preset_code,
+        preset_config: previous.preset_config,
+        buckets: previousBuckets
+      },
+      current: {
+        industry_preset_code: next.preset,
+        preset_config: next.config,
+        buckets: b
+      },
+      sample_deposit_cents: next.preview ? next.preview.depositCents : null,
+      calculation: next.preview ? next.preview.audit : null
+    });
+    const cfg = await readBucketConfig(client, workspaceId);
     await client.query('COMMIT');
-
-    const cfg = await pool.query(
-      `SELECT nec_pct, vel_pct, res_pct, gro_pct, lif_pct, leg_pct
-         FROM workspace_bucket_configs WHERE workspace_id = $1`,
-      [workspaceId]
-    );
-
     return res.json({
       success: true,
-      workspace: serializeWorkspace({ ...updated.rows[0], ...(cfg.rows[0] || {}) }),
-      preview
+      workspace: serializeWorkspace({ ...updated.rows[0], ...(cfg || {}) }),
+      ...(next.preview ? { preview: next.preview } : {})
     });
   } catch (err) {
     try { await client.query('ROLLBACK'); } catch (_) { /* ignore */ }
+    if (err.httpStatus) return res.status(err.httpStatus).json({ error: err.message });
     throw err;
   } finally {
     client.release();
   }
+}
+
+function badRequest(message) {
+  const err = new Error(message);
+  err.httpStatus = 400;
+  return err;
+}
+
+router.patch('/:workspaceId/industry-preset', requireSession, asyncRoute(async (req, res) => {
+  const body = req.body || {};
+  let preset;
+  let config;
+  let preview;
+  let validationError = null;
+  try {
+    preset = normalizePresetCode(body.industry_preset_code || body.industryPresetCode);
+    if (!ALLOWED_PRESET_CODES.includes(preset)) {
+      throw new Error(`Unknown industry_preset_code "${preset}".`);
+    }
+    config = validatePresetConfig(preset, body.preset_config || body.presetConfig || {});
+    preview = previewPresetSplit(preset, config, SAMPLE_DEPOSIT_CENTS);
+  } catch (err) {
+    validationError = badRequest(err.message);
+  }
+  return saveAllocationChange(req, res, () => {
+    if (validationError) throw validationError;
+    return {
+      preset,
+      config,
+      buckets: preview.buckets,
+      preview,
+      action: 'WORKSPACE_PRESET_SAVED'
+    };
+  });
+}));
+
+// Save an explicit custom allocation for one Business workspace.
+router.patch('/:workspaceId/allocations', requireSession, asyncRoute(async (req, res) => {
+  const input = req.body && req.body.allocations;
+  return saveAllocationChange(req, res, (workspace) => {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw badRequest('allocations must contain NEC, VEL, RES, GRO, and LIF percentages.');
+    }
+    const keys = ['NEC', 'VEL', 'RES', 'GRO', 'LIF'];
+    for (const key of Object.keys(input)) {
+      if (!keys.includes(key)) throw badRequest(`Unsupported Business bucket "${key}".`);
+    }
+    const buckets = { leg_pct: 0 };
+    let total = 0;
+    for (const key of keys) {
+      const value = input[key];
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 100 ||
+          Math.abs(value * 100 - Math.round(value * 100)) > 1e-7) {
+        throw badRequest(`${key} must be a percentage from 0 to 100 with at most two decimal places.`);
+      }
+      const hundredths = Math.round(value * 100);
+      total += hundredths;
+      buckets[`${key.toLowerCase()}_pct`] = hundredths / 100;
+    }
+    if (total !== 10000) throw badRequest('Allocation must total 100%.');
+    return {
+      preset: workspace.industry_preset_code || 'standard_business',
+      config: { ...(workspace.preset_config || {}), custom_allocation: true },
+      buckets,
+      action: 'WORKSPACE_CUSTOM_ALLOCATION_SAVED'
+    };
+  });
 }));
 
 router.post('/activate-elite', requireSession, asyncRoute(async (req, res) => {
