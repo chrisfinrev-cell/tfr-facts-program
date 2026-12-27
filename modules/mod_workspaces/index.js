@@ -265,7 +265,12 @@ router.get('/industry-presets', requireSession, asyncRoute(async (_req, res) => 
     franchisor: {
       configurable: true,
       components: ['royalty_pct', 'marketing_pct', 'innovation_pct'],
-      defaults: { ...DEFAULT_FRANCHISOR_CONFIG },
+      combinedComponent: 'marketing_innovation_pct',
+      defaults: {
+        ...DEFAULT_FRANCHISOR_CONFIG,
+        marketing_innovation_pct: DEFAULT_FRANCHISOR_CONFIG.marketing_pct + DEFAULT_FRANCHISOR_CONFIG.innovation_pct,
+        total_franchise_fee_pct: DEFAULT_FRANCHISOR_CONFIG.royalty_pct + DEFAULT_FRANCHISOR_CONFIG.marketing_pct + DEFAULT_FRANCHISOR_CONFIG.innovation_pct
+      },
       rounding: 'floor_remainder_to_operations'
     },
     labels: BUSINESS_BUCKET_LABELS,

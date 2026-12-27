@@ -82,6 +82,33 @@ describe('workspace preset persistence on local PostgreSQL', { skip: !testUrl },
     assert.equal(audit.rows[0].metadata.calculation.rounding.adjustment_bucket, 'NEC');
   });
 
+  it('saves the 7% default and preserves previously saved franchise allocations', async () => {
+    const previous = await snapshot();
+    const preview = await request('POST', '/api/mod_workspaces/industry-preset/preview', {
+      industry_preset_code: 'franchisor', grossCents: 10000000
+    });
+    assert.equal(preview.status, 200);
+    assert.equal(preview.data.preview.depositCents, 700000);
+    assert.deepEqual(preview.data.preview.allocations, { NEC: 300000, VEL: 225000, RES: 75000, GRO: 50000, LIF: 50000, LEG: 0 });
+    await provisioner.provisionBusinessWithLinkedIndividual(owner, null, null, pool);
+    assert.deepEqual(await snapshot(), previous);
+
+    const res = await request('PATCH', `/api/mod_workspaces/${business.id}/industry-preset`, {
+      industry_preset_code: 'franchisor',
+      preset_config: { royalty_pct: 6, marketing_innovation_pct: 1 }
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+    assert.deepEqual(res.data.workspace.presetConfig, {
+      royalty_pct: 6, marketing_pct: 0.5, innovation_pct: 0.5, total_franchise_fee_pct: 7
+    });
+    const audit = await pool.query(
+      "SELECT * FROM workspace_access_audit_logs WHERE attempted_workspace_id = $1 ORDER BY created_at DESC",
+      [business.id]
+    );
+    assert.equal(audit.rows[0].metadata.previous.preset_config.total_franchise_fee_pct, 8);
+    assert.equal(audit.rows[0].metadata.calculation.marketing_innovation_pct, 1);
+  });
+
   it('preserves Business and Personal allocations during reprovisioning', async () => {
     await pool.query(
       `UPDATE workspace_bucket_configs SET nec_pct=45, vel_pct=15, res_pct=10, gro_pct=10, lif_pct=10, leg_pct=10

@@ -93,6 +93,35 @@ describe('franchisor gross-anchored carve-out', () => {
 describe('configurable franchise components', () => {
   const components = { royalty_pct: 6, marketing_pct: 1, innovation_pct: 1 };
 
+  it('defaults to 6% royalty plus 1% combined Marketing and Innovation', () => {
+    const expected = { NEC: 300000, VEL: 225000, RES: 75000, GRO: 50000, LIF: 50000, LEG: 0 };
+    for (const config of [{}, { royalty_pct: 6, marketing_innovation_pct: 1 }, { royalty_pct: 6, marketing_pct: 0.5, innovation_pct: 0.5 }]) {
+      const p = previewPresetSplit('franchisor', config, undefined, { grossCents: 10000000 });
+      assert.deepEqual(p.config, { royalty_pct: 6, marketing_pct: 0.5, innovation_pct: 0.5, total_franchise_fee_pct: 7 });
+      assert.equal(p.depositCents, 700000);
+      assert.deepEqual(p.allocations, expected);
+      assert.equal(p.audit.marketing_innovation_pct, 1);
+      assert.equal(p.audit.rounding.adjustment_cents, 0);
+    }
+    const deposit = previewPresetSplit('franchisor', {}, 700000);
+    assert.deepEqual(deposit.allocations, expected);
+  });
+
+  it('splits a custom combined percentage evenly and allows uneven components', () => {
+    const even = previewPresetSplit('franchisor', { royalty_pct: 6, marketing_innovation_pct: 1.01 }, undefined, { grossCents: 10000000 });
+    assert.equal(even.config.marketing_pct, 0.505);
+    assert.equal(even.config.innovation_pct, 0.505);
+    assert.equal(even.config.total_franchise_fee_pct, 7.01);
+    assert.equal(even.allocations.GRO, 50500);
+    assert.equal(even.allocations.LIF, 50500);
+
+    const uneven = previewPresetSplit('franchisor', { royalty_pct: 6, marketing_pct: 0.7, innovation_pct: 0.3, marketing_innovation_pct: 1 }, undefined, { grossCents: 10000000 });
+    assert.equal(uneven.allocations.GRO, 70000);
+    assert.equal(uneven.allocations.LIF, 30000);
+    assert.throws(() => previewPresetSplit('franchisor', { royalty_pct: 6, marketing_pct: 1, innovation_pct: 1, marketing_innovation_pct: 1 }));
+    assert.throws(() => previewPresetSplit('franchisor', { royalty_pct: 6, marketing_pct: 1, marketing_innovation_pct: 1 }));
+  });
+
   it('adds explicit gross components and allocates gross sales', () => {
     const p = previewPresetSplit('franchisor', components, undefined, { grossCents: 10000000 });
     assert.deepEqual(p.config, { ...components, total_franchise_fee_pct: 8 });
@@ -141,7 +170,8 @@ describe('configurable franchise components', () => {
       { royalty_pct: 99, marketing_pct: 1, innovation_pct: 1 },
       { royalty_pct: 6, marketing_pct: 'abc', innovation_pct: 1 },
       { royalty_pct: 6, marketing_pct: null, innovation_pct: 1 },
-      { royalty_pct: 6, marketing_pct: 1.001, innovation_pct: 1 },
+      { royalty_pct: 6, marketing_pct: 1.0001, innovation_pct: 1 },
+      { royalty_pct: 6.001, marketing_pct: 0.5, innovation_pct: 0.5 },
       { royalty_pct: 6, marketing_pct: 1 },
       { ...components, total_franchise_fee_pct: 7 },
       { ...components, franchise_fee_pct: 6 }

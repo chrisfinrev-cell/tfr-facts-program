@@ -133,9 +133,22 @@
       var values = [cfg.royalty_pct, cfg.marketing_pct, cfg.innovation_pct];
       var valid = values.every(function (v) { return v !== null && Number.isFinite(v); });
       el('fip-total').textContent = valid
-        ? (Math.round(values.reduce(function (a, b) { return a + b; }, 0) * 100) / 100).toFixed(2) + '%'
+        ? formatPct(values.reduce(function (a, b) { return a + b; }, 0)) + '%'
         : '—';
     }
+  }
+
+  function formatPct(value) {
+    var rounded = Math.round(Number(value) * 1000) / 1000;
+    return rounded.toFixed(Math.round(rounded * 1000) % 10 === 0 ? 2 : 3);
+  }
+
+  function syncCombined() {
+    var m = numberInput('fip-mkt');
+    var i = numberInput('fip-inn');
+    el('fip-combined').value = m !== null && i !== null && Number.isFinite(m) && Number.isFinite(i)
+      ? String((Math.round(m * 1000) + Math.round(i * 1000)) / 1000)
+      : '';
   }
 
   function row(label, value) {
@@ -152,7 +165,8 @@
     var extra = '';
     if (preview.franchisor) {
       var f = preview.franchisor;
-      extra = row('Total franchise fee (% of gross sales)', f.total_franchise_fee_pct.toFixed(2) + '%') +
+      extra = row('Total franchise fee (% of gross sales)', formatPct(f.total_franchise_fee_pct) + '%') +
+        row('Combined Marketing and Innovation (% of gross sales)', formatPct(f.marketing_innovation_pct) + '%') +
         row('Royalty share of deposit', (f.royaltyShareOfDeposit * 100).toFixed(2) + '%') +
         row('Marketing share of deposit', (f.marketingShareOfDeposit * 100).toFixed(2) + '%') +
         row('Innovation share of deposit', (f.innovationShareOfDeposit * 100).toFixed(2) + '%');
@@ -259,9 +273,10 @@
         '</div>' +
         '<div id="fip-franchisor" class="fip-grid fip-hidden" style="margin-top:12px;">' +
           '<div><label for="fip-fee">Gross Royalty %</label><input id="fip-fee" type="number" min="0" max="100" step="0.01" value="6"></div>' +
-          '<div><label for="fip-mkt">Gross Marketing %</label><input id="fip-mkt" type="number" min="0" max="100" step="0.01" value="1"></div>' +
-          '<div><label for="fip-inn">Gross Innovation %</label><input id="fip-inn" type="number" min="0" max="100" step="0.01" value="1"></div>' +
-          '<div><label>Total franchise fee</label><div id="fip-total" class="fip-row">8.00%</div></div>' +
+          '<div><label for="fip-combined">Combined Gross Marketing and Innovation %</label><input id="fip-combined" type="number" min="0" max="100" step="0.01" value="1"></div>' +
+          '<div><label for="fip-mkt">Gross Marketing %</label><input id="fip-mkt" type="number" min="0" max="100" step="0.001" value="0.5"></div>' +
+          '<div><label for="fip-inn">Gross Innovation %</label><input id="fip-inn" type="number" min="0" max="100" step="0.001" value="0.5"></div>' +
+          '<div><label>Total franchise fee</label><div id="fip-total" class="fip-row">7.00%</div></div>' +
         '</div>' +
         '<div id="fip-health" class="fip-grid fip-hidden" style="margin-top:12px;">' +
           '<div><label for="fip-group">Group size</label><select id="fip-group"><option value="individual">Individual</option><option value="small_group">Small group</option><option value="large_group">Large group</option></select></div>' +
@@ -323,6 +338,20 @@
       el('fip-stat').value = String(cfg.statutory_carve_out_pct);
       el('fip-stat').dataset.touched = '1';
     }
+
+    syncCombined();
+    el('fip-combined').addEventListener('input', function () {
+      var combined = numberInput('fip-combined');
+      var half = combined !== null && Number.isFinite(combined) ? String(combined / 2) : '';
+      el('fip-mkt').value = half;
+      el('fip-inn').value = half;
+      refreshPreview();
+    });
+    el('fip-combined').addEventListener('change', refreshPreview);
+    ['fip-mkt', 'fip-inn'].forEach(function (id) {
+      el(id).addEventListener('input', syncCombined);
+      el(id).addEventListener('change', syncCombined);
+    });
 
     ['fip-code', 'fip-sample', 'fip-basis', 'fip-fee', 'fip-mkt', 'fip-inn', 'fip-group', 'fip-annual', 'fip-stat'].forEach(function (id) {
       el(id).addEventListener('input', refreshPreview);

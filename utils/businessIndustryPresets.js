@@ -44,8 +44,8 @@ const ALLOWED_PRESET_CODES = Object.freeze([
 
 const DEFAULT_FRANCHISOR_CONFIG = Object.freeze({
   royalty_pct: 6,
-  marketing_pct: 1,
-  innovation_pct: 1
+  marketing_pct: 0.5,
+  innovation_pct: 0.5
 });
 
 const BUSINESS_BUCKET_LABELS = Object.freeze({
@@ -177,13 +177,29 @@ function componentHundredths(value, name) {
   return hundredths;
 }
 
+// Work in thousandths of a percent so any combined Marketing/Innovation
+// percentage with two decimals can be divided exactly in half.
+function componentThousandths(value, name) {
+  const validType = typeof value === 'number' ||
+    (typeof value === 'string' && /^\d+(\.\d+)?$/.test(value.trim()));
+  const n = Number(value);
+  if (!validType || !Number.isFinite(n) || n < 0 || n > 100) {
+    throw new Error(`${name} must be a number from 0 to 100.`);
+  }
+  const thousandths = Math.round(n * 1000);
+  if (Math.abs(n * 1000 - thousandths) > 1e-7) {
+    throw new Error(`${name} must have at most three decimal places.`);
+  }
+  return thousandths;
+}
+
 /**
  * All components are percentages of gross sales.
  * Legacy deposits used franchise_fee_pct as the total; its royalty was the
  * portion remaining after Marketing and Innovation.
  */
 function normalizeFranchisorConfig(config) {
-  const newKeys = ['royalty_pct', 'royaltyPct', 'marketing_pct', 'marketingPct', 'innovation_pct', 'innovationPct', 'total_franchise_fee_pct', 'totalFranchiseFeePct'];
+  const newKeys = ['royalty_pct', 'royaltyPct', 'marketing_pct', 'marketingPct', 'innovation_pct', 'innovationPct', 'marketing_innovation_pct', 'marketingInnovationPct', 'total_franchise_fee_pct', 'totalFranchiseFeePct'];
   const legacyKeys = ['franchise_fee_pct', 'franchiseFeePct', 'gross_marketing_pct', 'grossMarketingPct', 'gross_innovation_pct', 'grossInnovationPct'];
   const hasNew = newKeys.some((key) => config[key] !== undefined);
   const hasLegacy = legacyKeys.some((key) => config[key] !== undefined);
@@ -199,9 +215,9 @@ function normalizeFranchisorConfig(config) {
     const mktValue = firstDefined(config, ['gross_marketing_pct', 'grossMarketingPct']);
     const innValue = firstDefined(config, ['gross_innovation_pct', 'grossInnovationPct']);
     const fee = componentHundredths(feeValue == null ? 6 : feeValue, 'franchise_fee_pct');
-    marketing = componentHundredths(mktValue == null ? 1 : mktValue, 'gross_marketing_pct');
-    innovation = componentHundredths(innValue == null ? 0 : innValue, 'gross_innovation_pct');
-    royalty = fee - marketing - innovation;
+    marketing = componentHundredths(mktValue == null ? 1 : mktValue, 'gross_marketing_pct') * 10;
+    innovation = componentHundredths(innValue == null ? 0 : innValue, 'gross_innovation_pct') * 10;
+    royalty = fee * 10 - marketing - innovation;
     if (royalty < 0) {
       throw new Error('Gross carve-outs must not exceed franchise_fee_pct.');
     }
@@ -210,34 +226,53 @@ function normalizeFranchisorConfig(config) {
     const r = firstDefined(source, ['royalty_pct', 'royaltyPct']);
     const m = firstDefined(source, ['marketing_pct', 'marketingPct']);
     const i = firstDefined(source, ['innovation_pct', 'innovationPct']);
-    royalty = componentHundredths(r, 'royalty_pct');
-    marketing = componentHundredths(m, 'marketing_pct');
-    innovation = componentHundredths(i, 'innovation_pct');
+    const combined = firstDefined(source, ['marketing_innovation_pct', 'marketingInnovationPct']);
+    royalty = componentHundredths(r, 'royalty_pct') * 10;
+    if (combined !== undefined) {
+      const combinedValue = componentHundredths(combined, 'marketing_innovation_pct') * 10;
+      if (m === undefined && i === undefined) {
+        marketing = combinedValue / 2;
+        innovation = combinedValue / 2;
+      } else {
+        marketing = componentThousandths(m, 'marketing_pct');
+        innovation = componentThousandths(i, 'innovation_pct');
+        if (marketing + innovation !== combinedValue) {
+          throw new Error('marketing_innovation_pct must equal marketing_pct + innovation_pct.');
+        }
+      }
+    } else {
+      marketing = componentThousandths(m, 'marketing_pct');
+      innovation = componentThousandths(i, 'innovation_pct');
+    }
   }
 
   const total = royalty + marketing + innovation;
-  if (total <= 0 || total > 10000) {
+  if (total <= 0 || total > 100000) {
     throw new Error('total_franchise_fee_pct must be greater than 0 and at most 100.');
   }
   const suppliedTotal = firstDefined(config, ['total_franchise_fee_pct', 'totalFranchiseFeePct']);
   if (suppliedTotal !== undefined &&
-      componentHundredths(suppliedTotal, 'total_franchise_fee_pct') !== total) {
+      componentThousandths(suppliedTotal, 'total_franchise_fee_pct') !== total) {
     throw new Error('total_franchise_fee_pct must equal royalty_pct + marketing_pct + innovation_pct.');
   }
 
   return {
-    royalty_pct: royalty / 100,
-    marketing_pct: marketing / 100,
-    innovation_pct: innovation / 100,
-    total_franchise_fee_pct: total / 100
+    royalty_pct: royalty / 1000,
+    marketing_pct: marketing / 1000,
+    innovation_pct: innovation / 1000,
+    total_franchise_fee_pct: total / 1000
   };
+}
+
+function franchiseThousandths(value) {
+  return BigInt(Math.round(Number(value) * 1000));
 }
 
 // Royalty is divided using the existing relative weights 40:30:10.
 function franchiseNumerators(config) {
-  const r = BigInt(pctToHundredths(config.royalty_pct));
-  const m = BigInt(pctToHundredths(config.marketing_pct));
-  const i = BigInt(pctToHundredths(config.innovation_pct));
+  const r = franchiseThousandths(config.royalty_pct);
+  const m = franchiseThousandths(config.marketing_pct);
+  const i = franchiseThousandths(config.innovation_pct);
   return {
     denominator: (r + m + i) * 80n,
     weights: {
@@ -288,7 +323,7 @@ function computeFranchisorDepositSplit(input) {
   }
 
   const config = normalizeFranchisorConfig(input);
-  const totalH = BigInt(pctToHundredths(config.total_franchise_fee_pct));
+  const totalH = franchiseThousandths(config.total_franchise_fee_pct);
   const { denominator, weights } = franchiseNumerators(config);
 
   let depositCents;
@@ -301,17 +336,17 @@ function computeFranchisorDepositSplit(input) {
       throw new Error('grossCents must be a positive integer.');
     }
     const grossFeeNumerator = BigInt(grossCents) * totalH;
-    depositCents = Number((grossFeeNumerator + 5000n) / 10000n);
+    depositCents = Number((grossFeeNumerator + 50000n) / 100000n);
     if (depositCents <= 0) {
       throw new Error('Gross sales produce a franchise fee smaller than one cent.');
     }
     // Compute each bucket directly from gross sales.
-    floored = distributeFranchise(grossCents, 1n, 80n * 10000n, weights);
+    floored = distributeFranchise(grossCents, 1n, 80n * 100000n, weights);
     grossConversion = {
       gross_cents: grossCents,
-      exact_fee_cents: Number(grossFeeNumerator) / 10000,
+      exact_fee_cents: Number(grossFeeNumerator) / 100000,
       deposit_cents: depositCents,
-      conversion_adjustment_cents: depositCents - Number(grossFeeNumerator) / 10000,
+      conversion_adjustment_cents: depositCents - Number(grossFeeNumerator) / 100000,
       method: 'nearest_cent_half_up'
     };
   } else {
@@ -342,6 +377,7 @@ function computeFranchisorDepositSplit(input) {
       version: 'franchise_components_v2',
       basis: hasGross ? 'gross_sales' : 'franchise_deposit',
       components: { ...config },
+      marketing_innovation_pct: (Math.round(config.marketing_pct * 1000) + Math.round(config.innovation_pct * 1000)) / 1000,
       royalty_split_weights: { NEC: 40, VEL: 30, RES: 10 },
       gross_conversion: grossConversion,
       rounding,
@@ -525,6 +561,7 @@ function previewPresetSplit(code, rawConfig, depositCents = SAMPLE_DEPOSIT_CENTS
       franchisor: {
         ...config,
         franchiseFeePct: split.franchiseFeePct,
+        marketing_innovation_pct: split.audit.marketing_innovation_pct,
         royaltyShareOfDeposit: split.royaltyShareOfDeposit,
         marketingShareOfDeposit: split.marketingShareOfDeposit,
         innovationShareOfDeposit: split.innovationShareOfDeposit
