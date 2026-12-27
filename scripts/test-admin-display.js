@@ -193,6 +193,7 @@ test('both admin endpoints count assignments consistently and exclude launch cod
     INSERT INTO invite_codes (code, status, created_by, assigned_name)
     VALUES ('FIN-REV-DISPLAY', 'ACTIVE', 'admin', 'Launch Recipient')
   `);
+  await require('../lib/inviteCodes').ensureSharedInvitePool(pool, 'admin');
   const initial = await compareCounts({ available: 100, assigned: 0, used: 0, active: 100 });
   const codes = initial.beta.codes.map((c) => c.code);
 
@@ -210,6 +211,9 @@ test('both admin endpoints count assignments consistently and exclude launch cod
   await pool.query(
     `UPDATE invite_codes SET status = 'REVOKED', assigned_email = 'revoked@example.test'
      WHERE code = $1`, [codes[4]]);
+  await compareCounts({ available: 96, assigned: 2, used: 1, active: 98 });
+  const generated = await request('POST', '/api/admin/invite-codes/generate', {}, adminId);
+  assert.strictEqual(generated.status, 200, JSON.stringify(generated.data));
 
   const result = await compareCounts({ available: 98, assigned: 2, used: 1, active: 100 });
   assert.strictEqual(result.invites.revoked, 1);
@@ -261,7 +265,7 @@ test('empty invite lists return zero counts and render empty fallback counts', a
     getDb() { return pool; },
     loadAdminUser: async () => ({}),
     adminCreatedBy: () => 'admin',
-    ensureSharedInvitePool: async () => ({ codes: [] }),
+    readInviteCodes: async () => [],
     appBaseUrl: () => 'http://localhost',
     signupUrlForCode: () => '',
     INVITE_STATUS: require('../lib/inviteCodes').INVITE_STATUS,

@@ -1064,7 +1064,10 @@
               <h2>Founder Beta Codes</h2>
               <p style="font-size:13px;color:#a1a1aa;margin:6px 0 0;">Ten single-use codes. Each one sends the Founder letter. Activating a code labels that person Founder in the affiliate program. Recall takes an unused assigned code back so it can be sent again. A signed-up code cannot be recalled, and the person's account is left alone.</p>
             </div>
-            <button class="btn btn-secondary btn-sm" onclick="copyFounderCodes()">Copy All</button>
+            <div>
+              <button class="btn btn-secondary btn-sm" id="generateFounderCodes" onclick="generateFounderCodes()">Create Missing Founder Codes</button>
+              <button class="btn btn-secondary btn-sm" onclick="copyFounderCodes()">Copy All</button>
+            </div>
           </div>
           <div class="table-wrap">
             <table>
@@ -2859,12 +2862,23 @@
       }
       const exhausted = i.max_uses != null && i.uses_count != null
         && Number(i.uses_count) >= Number(i.max_uses);
-      if (has(['USED', 'SIGNED_UP', 'CLAIMED']) || present(i.claimed_by_user_id)
+      const partial = Number(i.uses_count) > 0 && !exhausted
+        && (i.max_uses == null || Number(i.max_uses) > 1);
+      if (has(['USED', 'SIGNED_UP']) || exhausted) return ['Used', 'badge-green'];
+      if (partial) {
+        if (has(['EXPIRED'])) return ['Expired', 'badge-gray'];
+        return ['Partially used', 'badge-yellow'];
+      }
+      if (has(['CLAIMED']) || present(i.claimed_by_user_id)
           || present(i.claimed_at) || present(i.usedAt) || present(i.used_at)
-          || present(i.usedBy) || exhausted) {
+          || present(i.usedBy)) {
         return ['Used', 'badge-green'];
       }
       if (has(['EXPIRED'])) return ['Expired', 'badge-gray'];
+      const known = ['ACTIVE', 'AVAILABLE', 'ASSIGNED'];
+      if (statuses.some(function (s) { return known.indexOf(s) === -1; })) {
+        return ['Unknown', 'badge-gray'];
+      }
       if (inviteHasRecipient(i) || has(['ASSIGNED'])) return ['Assigned', 'badge-blue'];
       return ['Available', 'badge-gray'];
     }
@@ -3181,6 +3195,22 @@
       loadBetaInviteTracking();
     }
 
+    async function generateFounderCodes() {
+      const button = document.getElementById('generateFounderCodes');
+      if (button) button.disabled = true;
+      try {
+        const data = await adminJson('/api/admin/founder-codes/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}'
+        });
+        if (data && !data.success) alert(data.error || 'Failed to generate Founder codes.');
+        await loadBetaInviteTracking();
+      } finally {
+        if (button) button.disabled = false;
+      }
+    }
+
     async function sendFounderCode(code) {
       const email = window.prompt('Email Founder code ' + code + ' to:');
       if (!email || !email.trim()) return;
@@ -3287,8 +3317,9 @@
       if (founderBody) {
         founderBody.innerHTML = window.__FOUNDER_CODES__.length
           ? window.__FOUNDER_CODES__.map(function (code) {
-            const unused = code.status !== 'signed_up';
-            const assignedUnused = unused && Boolean(code.sent_to_email || code.sent_to_name);
+            const founderDisplay = inviteDisplayStatus(code, false)[0];
+            const unused = founderDisplay === 'Available' || founderDisplay === 'Assigned';
+            const assignedUnused = founderDisplay === 'Assigned' && inviteHasRecipient(code);
             const usedEmail = code.claimed_by_email || code.sent_to_email || '';
             const upgradeBtns = codeRowEliteBusinessButtons(
               code.claimed_by_user_id || code.resolved_user_id,

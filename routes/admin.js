@@ -26,6 +26,9 @@ const {
   generateInviteCodes,
   ensureSharedInvitePool,
   ensureFounderBetaCodes,
+  readInviteCodes,
+  readFounderBetaCodes,
+  FOUNDER_ACTIONABLE_SQL,
   listActiveInviteCodes,
   findActiveInviteCode,
   findNextUnassignedInviteCode,
@@ -662,9 +665,8 @@ function inviteCodeSignupShape(row, base) {
 router.get('/invite-codes', requireAdmin, async (req, res) => {
   const db = getDb(req);
   try {
-    const row = await loadAdminUser(req);
-    const result = await ensureSharedInvitePool(db, adminCreatedBy(req, row));
-    const codes = Array.isArray(result && result.codes) ? result.codes.filter(Boolean) : [];
+    const result = await readInviteCodes(db);
+    const codes = Array.isArray(result) ? result.filter(Boolean) : [];
     const wanted = String((req.query && req.query.status) || '').toUpperCase();
     const base = appBaseUrl();
     const { attachAccountTypesToInviteCodes } = require('../lib/accountType');
@@ -765,8 +767,7 @@ router.post('/invite-codes/generate', requireAdmin, async (req, res) => {
 router.get('/beta-pool', requireAdmin, async (req, res) => {
   const db = getDb(req);
   try {
-    const row = await loadAdminUser(req);
-    const { codes } = await ensureSharedInvitePool(db, adminCreatedBy(req, row));
+    const codes = await readInviteCodes(db);
     const base = appBaseUrl();
     const mapped = codes.map((code) => inviteCodeSignupShape(code, base));
     const count = (status) => mapped.filter((row) => row.status === status).length;
@@ -815,8 +816,10 @@ router.post('/beta-pool/assign', requireAdmin, async (req, res) => {
       const active = await listActiveInviteCodes(db);
       invite = active.find((code) => Number(code.id) === Number(body.inviteId)) || null;
     }
+    let automaticallySelected = false;
     if (!invite) {
       invite = await findNextUnassignedInviteCode(db);
+      automaticallySelected = true;
     }
     if (!invite) {
       return res.status(409).json({
@@ -825,7 +828,8 @@ router.post('/beta-pool/assign', requireAdmin, async (req, res) => {
     }
     const assigned = await assignInviteCodeRecipient(db, invite.code, {
       name: body.name,
-      email
+      email,
+      onlyUnassigned: automaticallySelected
     });
     if (!assigned || !assigned.ok) {
       return res.status(409).json({ error: (assigned && assigned.error) || 'Could not assign that code.' });
@@ -960,17 +964,29 @@ router.post('/beta-codes/send', requireAdmin, async (req, res) => {
   }
 });
 
+// Explicitly create any missing Founder codes without sending an email.
+router.post('/founder-codes/generate', requireAdmin, async (req, res) => {
+  const db = getDb(req);
+  try {
+    const adminRow = await loadAdminUser(req);
+    const before = await readFounderBetaCodes(db);
+    const codes = await ensureFounderBetaCodes(db, adminCreatedBy(req, adminRow));
+    return res.json({
+      success: true,
+      generated: Math.max(0, codes.length - before.length),
+      founderCodes: codes.filter((invite) => !require('../lib/inviteCodes').isLaunchInviteCode(invite.code))
+    });
+  } catch (err) {
+    console.error('Error generating Founder codes:', err.message);
+    return res.status(500).json({ success: false, error: 'Failed to generate Founder codes.' });
+  }
+});
+
 // --- 2. GET /api/admin/tracking ---
 router.get('/tracking', requireAdmin, async (req, res) => {
   const db = getDb(req);
 
   try {
-    try {
-      await ensureBetaInviteTables(db);
-    } catch (prepErr) {
-      console.warn('beta invite tables could not be prepared:', prepErr.message);
-    }
-
     let masterCodes = { rows: [] };
     try {
       masterCodes = await db.query(
@@ -1036,20 +1052,13 @@ router.get('/tracking', requireAdmin, async (req, res) => {
     let founderCodes = [];
     let founderError = null;
     try {
-      let createdBy = 'founder';
-      try {
-        const adminRow = await loadAdminUser(req);
-        createdBy = adminCreatedBy(req, adminRow);
-      } catch (adminErr) {
-        console.warn('founder code owner lookup skipped:', adminErr.message);
-      }
-      founderCodes = await ensureFounderBetaCodes(db, createdBy);
+      founderCodes = await readFounderBetaCodes(db);
     } catch (founderErr) {
       founderError = founderErr.message || 'Could not load Founder codes.';
       console.warn('founder beta codes unavailable:', founderError);
     }
 
-    const letters = (await listResolvedLetters(db)).map((letter) => {
+    const letters = (await listResolvedLetters(db, { readOnly: true })).map((letter) => {
       const sampleCode = letter.key === 'founder'
         ? 'FOUNDER-XXXX-XXXX'
         : (letter.key === 'hundred' ? 'P100-XXXX-XXXX' : 'FACTS-XXXX-XXXX');
@@ -1111,6 +1120,7 @@ router.post('/send-beta-invite', requireAdmin, async (req, res) => {
       if (body.code && !invite) {
         return res.status(409).json({ error: 'That code is not available. It may already be used.' });
       }
+      const automaticallySelected = !invite;
       if (!invite) {
         invite = await findNextUnassignedInviteCode(db);
       }
@@ -1119,7 +1129,9 @@ router.post('/send-beta-invite', requireAdmin, async (req, res) => {
           error: 'No unassigned Prime 100 codes are left. Already reserved or used codes were left alone.'
         });
       }
-      const assigned = await assignInviteCodeRecipient(db, invite.code, { name, email });
+      const assigned = await assignInviteCodeRecipient(db, invite.code, {
+        name, email, onlyUnassigned: automaticallySelected
+      });
       if (!assigned || !assigned.ok) {
         return res.status(409).json({ error: (assigned && assigned.error) || 'Could not assign that code.' });
       }
@@ -1156,8 +1168,7 @@ router.post('/send-beta-invite', requireAdmin, async (req, res) => {
         `SELECT id, code, recipient_metadata
          FROM beta_invites
          WHERE recipient_metadata->>'pool' = 'founder'
-           AND claimed_by_user_id IS NULL
-           AND uses_count < max_uses
+           AND ${FOUNDER_ACTIONABLE_SQL}
            ${codeClause}
          ORDER BY (sent_to_email IS NULL) DESC, id ASC
          LIMIT 1`,
@@ -1172,9 +1183,13 @@ router.post('/send-beta-invite', requireAdmin, async (req, res) => {
         `UPDATE beta_invites
          SET sent_to_name = $2, sent_to_email = $3
          WHERE id = $1
+           AND ${FOUNDER_ACTIONABLE_SQL}
          RETURNING id, code, sent_to_name, sent_to_email, recipient_metadata`,
         [found.rows[0].id, name || null, email]
       );
+      if (!updated.rows[0]) {
+        return res.status(409).json({ error: 'That Founder code is no longer available to send.' });
+      }
       const deliveries = await deliverInviteRows(db, updated.rows);
       const delivery = deliveries[0] || {};
       const code = updated.rows[0].code;
