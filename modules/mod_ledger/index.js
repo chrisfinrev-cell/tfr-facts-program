@@ -123,22 +123,7 @@ router.get(
  * BUSINESS rejects LEG; PERSONAL allows 6 buckets. Amount required for single-bucket posts.
  * POST /api/mod_ledger/workspaces/:workspaceId/transactions
  */
-router.post(
-  '/workspaces/:workspaceId/transactions',
-  attachUserId,
-  requireWorkspaceOwnership,
-  asyncRoute(async (req, res) => {
-    await ensureLedgerSchema(pool);
-
-    const fullWorkspace = await pool.query(
-      'SELECT * FROM workspaces WHERE id = $1 AND owner_user_id = $2',
-      [req.workspace.id, req.userId]
-    );
-    const blocked = await require('../../lib/holdingWorkspaces').subsidiaryBlock(pool, fullWorkspace.rows[0]);
-    if (blocked) {
-      return res.status(409).json({ error: blocked, code: 'SUBSIDIARY_READ_ONLY' });
-    }
-
+async function writeManualEntry(req, res, db) {
     const validated = validateLedgerEntryPayload(req.workspace, req.body);
     if (!validated.ok) {
       return res.status(validated.status || 400).json({
@@ -159,7 +144,7 @@ router.post(
 
     if (validated.normalized) {
       // Percent map → one educational meta row (no fund movement)
-      const { rows } = await pool.query(
+      const { rows } = await db.query(
         `INSERT INTO ledger_transactions (
            user_id, amount, allocation_bucket, transaction_type, status, metadata, workspace_id
          ) VALUES ($1, $2, $3, $4, 'COMPLETED', $5::jsonb, $6)
@@ -180,7 +165,7 @@ router.post(
       return res.status(201).json({ transaction: rows[0], workspaceId: req.activeWorkspaceId });
     }
 
-    const { rows } = await pool.query(
+    const { rows } = await db.query(
       `INSERT INTO ledger_transactions (
          user_id, amount, allocation_bucket, transaction_type, status, metadata, workspace_id
        ) VALUES ($1, $2, $3, $4, 'COMPLETED', $5::jsonb, $6)
@@ -202,6 +187,58 @@ router.post(
       transaction: rows[0],
       workspaceId: req.activeWorkspaceId
     });
+}
+
+router.post(
+  '/workspaces/:workspaceId/transactions',
+  attachUserId,
+  requireWorkspaceOwnership,
+  asyncRoute(async (req, res) => {
+    await ensureLedgerSchema(pool);
+
+    const { subsidiaryBlock } = require('../../lib/holdingWorkspaces');
+    const fullWorkspace = await pool.query(
+      'SELECT * FROM workspaces WHERE id = $1 AND owner_user_id = $2',
+      [req.workspace.id, req.userId]
+    );
+    const workspace = fullWorkspace.rows[0];
+
+    if (!workspace || workspace.is_subsidiary !== true) {
+      return writeManualEntry(req, res, pool);
+    }
+
+    // Serialize subsidiary entries with cancellation, detachment, and other hierarchy changes.
+    const client = await pool.connect();
+    let result;
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT pg_advisory_xact_lock(74231, $1::int)', [req.userId]);
+      const locked = await client.query(
+        'SELECT * FROM workspaces WHERE id = $1 AND owner_user_id = $2 FOR UPDATE',
+        [req.workspace.id, req.userId]
+      );
+      if (!locked.rows[0]) {
+        result = { status: 404, body: { error: 'Workspace not found.' } };
+      } else {
+        const blocked = await subsidiaryBlock(client, locked.rows[0]);
+        if (blocked) {
+          result = { status: 409, body: { error: blocked, code: 'SUBSIDIARY_READ_ONLY' } };
+        } else {
+          const captured = {
+            status(code) { this.code = code; return this; },
+            json(body) { result = { status: this.code, body }; return this; }
+          };
+          await writeManualEntry(req, captured, client);
+        }
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      try { await client.query('ROLLBACK'); } catch (_) { /* ignore */ }
+      throw err;
+    } finally {
+      client.release();
+    }
+    return res.status(result.status).json(result.body);
   })
 );
 
