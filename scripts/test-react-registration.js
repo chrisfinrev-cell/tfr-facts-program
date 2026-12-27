@@ -152,6 +152,14 @@ before(async () => {
       ADD COLUMN IF NOT EXISTS referrer_id INT REFERENCES users(id),
       ADD COLUMN IF NOT EXISTS referred_by_code VARCHAR(64)
   `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS orphan_pool (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER UNIQUE REFERENCES users(id),
+      status VARCHAR(32),
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `);
   await pool.query(`INSERT INTO users (email, password_hash) VALUES ('existing@example.test', 'existing')`);
 
   // Expected failures are asserted through responses and database state.
@@ -173,7 +181,9 @@ before(async () => {
       return pool.query(sql, params);
     },
     connect: async () => {
-      if (barrier) {
+      // Synchronize only the initial registration transactions; placement opens
+      // another transaction after the successful registration commits.
+      if (barrier && barrier.arrived < barrier.total) {
         const current = barrier;
         current.arrived++;
         if (current.arrived === current.total) current.release();

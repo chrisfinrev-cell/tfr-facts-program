@@ -172,6 +172,26 @@ router.post('/on-register', asyncRoute(async function (req, res) {
   if (!userId) {
     return res.status(400).json({ error: 'user_id required' });
   }
+  const reactPlacement = require('./react-registration');
+  const db = req.app.get('db') || pool;
+  let savedPlacement = null;
+  try {
+    savedPlacement = await reactPlacement.getState(db, userId);
+  } catch (err) {
+    if (!err || err.code !== '42703') throw err;
+  }
+  if (savedPlacement) {
+    // Use the referral recorded at registration; ignore replacement codes on retry.
+    const result = await reactPlacement.completeReactPlacement(db, userId, handleNewRegistration);
+    if (result.status === 'failed') {
+      return res.status(503).json({
+        ok: false,
+        error: 'Your account was created, but affiliate setup is incomplete. Please try again.'
+      });
+    }
+    return res.json({ ok: true, placement: result.placement, status: result.status });
+  }
+
   const refCode = (req.body && (req.body.ref_code || req.body.refCode || req.body.referral_code)) || null;
   const affiliateId = req.body && req.body.affiliate_id ? parseInt(req.body.affiliate_id, 10) : undefined;
   const placement = await handleNewRegistration({ newUserId: userId, refCode, affiliateId });

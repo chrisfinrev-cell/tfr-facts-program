@@ -118,7 +118,7 @@ router.get('/api/auth/invite-context', async (req, res) => {
         if (targetedInvite && targetedInvite.active) {
           if (storedLetter === 'founder') cohort = 'FOUNDER';
           else if ((!storedLetter || storedLetter === 'hundred')
-              && (storedMeta.pool === 'admin' || storedMeta.cohort === 'PRIME100')) {
+              && (storedMeta.pool === 'admin' || require('../lib/cohortNormalization').isPrime100(storedMeta.cohort))) {
             cohort = 'PRIME100';
           }
         }
@@ -418,6 +418,16 @@ router.post('/api/auth/register-beta', async (req, res) => {
       inviteMetadata = require('../lib/cohortNormalization').normalizeCohortMetadata(stored);
     }
 
+    const placement = require('../modules/mod_affiliate/react-registration');
+    const placementState = {
+      status: 'pending',
+      refCode: adminBetaSeat || forceExcluded ? null : placement.separateReferral(req.body, normalizedCode),
+      adminBetaSeat
+    };
+    inviteMetadata = Object.assign({}, readMeta(inviteMetadata), {
+      reactAffiliatePlacement: placementState
+    });
+
     const passwordHash = await bcrypt.hash(password, 10);
     const displayName =
       (displayNameInput && String(displayNameInput).trim()) ||
@@ -573,6 +583,25 @@ router.post('/api/auth/register-beta', async (req, res) => {
     req.session.userId = newUser.id;
     req.session.ndaAcceptedAt = newUser.nda_accepted_at;
 
+    let affiliatePlacement;
+    try {
+      const affiliate = require('../modules/mod_affiliate');
+      const saved = await placement.getState(db, newUser.id);
+      if (!saved) {
+        // Legacy user inserts may omit invite metadata.
+        await db.query(
+          `UPDATE users SET invite_metadata = COALESCE(invite_metadata, '{}'::jsonb)
+             || jsonb_build_object('reactAffiliatePlacement', $2::jsonb)
+           WHERE id = $1`,
+          [newUser.id, JSON.stringify(placementState)]
+        );
+      }
+      affiliatePlacement = await placement.completeReactPlacement(db, newUser.id, affiliate.handleNewRegistration);
+    } catch (placementErr) {
+      console.error('React registration placement error:', placementErr.message);
+      affiliatePlacement = { status: 'failed', placement: null, referredByCode: null };
+    }
+
     const showPersonalContactDisclosure =
       !forceExcluded && isPersonalContactTag(inviterRelationshipTag);
     const activatedLetter = readMeta(inviteMetadata).letter
@@ -583,7 +612,10 @@ router.post('/api/auth/register-beta', async (req, res) => {
       message: 'Account created successfully.',
       referralCode: forceExcluded ? null : newUserReferralCode,
       affiliateCode: forceExcluded ? null : newUser.affiliate_code || storedAffiliateCode,
-      referredByCode: forceExcluded ? null : newUser.referred_by_code || storedReferredBy,
+      referredByCode: forceExcluded ? null
+        : (affiliatePlacement.status === 'completed' ? affiliatePlacement.referredByCode
+          : newUser.referred_by_code || storedReferredBy),
+      affiliatePlacement: { status: affiliatePlacement.status },
       affiliateTier: newUser.affiliate_tier || storedAffiliateTier,
       relationshipTag: newUser.relationship_tag || assignedTag,
       disclosureBadges: [

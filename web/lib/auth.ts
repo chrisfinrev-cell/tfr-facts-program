@@ -51,12 +51,14 @@ export async function registerBeta(input: {
   email: string;
   password: string;
   inviteCode: string;
+  refCode?: string;
   name?: string;
   fullName?: string;
   relationshipTag?: 'STANDARD' | 'FAMILY' | 'CLOSE_CONTACT';
   ndaAccepted?: boolean;
 }): Promise<{
   requiresNda: boolean;
+  affiliatePlacement?: 'completed' | 'skipped' | 'failed';
   referralCode?: string;
   relationshipTag?: string;
   showPersonalContactDisclosure?: boolean;
@@ -68,8 +70,16 @@ export async function registerBeta(input: {
     referralCode: data.referralCode,
     relationshipTag: data.relationshipTag,
     showPersonalContactDisclosure: Boolean(data.showPersonalContactDisclosure),
-    disclosure: data.disclosure || null
+    disclosure: data.disclosure || null,
+    affiliatePlacement: data.affiliatePlacement?.status
   };
+}
+
+export async function retryAffiliatePlacement(): Promise<void> {
+  const { data } = await api.post('/api/mod_affiliate/on-register', {});
+  if (!data || data.ok !== true || !data.placement) {
+    throw new Error('Affiliate setup is incomplete. Please try again.');
+  }
 }
 
 export async function acceptNda(input?: { typedSignature?: string }): Promise<string> {
