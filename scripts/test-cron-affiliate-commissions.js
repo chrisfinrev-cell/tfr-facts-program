@@ -25,7 +25,7 @@ class TestDate extends RealDate {
 }
 global.Date = TestDate;
 
-let tempDir, pgBin, started = false, pool, server, base, app;
+let tempDir, pgBin, started = false, pool, server, base, app, serverRuntime;
 let users = {};
 let emails = [];
 let emailHandler = null;
@@ -155,37 +155,50 @@ before(async () => {
   `);
   await require('../migrations/20261122070000_governance_hiatus_commission_ledger').up(pool);
 
+  // Reproduce the production schema checked on December 26, 2026.
   await pool.query(`
+    DROP TABLE IF EXISTS vesting_entries, commissions;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS paid_until TIMESTAMPTZ;
     ALTER TABLE affiliates
-      ADD COLUMN IF NOT EXISTS good_standing_achieved_at TIMESTAMPTZ,
-      ADD COLUMN IF NOT EXISTS pending_balance_cents INTEGER DEFAULT 0,
-      ADD COLUMN IF NOT EXISTS approved_balance_cents INTEGER DEFAULT 0,
-      ADD COLUMN IF NOT EXISTS first_release_sent_at TIMESTAMPTZ,
-      ADD COLUMN IF NOT EXISTS first_release_amount_cents INTEGER;
-    CREATE TABLE commissions (
-      id SERIAL PRIMARY KEY,
-      affiliate_id INTEGER NOT NULL REFERENCES affiliates(id) ON DELETE CASCADE,
-      amount_cents INTEGER NOT NULL,
-      status TEXT NOT NULL DEFAULT 'pending',
-      earned_at TIMESTAMPTZ NOT NULL,
-      approved_at TIMESTAMPTZ,
-      integrity_check_passed BOOLEAN,
-      integrity_check_at TIMESTAMPTZ,
-      escrow_amount_cents INTEGER DEFAULT 0,
-      escrow_started_at TIMESTAMPTZ,
-      frozen_until_pro BOOLEAN DEFAULT FALSE,
-      updated_at TIMESTAMPTZ DEFAULT NOW()
-    );
-    CREATE TABLE vesting_entries (
-      id SERIAL PRIMARY KEY,
-      commission_id INTEGER NOT NULL REFERENCES commissions(id) ON DELETE CASCADE,
-      status TEXT NOT NULL DEFAULT 'pending',
-      approved_at TIMESTAMPTZ,
-      updated_at TIMESTAMPTZ DEFAULT NOW()
-    );
+      DROP COLUMN IF EXISTS good_standing_started_at,
+      DROP COLUMN IF EXISTS good_standing_achieved_at,
+      DROP COLUMN IF EXISTS pending_balance_cents,
+      DROP COLUMN IF EXISTS approved_balance_cents,
+      DROP COLUMN IF EXISTS first_release_sent_at,
+      DROP COLUMN IF EXISTS first_release_amount_cents;
+    INSERT INTO affiliates (is_master_node, status) VALUES (true, 'active');
   `);
+  await require('../migrations/20261029210000_affiliate_commissions_escrow').up(pool);
 
+  const beforeMigration = await pool.query(`
+    SELECT to_regclass('commissions') AS commissions,
+           to_regclass('vesting_entries') AS vesting_entries
+  `);
+  assert.deepStrictEqual(beforeMigration.rows[0], { commissions: null, vesting_entries: null });
+  await assert.rejects(
+    require('../jobs/affiliate-jobs').getCommissionApprovalSchema(pool),
+    (err) => err.code === 'affiliate_commission_schema_missing'
+  );
+
+  const migration = require('../migrations/20261227073000_affiliate_commission_approval');
+  const migrationClient = await pool.connect();
+  try {
+    await migration.up(migrationClient);
+    await migration.up(migrationClient);
+  } finally {
+    migrationClient.release();
+  }
+  const master = await pool.query('SELECT is_master_node, user_id, pending_balance_cents, approved_balance_cents FROM affiliates');
+  assert.deepStrictEqual(master.rows, [{
+    is_master_node: true, user_id: null, pending_balance_cents: 0, approved_balance_cents: 0
+  }]);
+
+  const adminRoutes = require('../routes/admin');
+  const bindAdminRuntime = adminRoutes.bindAdminRuntime;
+  adminRoutes.bindAdminRuntime = function (runtime) {
+    serverRuntime = runtime;
+    return bindAdminRuntime.apply(this, arguments);
+  };
   app = require('../server');
   await app.ready;
   server = await new Promise((resolve) => {
@@ -213,6 +226,7 @@ beforeEach(async () => {
   }
   await pool.query(`
     TRUNCATE vesting_entries, commissions;
+    TRUNCATE user_strike_logs, user_hiatus_periods, user_governance_profiles CASCADE;
     DELETE FROM affiliate_heartbeats;
     DELETE FROM affiliates;
     DELETE FROM users WHERE email LIKE '%@example.test';
@@ -715,4 +729,373 @@ test('scheduled approval does not run other affiliate actions', async () => {
     beforeAffiliate
   );
   assert.strictEqual(emails.length, 0);
+});
+
+async function waive(m, cohort = 'PRIME100', strikes = 0, options = {}) {
+  await pool.query(
+    `UPDATE users SET cohort=$2, subscription_waived=true, paid_until=NULL, plan='free'
+      WHERE id=$1`,
+    [m.user, cohort]
+  );
+  const governanceCohort = cohort.toUpperCase() === 'FOUNDER' ? 'forger' : 'prime_100';
+  if (options.governance !== false) {
+    await pool.query(
+      `INSERT INTO user_governance_profiles (user_id, cohort, has_subscription_waiver, strike_count)
+       VALUES ($1, $2, true, $3)`,
+      [m.user, governanceCohort, strikes]
+    );
+  }
+  await pool.query(
+    'UPDATE affiliates SET good_standing_achieved_at=NULL, good_standing_started_at=NULL WHERE id=$1',
+    [m.affiliate]
+  );
+}
+
+test('waived Founders and Prime 100 members with fewer than three strikes receive commissions', async () => {
+  const members = [];
+  for (const cohort of ['FOUNDER', 'PRIME100', 'prime100', 'PRIME_100']) {
+    for (const strikes of [0, 1, 2]) {
+      const m = await member({ heartbeats: false });
+      await waive(m, cohort, strikes);
+      m.commission = await commission(m, 1100, 40);
+      m.young = await commission(m, 200, 5);
+      members.push(m);
+    }
+  }
+  const beforeState = await snapshot();
+  const preview = ok(await run());
+  assert.strictEqual(preview.wouldApprove, members.length);
+  assert.strictEqual(preview.goodStandingAchieved, members.length);
+  assert.deepStrictEqual(await snapshot(), beforeState);
+  assert.strictEqual(emails.length, 0);
+
+  enableLive();
+  const r = ok(await run());
+  assert.strictEqual(r.approved, members.length);
+  assert.strictEqual(r.approvedCents, members.length * 1100);
+  for (const m of members) {
+    assert.strictEqual(await status(m.commission), 'approved');
+    assert.strictEqual(await status(m.young), 'pending');
+    assert.deepStrictEqual(await balances(m), { pending: 200, approved: 1200 });
+    const a = (await pool.query('SELECT good_standing_achieved_at FROM affiliates WHERE id=$1', [m.affiliate])).rows[0];
+    assert.ok(a.good_standing_achieved_at);
+    const u = (await pool.query('SELECT paid_until, subscription_waived FROM users WHERE id=$1', [m.user])).rows[0];
+    assert.deepStrictEqual(u, { paid_until: null, subscription_waived: true });
+  }
+  assert.strictEqual(emails.length, members.length);
+  for (const email of emails) assert.match(email.subject, /Commissions Approved/);
+});
+
+test('waived members are not blocked by earlier reconciliation holds or payment requirements', async () => {
+  const members = [];
+  for (const affiliateStatus of ['active', 'at_risk', 'paused']) {
+    const m = await member({ heartbeats: false });
+    await waive(m, 'FOUNDER', 2);
+    await pool.query(
+      `UPDATE affiliates
+          SET status=$2, commissions_on_compliance_hold=true, heartbeat_status='pending'
+        WHERE id=$1`,
+      [m.affiliate, affiliateStatus]
+    );
+    m.escrow = await commission(m, 1000);
+    m.frozen = await commission(m, 300);
+    m.forfeited = await commission(m, 400, 40, 'forfeited');
+    await pool.query(
+      'UPDATE commissions SET escrow_amount_cents=amount_cents, escrow_started_at=$2 WHERE id=$1',
+      [m.escrow, ago(3)]
+    );
+    await pool.query("UPDATE vesting_entries SET status='escrow' WHERE commission_id=$1", [m.escrow]);
+    await pool.query('UPDATE commissions SET frozen_until_pro=true WHERE id=$1', [m.frozen]);
+    await pool.query('UPDATE affiliates SET pending_balance_cents=pending_balance_cents-300 WHERE id=$1', [m.affiliate]);
+    members.push(m);
+  }
+  enableLive();
+  const r = ok(await run());
+  assert.strictEqual(r.approved, 6);
+  for (const m of members) {
+    assert.strictEqual(await status(m.escrow), 'approved');
+    assert.strictEqual(await status(m.frozen), 'approved');
+    assert.strictEqual(await status(m.forfeited), 'forfeited');
+    assert.deepStrictEqual(await balances(m), { pending: 0, approved: 1400 });
+  }
+});
+
+test('three lifetime strikes end waived commission eligibility', async () => {
+  const counted = await member({ heartbeats: false });
+  await waive(counted, 'FOUNDER', 3);
+
+  const logged = await member({ heartbeats: false });
+  await waive(logged, 'PRIME100', 0);
+  for (const month of ['2027-01', '2027-02', '2027-03']) {
+    await pool.query(
+      `INSERT INTO user_strike_logs (user_id, collection_month, strike_number, reason)
+       VALUES ($1, $2, 1, 'missed')`,
+      [logged.user, month]
+    );
+  }
+
+  const revoked = await member({ heartbeats: false });
+  await waive(revoked, 'PRIME100', 1);
+  await pool.query(
+    `UPDATE user_governance_profiles
+        SET waiver_revoked_permanently=true, has_subscription_waiver=false
+      WHERE user_id=$1`,
+    [revoked.user]
+  );
+
+  const standard = await member({ heartbeats: false });
+  await pool.query("UPDATE users SET cohort='STANDARD', subscription_waived=true, paid_until=NULL WHERE id=$1", [standard.user]);
+
+  const unwaived = await member({ heartbeats: false });
+  await pool.query("UPDATE users SET cohort='PRIME100', subscription_waived=false, paid_until=NULL WHERE id=$1", [unwaived.user]);
+
+  const revokedAffiliate = await member({ heartbeats: false });
+  await waive(revokedAffiliate, 'FOUNDER', 0);
+  await pool.query("UPDATE affiliates SET status='revoked' WHERE id=$1", [revokedAffiliate.affiliate]);
+
+  const all = [counted, logged, revoked, standard, unwaived, revokedAffiliate];
+  for (const m of all) m.commission = await commission(m);
+  enableLive();
+  const r = ok(await run());
+  assert.strictEqual(r.approved, 0);
+  for (const m of all) {
+    assert.strictEqual(await status(m.commission), 'pending');
+    assert.deepStrictEqual(await balances(m), { pending: 1000, approved: 100 });
+  }
+  assert.strictEqual(emails.length, 0);
+});
+
+test('waiver recorded in only one of the two user records is recognized', async () => {
+  const userOnly = await member({ heartbeats: false });
+  await waive(userOnly, 'FOUNDER', 0, { governance: false });
+  await commission(userOnly, 500);
+
+  const governanceOnly = await member({ heartbeats: false });
+  await waive(governanceOnly, 'PRIME100', 1);
+  await pool.query("UPDATE users SET subscription_waived=false, cohort='STANDARD' WHERE id=$1", [governanceOnly.user]);
+  await commission(governanceOnly, 700);
+
+  enableLive();
+  assert.strictEqual(ok(await run()).approved, 2);
+  assert.deepStrictEqual(await balances(userOnly), { pending: 0, approved: 600 });
+  assert.deepStrictEqual(await balances(governanceOnly), { pending: 0, approved: 800 });
+});
+
+test('a third strike committed during approval prevents waived approval', async () => {
+  const m = await member({ heartbeats: false });
+  await waive(m, 'PRIME100', 2);
+  const id = await commission(m);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      `UPDATE user_governance_profiles
+          SET strike_count=3, has_subscription_waiver=false, waiver_revoked_permanently=true
+        WHERE user_id=$1`,
+      [m.user]
+    );
+    enableLive();
+    const pending = run();
+    await waitForLock();
+    await client.query('COMMIT');
+    assert.strictEqual(ok(await pending).approved, 0);
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+  }
+  assert.strictEqual(await status(id), 'pending');
+});
+
+test('scheduled good-standing tracking starts and advances without forfeiting commissions', async () => {
+  const paid = await member();
+  const paidNoCommission = await member();
+  const waived = await member({ heartbeats: false });
+  await waive(waived, 'PRIME100', 1);
+  const unpaid = await member();
+  await pool.query('UPDATE users SET paid_until=NULL WHERE id=$1', [unpaid.user]);
+  await pool.query(
+    'UPDATE affiliates SET good_standing_started_at=NULL, good_standing_achieved_at=NULL WHERE id=ANY($1)',
+    [[paid.affiliate, paidNoCommission.affiliate, unpaid.affiliate]]
+  );
+  const early = await commission(paid, 900, 1);
+
+  const beforeState = await snapshot();
+  const preview = ok(await run());
+  assert.strictEqual(preview.goodStandingStarted, 3);
+  assert.strictEqual(preview.goodStandingAchieved, 1);
+  assert.deepStrictEqual(await snapshot(), beforeState);
+
+  enableLive();
+  const first = ok(await run());
+  assert.strictEqual(first.goodStandingStarted, 3);
+  assert.strictEqual(first.goodStandingAchieved, 1);
+
+  const standing = async (m) => (await pool.query(
+    'SELECT good_standing_started_at AS started, good_standing_achieved_at AS achieved FROM affiliates WHERE id=$1',
+    [m.affiliate]
+  )).rows[0];
+  assert.ok((await standing(paid)).started);
+  assert.strictEqual((await standing(paid)).achieved, null);
+  assert.ok((await standing(waived)).achieved);
+  assert.deepStrictEqual(await standing(unpaid), { started: null, achieved: null });
+
+  fakeNow += 29 * DAY;
+  assert.strictEqual(ok(await run()).goodStandingAchieved, 0);
+  nextDay();
+  const achieved = ok(await run());
+  assert.strictEqual(achieved.goodStandingAchieved, 2);
+  assert.ok((await standing(paid)).achieved);
+  assert.ok((await standing(paidNoCommission)).achieved);
+  assert.strictEqual(await status(early), 'pending');
+  assert.deepStrictEqual(await balances(paid), { pending: 900, approved: 100 });
+
+  fakeNow += 30 * DAY;
+  await pool.query(
+    `INSERT INTO affiliate_heartbeats (user_id, month_year, completed_at, signature_confirmed)
+     VALUES ($1, '2027-02', $2, true), ($1, '2027-03', $2, true)`,
+    [paid.user, new Date(fakeNow)]
+  );
+  const later = await commission(paid, 600, 30);
+  const released = ok(await run());
+  assert.strictEqual(await status(later), 'approved');
+  assert.strictEqual(await status(early), 'pending');
+  assert.strictEqual(released.approved, 1);
+});
+
+test('migrated commission tables accept newly recorded commissions and show them on the dashboard', async () => {
+  const m = await member({ heartbeats: false });
+  await waive(m, 'FOUNDER', 0);
+  await pool.query(
+    `INSERT INTO commissions
+       (affiliate_id, referral_id, subscription_id, type, amount_cents, percentage, level,
+        source_user_id, status, earned_at, family_split_type)
+     VALUES ($1, NULL, $2, 'initial', 1500, 16, 1, $3, 'pending', $4, 'full')`,
+    [m.affiliate, 'subscription-test', m.user, ago(30)]
+  );
+  await pool.query('UPDATE affiliates SET pending_balance_cents=1500 WHERE id=$1', [m.affiliate]);
+  enableLive();
+  assert.strictEqual(ok(await run()).approved, 1);
+
+  const { buildAffiliateDashboardPayload } = require('../lib/affiliateWorkspace');
+  const dashboard = await buildAffiliateDashboardPayload(pool, m.email, 'http://127.0.0.1');
+  assert.strictEqual(dashboard.ok, true);
+  assert.strictEqual(dashboard.payload.affiliate.approved_balance_cents, 1500);
+  assert.deepStrictEqual(await balances(m), { pending: 0, approved: 1600 });
+});
+
+test('waived members retain free access, join the affiliate program, and generate commissions', async () => {
+  assert.ok(serverRuntime && typeof serverRuntime.processCommission === 'function');
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS subscriptions (
+      id TEXT PRIMARY KEY, email TEXT, amount_cents INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS referrals (
+      id SERIAL PRIMARY KEY, affiliate_id INTEGER, referred_email TEXT,
+      subscription_id TEXT, referral_code TEXT, status TEXT,
+      converted_at TIMESTAMPTZ, updated_at TIMESTAMPTZ, created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    ALTER TABLE users
+      ADD COLUMN IF NOT EXISTS referred_by_user_id INTEGER,
+      ADD COLUMN IF NOT EXISTS referred_by_affiliate_id INTEGER;
+    ALTER TABLE affiliates
+      ADD COLUMN IF NOT EXISTS is_ghost_slot BOOLEAN DEFAULT FALSE,
+      ADD COLUMN IF NOT EXISTS enrollment_type TEXT,
+      ADD COLUMN IF NOT EXISTS enroller_id INTEGER,
+      ADD COLUMN IF NOT EXISTS enrolled_at TIMESTAMPTZ;
+  `);
+
+  const variants = [
+    { cohort: 'FOUNDER', status: 'active', ghost: false },
+    { cohort: 'PRIME100', status: 'active', ghost: true },
+    { cohort: 'PRIME100', status: 'paused', ghost: false },
+    { cohort: 'FOUNDER', status: 'at_risk', ghost: false }
+  ];
+  const members = [];
+  for (const [i, variant] of variants.entries()) {
+    const m = await member({ heartbeats: false });
+    await waive(m, variant.cohort, 2);
+    await pool.query(
+      `UPDATE affiliates SET status=$2, is_ghost_slot=$3, heartbeat_status='forfeited' WHERE id=$1`,
+      [m.affiliate, variant.status, variant.ghost]
+    );
+    assert.strictEqual(await serverRuntime.hasProAccess(m.user), true);
+    const customerEmail = `customer-${m.user}@example.test`;
+    await pool.query(
+      `INSERT INTO users (email, name, password_hash, referred_by_user_id)
+       VALUES ($1, 'Customer', 'test', $2)`,
+      [customerEmail, m.user]
+    );
+    await pool.query(
+      'INSERT INTO subscriptions (id, email, amount_cents) VALUES ($1, $2, 10000)',
+      [`waived-subscription-${m.user}-${i}`, customerEmail]
+    );
+    await serverRuntime.processCommission(`waived-subscription-${m.user}-${i}`, false);
+    const rows = (await pool.query(
+      'SELECT id, amount_cents, status FROM commissions WHERE affiliate_id=$1', [m.affiliate]
+    )).rows;
+    assert.strictEqual(rows.length, 1, JSON.stringify(variant));
+    assert.strictEqual(rows[0].amount_cents, 1600);
+    m.commission = rows[0].id;
+    members.push(m);
+  }
+
+  await pool.query('UPDATE commissions SET earned_at=$1', [ago(30)]);
+  enableLive();
+  assert.strictEqual(ok(await run()).approved, members.length);
+  for (const m of members) {
+    assert.strictEqual(await status(m.commission), 'approved');
+    assert.deepStrictEqual(await balances(m), { pending: 0, approved: 1700 });
+  }
+
+  const struck = members[0];
+  await pool.query('UPDATE user_governance_profiles SET strike_count=3 WHERE user_id=$1', [struck.user]);
+  assert.strictEqual(await serverRuntime.hasProAccess(struck.user), false);
+
+  const joiners = [];
+  for (const [cohort, strikes] of [['FOUNDER', 2], ['PRIME100', 0], ['PRIME100', 3], ['STANDARD', 0]]) {
+    const email = `joiner-${++seq}@example.test`;
+    const user = (await pool.query(
+      `INSERT INTO users (email, name, password_hash) VALUES ($1, 'Joiner', 'test') RETURNING id`,
+      [email]
+    )).rows[0].id;
+    if (cohort === 'STANDARD') {
+      await pool.query('UPDATE users SET paid_until=NULL WHERE id=$1', [user]);
+    } else {
+      await waive({ user, affiliate: null }, cohort, strikes);
+    }
+    const res = await fetch(`${base}/api/affiliate/join`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email, accept_terms: true })
+    });
+    joiners.push({ cohort, strikes, status: res.status, body: await res.json(), user });
+  }
+  for (const j of joiners) {
+    if (j.cohort !== 'STANDARD' && j.strikes < 3) {
+      assert.strictEqual(j.status, 200, JSON.stringify(j));
+      const a = await pool.query('SELECT status FROM affiliates WHERE user_id=$1', [j.user]);
+      assert.deepStrictEqual(a.rows, [{ status: 'active' }]);
+    } else {
+      assert.strictEqual(j.status, 403, JSON.stringify(j));
+    }
+  }
+});
+
+test('legacy heartbeat forfeiture preserves eligible waived members commissions', async () => {
+  const waived = await member({ heartbeats: false });
+  await waive(waived, 'FOUNDER', 2);
+  const struck = await member({ heartbeats: false });
+  await waive(struck, 'PRIME100', 3);
+  const kept = await commission(waived, 1000);
+  const lost = await commission(struck, 1000);
+  const heartbeat = require('../jobs/heartbeat-compliance');
+  const result = await heartbeat.executeForfeitureRollUp(
+    { id: waived.affiliate, email: waived.email }, pool
+  );
+  assert.strictEqual(result.forfeitedCents, 0);
+  assert.strictEqual(await status(kept), 'pending');
+  await heartbeat.executeForfeitureRollUp(
+    { id: struck.affiliate, user_id: struck.user, email: struck.email }, pool
+  );
+  assert.strictEqual(await status(lost), 'forfeited');
 });

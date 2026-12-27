@@ -474,6 +474,8 @@ async function runHeartbeatComplianceCheck(pool) {
     let pendingCount = 0, forfeitedCount = 0, escrowErrors = 0;
 
     for (const aff of nonCompliant) {
+      // Waived beta members are governed by lifetime reconciliation strikes.
+      if (await require('../lib/affiliateCommissionWaiver').isWaivedUser(client, aff.user_id)) continue;
       const newMissCount = (aff.consecutive_missed_heartbeats || 0) + 1;
       const shouldForfeit = newMissCount >= CONSECUTIVE_MISSES_FOR_FORFEITURE;
 
@@ -595,10 +597,23 @@ async function runHeartbeatComplianceCheck(pool) {
  * @param {object} [existingClient] - Optional existing pg client (reuse transaction)
  */
 async function executeForfeitureRollUp(aff, pool, existingClient) {
-  console.log(`[HeartbeatV2] Executing 90-Day Cliff forfeiture for affiliate ${aff.id} (${aff.email})`);
-
   const useExistingClient = !!existingClient;
   const client = existingClient || await pool.connect();
+  try {
+    let userId = aff.user_id;
+    if (userId == null) {
+      const owner = await client.query('SELECT user_id FROM affiliates WHERE id = $1', [aff.id]);
+      userId = owner.rows[0] ? owner.rows[0].user_id : null;
+    }
+    if (await require('../lib/affiliateCommissionWaiver').isWaivedUser(client, userId)) {
+      if (!useExistingClient) client.release();
+      return { forfeitedCents: 0, email: aff.email };
+    }
+  } catch (err) {
+    if (!useExistingClient) client.release();
+    throw err;
+  }
+  console.log(`[HeartbeatV2] Executing 90-Day Cliff forfeiture for affiliate ${aff.id} (${aff.email})`);
 
   try {
     // Calculate total being forfeited (pending + escrowed)
@@ -806,6 +821,10 @@ async function runDay60and90Warnings(pool) {
     let warned60 = 0, warned90 = 0, forfeited90 = 0;
 
     for (const aff of pendingAffiliates) {
+      const owner = await pool.query('SELECT user_id FROM affiliates WHERE id = $1', [aff.id]);
+      if (owner.rows[0] && await require('../lib/affiliateCommissionWaiver').isWaivedUser(pool, owner.rows[0].user_id)) {
+        continue;
+      }
       const escrowStart = new Date(aff.compliance_hold_started_at);
       const firstName = aff.full_name?.split(' ')[0] || 'Affiliate';
       const pendingDollars = ((aff.pending_balance_cents || 0) / 100).toFixed(2);

@@ -1192,6 +1192,16 @@ async function hasProAccess(userOrId) {
     }
   }
 
+  // 7. Waived Founders and Prime 100 members retain free Pro access
+  //    while they have fewer than three lifetime reconciliation strikes.
+  if (user.id && !honorAdminOverride) {
+    try {
+      if (await require('./lib/affiliateCommissionWaiver').isWaivedUser(pool, user.id)) return true;
+    } catch (e) {
+      console.warn('[ProAccess] Waiver check failed:', e.code || e.message);
+    }
+  }
+
   return false;
 }
 
@@ -1270,6 +1280,7 @@ async function getUserProductTier(userId) {
     if (pt === 'tfr_elite') return 'elite';
     if (pt === 'business_core' || pt === 'business_bundle') return 'business';
     if (pt === 'tfr_pro' || pt === 'individual_pro') return 'pro';
+    if (!honorStored && await require('./lib/affiliateCommissionWaiver').isWaivedUser(pool, userId)) return 'pro';
     return 'free';
   } catch (e) {
     return 'free';
@@ -13297,10 +13308,14 @@ async function trackReferral(email, referralCode, subscriptionId) {
   try {
     if (!referralCode) return;
     const affiliateResult = await pool.query(
-      'SELECT id, user_id, affiliate_level FROM affiliates WHERE referral_code = $1 AND status = $2',
-      [referralCode, 'active']
+      `SELECT * FROM affiliates WHERE referral_code = $1
+        ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, id ASC`,
+      [referralCode]
     );
     if (affiliateResult.rows.length === 0) return;
+    const tracked = affiliateResult.rows[0];
+    if (tracked.status !== 'active'
+        && !(await require('./lib/affiliateCommissionWaiver').canWaivedAffiliateEarn(pool, tracked.user_id, tracked))) return;
 
     const affiliate = affiliateResult.rows[0];
 
@@ -13398,7 +13413,7 @@ async function insertCommissionRecord(client, {
   // If the affiliate is currently a member of a family family,
   // split the commission: 50% to billing owner, 50% frozen for the member
   const affResult = await client.query(
-    'SELECT family_household_id FROM affiliates WHERE id = $1',
+    'SELECT to_jsonb(a)->\'family_household_id\' AS family_household_id FROM affiliates a WHERE a.id = $1',
     [affiliateId]
   );
   const familyHouseholdId = affResult.rows[0]?.family_household_id || null;
@@ -13488,10 +13503,14 @@ async function processLegacyStartupCommission(client, recruitAffiliate, subscrip
   // Step 1: Pay Enroller 20%
   if (recruitAffiliate.enroller_id) {
     const enrollerResult = await client.query(
-      `SELECT id, is_ghost_slot FROM affiliates WHERE id = $1 AND status = 'active'`,
+      `SELECT * FROM affiliates WHERE id = $1`,
       [recruitAffiliate.enroller_id]
     );
-    if (enrollerResult.rows.length > 0 && !enrollerResult.rows[0].is_ghost_slot) {
+    const enroller = enrollerResult.rows[0];
+    const enrollerWaived = enroller && (enroller.status !== 'active' || enroller.is_ghost_slot)
+      ? await require('./lib/affiliateCommissionWaiver').canWaivedAffiliateEarn(client, enroller.user_id, enroller)
+      : false;
+    if (enroller && ((enroller.status === 'active' && !enroller.is_ghost_slot) || enrollerWaived)) {
       const amount = Math.floor((subscription.amount_cents * FG_LEGACY_ENROLLER_RATE) / 100);
       const inserted = await insertCommissionRecord(client, {
         affiliateId: enrollerResult.rows[0].id,
@@ -13520,13 +13539,16 @@ async function processLegacyStartupCommission(client, recruitAffiliate, subscrip
 
   for (let i = 0; i < placementRates.length && currentAffiliateId; i++) {
     const nodeResult = await client.query(
-      `SELECT id, parent_affiliate_id, is_ghost_slot, status FROM affiliates WHERE id = $1`,
+      `SELECT * FROM affiliates WHERE id = $1`,
       [currentAffiliateId]
     );
     if (nodeResult.rows.length === 0) break;
     const node = nodeResult.rows[0];
 
-    if (node.is_ghost_slot || node.status !== 'active') {
+    const nodeWaived = (node.is_ghost_slot || node.status !== 'active')
+      ? await require('./lib/affiliateCommissionWaiver').canWaivedAffiliateEarn(client, node.user_id, node)
+      : false;
+    if ((node.is_ghost_slot || node.status !== 'active') && !nodeWaived) {
       // Ghost or inactive: Sovereign Vacuum — skip (but still walk up for next level)
       console.log(`[LegacyCommission] Level ${levelOffset} slot (id:${node.id}) ghost/inactive — Sovereign Vacuum absorbs ${placementRates[i]}%`);
     } else {
@@ -13591,6 +13613,12 @@ function isAffiliateQualifiedForPayout(userRow, affiliateRow) {
   return true;
 }
 
+async function canEarnCommission(client, userRow, affiliateRow) {
+  if (isAffiliateQualifiedForPayout(userRow, affiliateRow)) return true;
+  if (!userRow || !affiliateRow) return false;
+  return require('./lib/affiliateCommissionWaiver').canWaivedAffiliateEarn(client, userRow.id, affiliateRow);
+}
+
 function companyRootNode(company) {
   const id = company.affiliateId != null
     ? String(company.affiliateId)
@@ -13622,17 +13650,25 @@ async function buildReferralUplineChain(client, startUserId, company) {
     }
 
     const ancestorResult = await client.query(
-      `SELECT id, email, is_admin, is_creator, income_programs_blocked, referred_by_user_id
-       FROM users WHERE id = $1`,
+      `SELECT u.id, u.email,
+              (to_jsonb(u)->>'is_admin')::boolean AS is_admin,
+              (to_jsonb(u)->>'is_creator')::boolean AS is_creator,
+              (to_jsonb(u)->>'income_programs_blocked')::boolean AS income_programs_blocked,
+              u.referred_by_user_id
+       FROM users u WHERE u.id = $1`,
       [currentUserId]
     );
     if (ancestorResult.rows.length === 0) break;
     const ancestor = ancestorResult.rows[0];
 
     const affiliateResult = await client.query(
-      `SELECT id, is_ghost_slot, status, heartbeat_status, is_master_node
-       FROM affiliates WHERE user_id = $1
-       ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, id ASC
+      `SELECT a.id,
+              (to_jsonb(a)->>'is_ghost_slot')::boolean AS is_ghost_slot,
+              a.status,
+              to_jsonb(a)->>'heartbeat_status' AS heartbeat_status,
+              (to_jsonb(a)->>'is_master_node')::boolean AS is_master_node
+       FROM affiliates a WHERE a.user_id = $1
+       ORDER BY CASE WHEN a.status = 'active' THEN 0 ELSE 1 END, a.id ASC
        LIMIT 1`,
       [ancestor.id]
     );
@@ -13642,7 +13678,7 @@ async function buildReferralUplineChain(client, startUserId, company) {
     chain.push({
       userId: String(ancestor.id),
       isCompany: false,
-      isActiveAndQualified: isAffiliateQualifiedForPayout(ancestor, affiliateRecord),
+      isActiveAndQualified: await canEarnCommission(client, ancestor, affiliateRecord),
       affiliateId: affiliateRecord ? affiliateRecord.id : null
     });
 
@@ -13674,9 +13710,14 @@ async function buildPlacementUplineChain(client, startAffiliateId, company) {
     }
 
     const nodeResult = await client.query(
-      `SELECT a.id, a.user_id, a.parent_affiliate_id, a.is_ghost_slot, a.status,
-              a.heartbeat_status, a.is_master_node,
-              u.email, u.is_admin, u.is_creator, u.income_programs_blocked
+      `SELECT a.id, a.user_id, a.parent_affiliate_id,
+              (to_jsonb(a)->>'is_ghost_slot')::boolean AS is_ghost_slot, a.status,
+              to_jsonb(a)->>'heartbeat_status' AS heartbeat_status,
+              (to_jsonb(a)->>'is_master_node')::boolean AS is_master_node,
+              u.email,
+              (to_jsonb(u)->>'is_admin')::boolean AS is_admin,
+              (to_jsonb(u)->>'is_creator')::boolean AS is_creator,
+              (to_jsonb(u)->>'income_programs_blocked')::boolean AS income_programs_blocked
        FROM affiliates a
        LEFT JOIN users u ON u.id = a.user_id
        WHERE a.id = $1`,
@@ -13701,7 +13742,7 @@ async function buildPlacementUplineChain(client, startAffiliateId, company) {
     chain.push({
       userId: userKey,
       isCompany: !!node.is_master_node,
-      isActiveAndQualified: isAffiliateQualifiedForPayout(userRow, node),
+      isActiveAndQualified: await canEarnCommission(client, userRow, node),
       affiliateId: node.id
     });
 
@@ -13842,8 +13883,10 @@ async function processCommission(subscriptionId, isRenewal = false) {
 
       // ── Find the payer user ───────────────────────────────────────────────
       const userResult = await client.query(
-        `SELECT id, referred_by_user_id, referred_by_affiliate_id
-         FROM users WHERE LOWER(email) = LOWER($1)`,
+        `SELECT u.id,
+                to_jsonb(u)->'referred_by_user_id' AS referred_by_user_id,
+                to_jsonb(u)->'referred_by_affiliate_id' AS referred_by_affiliate_id
+         FROM users u WHERE LOWER(u.email) = LOWER($1)`,
         [subscription.email]
       );
       if (userResult.rows.length === 0) { await client.query('ROLLBACK'); return; }
@@ -13858,8 +13901,7 @@ async function processCommission(subscriptionId, isRenewal = false) {
 
       // ── Check if recruit has a Legacy Placement ─────────────────────────────
       const recruitAffResult = await client.query(
-        `SELECT id, enrollment_type, enroller_id, parent_affiliate_id, enrolled_at
-         FROM affiliates WHERE user_id = $1`,
+        `SELECT * FROM affiliates WHERE user_id = $1`,
         [sourceUser.id]
       );
       const recruitAffiliate = recruitAffResult.rows.length > 0 ? recruitAffResult.rows[0] : null;
@@ -23346,8 +23388,9 @@ app.get('/api/affiliate/graduation-check', requireAuth, async (req, res) => {
       return res.json({ should_show: false, reason: 'not_pro' });
     }
 
-    // Must have completed FACTS Certification
-    if (!user.is_facts_certified) {
+    // Must have completed FACTS Certification, or be an eligible waived beta member
+    if (!user.is_facts_certified
+        && !(await require('./lib/affiliateCommissionWaiver').isWaivedUser(pool, userId))) {
       return res.json({ should_show: false, reason: 'not_certified',
                         is_certified: false });
     }
@@ -23517,8 +23560,9 @@ app.post('/api/affiliate/graduate', requireAuth, async (req, res) => {
       return res.status(403).json({ error: 'Only active paid subscribers can unlock Freedom Engine affiliate status.' });
     }
 
-    // Must be FACTS certified
-    if (!user.is_facts_certified) {
+    // Must be FACTS certified, or be an eligible waived beta member
+    const waivedGraduate = await require('./lib/affiliateCommissionWaiver').isWaivedUser(pool, userId);
+    if (!user.is_facts_certified && !waivedGraduate) {
       return res.status(403).json({ error: 'FACTS Certification must be complete before unlocking affiliate status.' });
     }
 

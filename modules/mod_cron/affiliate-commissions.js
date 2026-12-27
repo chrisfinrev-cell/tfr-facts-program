@@ -9,7 +9,7 @@ const RETRY_WINDOW_MS = 23 * 60 * 60 * 1000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function translate(err) {
-  if (err && ['affiliate_commission_schema_missing', 'cron_migration_required'].includes(err.code)) {
+  if (err && ['affiliate_commission_schema_missing', 'affiliate_commission_waiver_schema_missing', 'cron_migration_required'].includes(err.code)) {
     throw new runtime.CronError(err.code, 503);
   }
   throw err;
@@ -142,7 +142,7 @@ async function runAffiliateCommissions(pool, options = {}) {
   try {
     if (!live) {
       const summary = await approveCommissions(pool, {
-        now, execute: false, commissionLimit: options.commissionLimit
+        now, execute: false, trackGoodStanding: true, commissionLimit: options.commissionLimit
       });
       const migrated = await runtime.hasCronSchema(pool);
       let pendingEmails = 0;
@@ -175,7 +175,10 @@ async function runAffiliateCommissions(pool, options = {}) {
     }
 
     if (!(await runtime.hasCronSchema(pool))) throw new runtime.CronError('cron_migration_required');
-    await getCommissionApprovalSchema(pool);
+    const schema = await getCommissionApprovalSchema(pool);
+    if (!schema.columns.affiliates.has('good_standing_started_at')) {
+      throw new runtime.CronError('affiliate_commission_schema_missing');
+    }
   } catch (err) {
     return translate(err);
   }
@@ -191,6 +194,7 @@ async function runAffiliateCommissions(pool, options = {}) {
       now,
       execute: true,
       requireOutbox: true,
+      trackGoodStanding: true,
       deferEmail: true,
       lease: ctx.lease,
       shouldStop,

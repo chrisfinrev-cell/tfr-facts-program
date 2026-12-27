@@ -329,9 +329,44 @@ function getDay21FinalNoticeEmail(forfeitedCents) {
 //  - Active affiliate + active Pro subscription → start clock if not started
 //  - Clock running for 30+ days → mark good_standing_achieved_at (bonus collection unlocked)
 //  - Subscription lapses (handled in checkPaymentFailures/forfeitAndRevoke) → reset clock
+async function waivedAffiliateIds(pool) {
+  const { loadCommissionWaiver } = require('../lib/affiliateCommissionWaiver');
+  const { rows } = await pool.query(`
+    SELECT a.id AS affiliate_id, to_jsonb(u) AS user_data
+      FROM affiliates a JOIN users u ON u.id = a.user_id
+  `);
+  const ids = [];
+  for (const row of rows) {
+    const waiver = await loadCommissionWaiver(pool, row.user_data);
+    if (waiver.eligible) ids.push(row.affiliate_id);
+  }
+  return ids;
+}
+
+async function isWaivedAffiliate(pool, affiliate) {
+  if (affiliate.user_id == null) return false;
+  const result = await pool.query('SELECT to_jsonb(u) AS data FROM users u WHERE u.id = $1', [affiliate.user_id]);
+  if (!result.rows.length) return false;
+  const waiver = await require('../lib/affiliateCommissionWaiver').loadCommissionWaiver(pool, result.rows[0].data);
+  return waiver.eligible === true;
+}
+
 async function trackGoodStanding(pool) {
   console.log('Running: Track good standing...');
   try {
+    const waivedIds = await waivedAffiliateIds(pool);
+    if (waivedIds.length) {
+      await pool.query(
+        `UPDATE affiliates
+            SET good_standing_started_at = COALESCE(good_standing_started_at, NOW()),
+                good_standing_achieved_at = COALESCE(good_standing_achieved_at, NOW()),
+                updated_at = NOW()
+          WHERE id = ANY($1)
+            AND status IN ('active', 'at_risk', 'paused')
+            AND good_standing_achieved_at IS NULL`,
+        [waivedIds]
+      );
+    }
     // 1. Active affiliates with active Pro who haven't started the clock → start it
     await pool.query(
       `UPDATE affiliates a
@@ -377,7 +412,9 @@ async function trackGoodStanding(pool) {
          WHERE c.affiliate_id = a.id
            AND c.status = 'pending'
            AND a.good_standing_achieved_at IS NOT NULL
-           AND c.earned_at < a.good_standing_achieved_at`
+           AND c.earned_at < a.good_standing_achieved_at
+           AND NOT (a.id::text = ANY($1::text[]))`,
+        [waivedIds.map(String)]
       );
       if (forfeitResult.rowCount > 0) {
         // Zero out the pending balance for these forfeitures
@@ -392,7 +429,9 @@ async function trackGoodStanding(pool) {
                  AND c.forfeited_at >= NOW() - INTERVAL '5 minutes'
              )
            ), updated_at = NOW()
-           WHERE a.good_standing_achieved_at IS NOT NULL`
+           WHERE a.good_standing_achieved_at IS NOT NULL
+             AND NOT (a.id::text = ANY($1::text[]))`,
+          [waivedIds.map(String)]
         );
         console.log(`Forfeited ${forfeitResult.rowCount} pre-good-standing commission(s).`);
       }
@@ -564,20 +603,74 @@ async function getCommissionApprovalSchema(db) {
      WHERE v.commission_id = c.id
        AND LOWER(COALESCE(v.status, '')) IN ('escrow', 'escrowed', 'held', 'hold', 'on_hold', 'compliance_hold', 'frozen', 'forfeited', 'cancelled', 'canceled', 'reversed', 'refunded')
   )`);
-  return { columns, commissionConditions: conditions.map((condition) => `AND ${condition}`).join('\n') };
+  // Eligible waived members are governed only by their lifetime reconciliation strikes.
+  const waivedConditions = [`NOT EXISTS (
+    SELECT 1 FROM vesting_entries v
+     WHERE v.commission_id = c.id
+       AND LOWER(COALESCE(v.status, '')) IN ('forfeited', 'cancelled', 'canceled', 'reversed', 'refunded')
+  )`];
+  return {
+    columns,
+    commissionConditions: conditions.map((condition) => `AND ${condition}`).join('\n'),
+    waivedCommissionConditions: waivedConditions.map((condition) => `AND ${condition}`).join('\n')
+  };
 }
 
-function affiliateHoldReason(affiliate, user) {
+function affiliateAccountHoldReason(affiliate, user, waived = false) {
   if (!affiliate || !user) return 'affiliate_not_found';
-  if (affiliate.status !== 'active') return 'affiliate_inactive';
+  if (user.deleted_at || user.is_deleted === true) return 'affiliate_ineligible';
+  const allowed = waived ? ['active', 'at_risk', 'paused', 'on_hold'] : ['active'];
+  if (!allowed.includes(affiliate.status)) return 'affiliate_inactive';
+  if (affiliate.is_minor === true
+      && (affiliate.status !== 'active' || (waived && affiliate.is_ghost_slot === true))) {
+    return 'affiliate_inactive';
+  }
+  // Referred users who have not paid start as ghost slots; an eligible waiver replaces payment.
+  if (affiliate.is_ghost_slot === true && !waived) return 'affiliate_ineligible';
+  if (affiliate.is_master_node === true) return 'affiliate_ineligible';
+  if (require('../config/adminIncomePolicy').isAdminIncomeBlockedUser(user)) return 'affiliate_ineligible';
+  return null;
+}
+
+function affiliateHoldReason(affiliate, user, waived = false) {
+  const account = affiliateAccountHoldReason(affiliate, user, waived);
+  if (account) return account;
+  if (waived) return null;
   if (affiliate.commissions_on_compliance_hold === true) return 'compliance_hold';
   if (['escrow', 'forfeited'].includes(String(affiliate.heartbeat_status || '').toLowerCase())) {
     return 'compliance_hold';
   }
-  if (affiliate.is_ghost_slot === true || affiliate.is_master_node === true) return 'affiliate_ineligible';
-  if (require('../config/adminIncomePolicy').isAdminIncomeBlockedUser(user)) return 'affiliate_ineligible';
   if (!affiliate.good_standing_achieved_at) return 'good_standing_required';
   return null;
+}
+
+async function updateApprovalGoodStanding(client, affiliate, user, waived, context, stats) {
+  if (affiliateAccountHoldReason(affiliate, user, waived)) return;
+  const { now, execute } = context;
+  const paid = user.paid_until && new Date(user.paid_until) > now;
+  if (!waived && !paid) return;
+
+  let started = affiliate.good_standing_started_at;
+  let achieved = affiliate.good_standing_achieved_at;
+  if (!started && !achieved) {
+    started = now;
+    stats.goodStandingStarted = 1;
+  }
+  if (!achieved && (waived || (started && new Date(started).getTime() <= now.getTime() - GOOD_STANDING_DAYS * DAY_MS))) {
+    achieved = now;
+    stats.goodStandingAchieved = 1;
+  }
+  if (!stats.goodStandingStarted && !stats.goodStandingAchieved) return;
+  if (execute) {
+    await client.query(
+      `UPDATE affiliates
+          SET good_standing_started_at = $2, good_standing_achieved_at = $3, updated_at = $4
+        WHERE id = $1`,
+      [affiliate.id, started || null, achieved || null, now]
+    );
+  }
+  affiliate.good_standing_started_at = started;
+  affiliate.good_standing_achieved_at = achieved;
 }
 
 async function loadApprovalAffiliate(client, affiliateId, lock) {
@@ -620,9 +713,16 @@ async function processAffiliateCommissions(client, affiliateId, context) {
   );
   stats.notVested = counts.rows[0].not_vested;
   const matured = counts.rows[0].matured;
+  if (!matured && !options.trackGoodStanding) return stats;
+
+  const waiver = await require('../lib/affiliateCommissionWaiver').loadCommissionWaiver(client, user, execute);
+  const waived = waiver.eligible === true;
+  if (options.trackGoodStanding) {
+    await updateApprovalGoodStanding(client, affiliate, user, waived, context, stats);
+  }
   if (!matured) return stats;
 
-  const hold = affiliateHoldReason(affiliate, user);
+  const hold = affiliateHoldReason(affiliate, user, waived);
   if (hold) {
     stats.held = matured;
     return stats;
@@ -632,16 +732,18 @@ async function processAffiliateCommissions(client, affiliateId, context) {
     c.affiliate_id = $1
     AND c.status = 'pending'
     AND c.earned_at <= $2
-    AND c.earned_at >= $3
-    ${schema.commissionConditions}
+    AND ($3::timestamptz IS NULL OR c.earned_at >= $3)
+    ${waived ? schema.waivedCommissionConditions : schema.commissionConditions}
     ${context.hasOutbox ? `AND NOT EXISTS (
       SELECT 1 FROM mod_cron.items i
        WHERE i.item_key = 'affiliate-commission-' || c.id::text
     )` : ''}`;
-  const params = [affiliateId, cutoff, affiliate.good_standing_achieved_at];
+  const params = [affiliateId, cutoff, waived ? null : affiliate.good_standing_achieved_at];
 
   const selected = await client.query(
-    `SELECT c.id, c.amount_cents FROM commissions c
+    `SELECT c.id, c.amount_cents,
+              COALESCE((to_jsonb(c)->>'frozen_until_pro') = 'true', false) AS frozen
+         FROM commissions c
       WHERE ${eligible}
       ORDER BY c.id
       LIMIT $4${execute ? ' FOR UPDATE OF c' : ''}`,
@@ -658,7 +760,9 @@ async function processAffiliateCommissions(client, affiliateId, context) {
   // Recheck after locking vesting entries, which may have changed while waiting.
   const current = execute && selected.rows.length
     ? await client.query(
-      `SELECT c.id, c.amount_cents FROM commissions c
+      `SELECT c.id, c.amount_cents,
+              COALESCE((to_jsonb(c)->>'frozen_until_pro') = 'true', false) AS frozen
+         FROM commissions c
         WHERE ${eligible} AND c.id = ANY($4)
         ORDER BY c.id`,
       [...params, selected.rows.map((row) => row.id)]
@@ -676,7 +780,9 @@ async function processAffiliateCommissions(client, affiliateId, context) {
     return stats;
   }
 
-  const integrity = await runIntegrityCheck(affiliateId, affiliate.email, client, now);
+  const integrity = waived
+    ? { passed: true, reason: 'waived_beta_member', heartbeatsCompleted: 0 }
+    : await runIntegrityCheck(affiliateId, affiliate.email, client, now);
   const ids = current.rows.map((row) => row.id);
   if (!integrity.passed) {
     if (execute) {
@@ -720,17 +826,30 @@ async function processAffiliateCommissions(client, affiliateId, context) {
 
   const changedIds = changed.rows.map((row) => row.id);
   const total = changed.rows.reduce((sum, row) => sum + Number(row.amount_cents), 0);
+  const frozenIds = new Set(current.rows.filter((row) => row.frozen).map((row) => String(row.id)));
+  const pendingTotal = changed.rows
+    .filter((row) => !frozenIds.has(String(row.id)))
+    .reduce((sum, row) => sum + Number(row.amount_cents), 0);
   const firstRelease = !affiliate.first_release_sent_at;
+
+  if (frozenIds.size) {
+    const unfrozenAt = schema.columns.commissions.has('unfrozen_at') ? ', unfrozen_at = $2' : '';
+    const idsToUnfreeze = changedIds.filter((id) => frozenIds.has(String(id)));
+    await client.query(
+      `UPDATE commissions SET frozen_until_pro = false${unfrozenAt} WHERE id = ANY($1)`,
+      unfrozenAt ? [idsToUnfreeze, now] : [idsToUnfreeze]
+    );
+  }
 
   await client.query(
     `UPDATE affiliates
-        SET pending_balance_cents = GREATEST(0, COALESCE(pending_balance_cents, 0) - $1),
+        SET pending_balance_cents = GREATEST(0, COALESCE(pending_balance_cents, 0) - $5),
             approved_balance_cents = COALESCE(approved_balance_cents, 0) + $1,
             first_release_sent_at = CASE WHEN $3 THEN $4 ELSE first_release_sent_at END,
             first_release_amount_cents = CASE WHEN $3 THEN $1 ELSE first_release_amount_cents END,
             updated_at = $4
       WHERE id = $2`,
-    [total, affiliateId, firstRelease, now]
+    [total, affiliateId, firstRelease, now, pendingTotal]
   );
   await client.query(
     `UPDATE vesting_entries
@@ -739,7 +858,7 @@ async function processAffiliateCommissions(client, affiliateId, context) {
     [changedIds, now]
   );
 
-  const email = firstRelease
+  const email = firstRelease && !waived
     ? getDay91CelebrationEmail(total, integrity.heartbeatsCompleted)
     : getCommissionApprovedEmail(total);
   const recipient = affiliate.email || user.email;
@@ -791,7 +910,8 @@ async function approveCommissions(pool, options = {}) {
     failed: 0,
     failedAffiliateIds: [],
     remaining: 0,
-    remainingAffiliates: 0
+    remainingAffiliates: 0,
+    ...(options.trackGoodStanding ? { goodStandingStarted: 0, goodStandingAchieved: 0 } : {})
   };
   const queued = [];
 
@@ -802,18 +922,33 @@ async function approveCommissions(pool, options = {}) {
     summary.held += stats.held;
     summary.notVested += stats.notVested;
     summary.remaining += stats.remaining;
+    if (options.trackGoodStanding) {
+      summary.goodStandingStarted += stats.goodStandingStarted || 0;
+      summary.goodStandingAchieved += stats.goodStandingAchieved || 0;
+    }
     if (stats.queued) queued.push(stats.queued);
   };
 
-  const prepare = async (client) => ({
-    now,
-    cutoff,
-    execute,
-    options,
-    schema: await getCommissionApprovalSchema(client),
-    hasOutbox: await runtime.hasCronSchema(client)
-  });
-  const candidatesSql = `
+  const prepare = async (client) => {
+    const schema = await getCommissionApprovalSchema(client);
+    if (options.trackGoodStanding && !schema.columns.affiliates.has('good_standing_started_at')) {
+      throw approvalError('affiliate_commission_schema_missing');
+    }
+    return {
+      now,
+      cutoff,
+      execute,
+      options,
+      schema,
+      hasOutbox: await runtime.hasCronSchema(client)
+    };
+  };
+  const candidatesSql = options.trackGoodStanding ? `
+    SELECT a.id
+      FROM affiliates a
+     WHERE a.user_id IS NOT NULL
+        OR EXISTS (SELECT 1 FROM commissions c WHERE c.affiliate_id = a.id AND c.status = 'pending')
+     ORDER BY a.id` : `
     SELECT DISTINCT a.id
       FROM affiliates a
       JOIN commissions c ON c.affiliate_id = a.id
@@ -899,6 +1034,7 @@ async function monitorGracePeriods(pool) {
     );
 
     for (const affiliate of affiliatesResult.rows) {
+      if (await isWaivedAffiliate(pool, affiliate)) continue;
       const now = new Date();
       const gracePeriodEnds = new Date(affiliate.grace_period_ends_at);
       const daysElapsed = Math.floor(
@@ -991,6 +1127,7 @@ async function checkPaymentFailures(pool) {
     );
 
     for (const affiliate of affiliatesResult.rows) {
+      if (await isWaivedAffiliate(pool, affiliate)) continue;
       const gracePeriodEnds = new Date();
       gracePeriodEnds.setDate(gracePeriodEnds.getDate() + GRACE_PERIOD_DAYS);
 
@@ -1026,6 +1163,7 @@ async function checkPaymentFailures(pool) {
 //   3. Compress downline: reassign direct children to the revoked affiliate's parent
 //   4. Send final notice email with forfeited amount
 async function forfeitAndRevoke(affiliate, pool) {
+  if (await isWaivedAffiliate(pool, affiliate)) return;
   console.log(`[GracePeriod] Forfeiting commissions and revoking affiliate ${affiliate.email}`);
 
   const client = await pool.connect();
@@ -1302,7 +1440,8 @@ async function checkSuccessionProbation(pool) {
     let updated = 0;
 
     for (const c of cases) {
-      const proMet = c.successor_plan === 'paid';
+      const proMet = c.successor_plan === 'paid'
+        || await require('../lib/affiliateCommissionWaiver').isWaivedUser(pool, c.new_affiliate_user_id);
       const certMet = !!c.successor_certified;
       const proDeadlinePassed  = now > new Date(c.probation_pro_deadline);
       const certDeadlinePassed = now > new Date(c.probation_cert_deadline);
