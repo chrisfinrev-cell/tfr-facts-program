@@ -157,6 +157,42 @@ test('cohort disclosures follow stored cohort type and accept normalized input',
   }
 });
 
+test('targeted Prime 100 invite context ignores stored cohort casing', async () => {
+  const variants = ['prime100', 'PRIME100', 'Prime100', 'pRiMe100', 'prime_100'];
+  for (const [i, cohort] of variants.entries()) {
+    for (const [j, extra] of [{}, { letter: 'hundred' }].entries()) {
+      const code = `P100-CASE-${i}-${j}`;
+      const metadata = { cohort, ...extra };
+      await pool.query('INSERT INTO beta_invites (code, recipient_metadata) VALUES ($1, $2)', [code, JSON.stringify(metadata)]);
+      const result = await context(code.toLowerCase());
+      assert.strictEqual(result.status, 200, JSON.stringify(result.data));
+      assert.strictEqual(result.data.cohort, 'PRIME100', code);
+      assert.strictEqual(result.data.letter, 'hundred', code);
+      const stored = await pool.query('SELECT recipient_metadata, uses_count FROM beta_invites WHERE code = $1', [code]);
+      const saved = stored.rows[0].recipient_metadata;
+      assert.deepStrictEqual(typeof saved === 'string' ? JSON.parse(saved) : saved, metadata);
+      assert.strictEqual(Number(stored.rows[0].uses_count), 0);
+    }
+  }
+
+  for (const [i, metadata] of [
+    { cohort: 'other' },
+    { cohort: null },
+    { cohort: 'prime100', letter: 'material' },
+    { cohort: 'prime100', letter: 'member' }
+  ].entries()) {
+    const code = `P100-CASE-OTHER-${i}`;
+    await pool.query('INSERT INTO beta_invites (code, recipient_metadata) VALUES ($1, $2)', [code, JSON.stringify(metadata)]);
+    assert.strictEqual((await context(code)).data.cohort, null, code);
+  }
+
+  await pool.query(`INSERT INTO beta_invites (code, recipient_metadata, uses_count, max_uses, claimed_by_user_id)
+    VALUES ('P100-CASE-USED', '{"cohort":"prime100"}', 1, 1, (SELECT id FROM users LIMIT 1)),
+           ('FIN-REV-CASE', '{"cohort":"prime100"}', 0, 1, NULL)`);
+  assert.strictEqual((await context('P100-CASE-USED')).data.cohort, null);
+  assert.strictEqual((await context('FIN-REV-CASE')).status, 400);
+});
+
 test('inactive and unknown codes do not produce cohort disclosures', async () => {
   for (const code of ['FND-UI-USED', 'FND-UI-EXPIRED', 'P100-UI-USED', 'UNKNOWN-UI']) {
     const result = await context(code);

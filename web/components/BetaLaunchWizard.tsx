@@ -12,7 +12,7 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import { SovereignPassportCard } from './SovereignPassportCard';
-import { registerBeta } from '@/lib/auth';
+import { registerBeta, retryAffiliatePlacement } from '@/lib/auth';
 import { extractInviteCode, isInviteUrl, normalizeInviteCode, storeInviteCode } from '@/lib/inviteCode';
 
 // SETTING THIS TO 'false' DISABLES THE NDA STEP FOR POST-BETA LAUNCH
@@ -53,6 +53,20 @@ export const BetaLaunchWizard: React.FC = () => {
 
   const codeInputRef = useRef<HTMLInputElement>(null);
   const [disclosureCode, setDisclosureCode] = useState('');
+  const [separateRef, setSeparateRef] = useState('');
+  const [placementFailed, setPlacementFailed] = useState(false);
+  const [retryingPlacement, setRetryingPlacement] = useState(false);
+  const [placementRecovered, setPlacementRecovered] = useState(false);
+
+  const saveSeparateRef = (value: string) => {
+    setSeparateRef(value);
+    try {
+      if (value) sessionStorage.setItem('facts_separate_ref_code', value);
+      else sessionStorage.removeItem('facts_separate_ref_code');
+    } catch {
+      // Keep the referral in memory when browser storage is unavailable.
+    }
+  };
 
   const updateInviteCode = (value: string) => {
     setFormData((prev) => ({ ...prev, referralCode: value }));
@@ -72,6 +86,17 @@ export const BetaLaunchWizard: React.FC = () => {
 
     storeInviteCode(finalCode);
     setFormData((prev) => ({ ...prev, referralCode: finalCode }));
+
+    const urlRef = normalizeInviteCode(searchParams.get('ref') || '');
+    if (searchParams.has('ref') || searchParams.has('code')) {
+      saveSeparateRef(urlRef);
+    } else {
+      try {
+        setSeparateRef(normalizeInviteCode(sessionStorage.getItem('facts_separate_ref_code') || ''));
+      } catch {
+        setSeparateRef('');
+      }
+    }
   }, [searchParams]);
 
   const normalizedInviteCode = extractInviteCode(formData.referralCode);
@@ -120,6 +145,14 @@ export const BetaLaunchWizard: React.FC = () => {
   const applyPastedCode = (input: HTMLInputElement, pasted: string) => {
     if (isInviteUrl(pasted)) {
       updateInviteCode(extractInviteCode(pasted));
+      try {
+        const text = pasted.trim();
+        const url = new URL(/^www\./i.test(text) ? `https://${text}` : text, window.location.origin);
+        const ref = normalizeInviteCode(url.searchParams.get('ref') || '');
+        if (ref) saveSeparateRef(ref);
+      } catch {
+        // The extracted invite code is handled above.
+      }
       return;
     }
     const current = input.value;
@@ -186,6 +219,9 @@ export const BetaLaunchWizard: React.FC = () => {
         email: formData.email.trim(),
         password: formData.password,
         inviteCode: extractInviteCode(formData.referralCode),
+        ...(separateRef && separateRef !== extractInviteCode(formData.referralCode)
+          ? { refCode: separateRef }
+          : {}),
         name: formData.fullName.trim(),
         fullName: formData.fullName.trim(),
         relationshipTag: formData.relationshipTag,
@@ -204,8 +240,10 @@ export const BetaLaunchWizard: React.FC = () => {
         targetMonthsToIndependence: 36
       });
       setCurrentStep('passport');
+      saveSeparateRef('');
+      setPlacementFailed(result.affiliatePlacement === 'failed');
 
-      if (!result.requiresNda) {
+      if (!result.requiresNda && result.affiliatePlacement !== 'failed') {
         // Session already established; allow pause on passport then dashboard
         setTimeout(() => router.push('/dashboard'), 2500);
       }
@@ -216,6 +254,19 @@ export const BetaLaunchWizard: React.FC = () => {
       setSubmitError(message);
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleRetryPlacement = async () => {
+    setRetryingPlacement(true);
+    try {
+      await retryAffiliatePlacement();
+      setPlacementFailed(false);
+      setPlacementRecovered(true);
+    } catch {
+      setPlacementFailed(true);
+    } finally {
+      setRetryingPlacement(false);
     }
   };
 
@@ -457,6 +508,34 @@ export const BetaLaunchWizard: React.FC = () => {
           >
             {submitting ? 'Creating account…' : 'Generate Sovereign Passport'}{' '}
             <Sparkles className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {currentStep === 'passport' && placementFailed && (
+        <div role="alert" className="mb-4 rounded-xl border border-amber-500/40 bg-amber-950/40 p-4 text-sm text-amber-100">
+          <p>Your account was created, but we couldn't finish setting up your affiliate account.</p>
+          <button
+            type="button"
+            onClick={() => void handleRetryPlacement()}
+            disabled={retryingPlacement}
+            className="mt-3 rounded-lg bg-amber-400 px-4 py-2 font-semibold text-slate-950 disabled:opacity-60"
+          >
+            {retryingPlacement ? 'Retrying…' : 'Retry affiliate setup'}
+          </button>
+        </div>
+      )}
+
+      {currentStep === 'passport' && (placementFailed || placementRecovered) && (
+        <div className="mb-4 text-sm">
+          {placementRecovered && <p role="status" className="mb-3 text-emerald-300">Affiliate setup is complete.</p>}
+          <button
+            type="button"
+            onClick={() => router.push('/dashboard')}
+            disabled={retryingPlacement}
+            className="rounded-lg border border-slate-600 px-4 py-2 text-slate-100 disabled:opacity-60"
+          >
+            Continue to dashboard
           </button>
         </div>
       )}
