@@ -42,7 +42,7 @@ async function sendEmail(to, subject, htmlBody) {
 
 // ─── Email templates ─────────────────────────────────────────────────────────
 
-function heartbeatReminderEmail({ firstName, daysLeft, monthLabel, isUrgent = false }) {
+function heartbeatReminderEmail({ firstName, daysLeft, monthLabel, isUrgent = false, nonAffiliate = false }) {
   const urgentBanner = isUrgent ? `
     <div style="background:#2d1500;border:2px solid #f59e0b;border-radius:8px;padding:14px;margin:16px 0;">
       <p style="color:#f59e0b;margin:0;font-weight:700;font-size:0.95rem;">
@@ -79,13 +79,14 @@ function heartbeatReminderEmail({ firstName, daysLeft, monthLabel, isUrgent = fa
 
       <div style="background:#2d1b1b;border:1px solid #ef4444;border-radius:8px;padding:16px;margin:20px 0;">
         <p style="color:#ef4444;margin:0;font-size:0.9rem;">
-          ⚠️ <strong>Missing the 7th deadline</strong> will move your commissions into <strong>Escrow</strong>
-          and suspend Orphan Placement eligibility. 3 consecutive misses = permanent forfeiture.
+          ⚠️ ${nonAffiliate
+            ? '<strong>Missing the 7th deadline</strong> may result in a missed-audit strike.'
+            : '<strong>Missing the 7th deadline</strong> will move your commissions into <strong>Escrow</strong> and suspend Orphan Placement eligibility. 3 consecutive misses = permanent forfeiture.'}
         </p>
       </div>
 
       <div style="text-align:center;margin:28px 0;">
-        <a href="${APP_URL}/affiliate-heartbeat"
+        <a href="${APP_URL}${nonAffiliate ? '/freedom-engine/monthly-audit' : '/affiliate-heartbeat'}"
            style="display:inline-block;background:#d4af37;color:#0a0f1a;padding:14px 32px;
                   border-radius:8px;font-weight:700;text-decoration:none;font-size:1rem;">
           Complete My Monthly Audit →
@@ -309,7 +310,7 @@ function squadHealthReportEmail({ firstName, monthLabel, daysLeft, teamRows, anc
       <div style="text-align:center;margin-bottom:28px;">
         <span style="font-size:2rem;">📋</span>
         <h1 style="color:#d4af37;font-size:1.4rem;margin:8px 0;">Squad Compliance Alert</h1>
-        <p style="color:#9ca3af;margin:0;">Day 5 of 7 — ${monthLabel} Monthly Audit Window</p>
+        <p style="color:#9ca3af;margin:0;">Day ${8 - daysLeft} of 7 — ${monthLabel} Monthly Audit Window</p>
       </div>
 
       <p>Hi ${firstName},</p>
@@ -415,56 +416,8 @@ function getDaysLeftInWindow() {
  * Sends a "Heartbeat reminder" to every active (or currently pending) affiliate,
  * giving them the full 7-day window to complete their check-in.
  */
-async function runDay1Reminders(pool) {
-  console.log('[HeartbeatV2] Starting Day 1 reminders...');
-  const monthYear = getCurrentMonthYear();
-  const monthLabel = getMonthLabel(monthYear);
-  const daysLeft = 7; // It's day 1, always 6-7 days left
-
-  const client = await pool.connect();
-  try {
-    // All active affiliates who haven't completed this month's heartbeat yet
-    const { rows: affiliates } = await client.query(`
-      SELECT
-        a.id,
-        a.email,
-        a.heartbeat_status,
-        u.name AS full_name
-      FROM affiliates a
-      JOIN users u ON u.id = a.user_id
-      WHERE a.status IN ('active', 'at_risk')
-        AND a.heartbeat_status IN ('active', 'pending')
-        AND NOT EXISTS (
-          SELECT 1 FROM affiliate_heartbeats h
-          WHERE h.user_id = a.user_id
-            AND h.month_year = $1
-            AND h.signature_confirmed = true
-        )
-    `, [monthYear]);
-
-    console.log(`[HeartbeatV2] Day 1: Sending reminders to ${affiliates.length} affiliates`);
-    let sent = 0, errors = 0;
-
-    for (const aff of affiliates) {
-      const firstName = aff.full_name?.split(' ')[0] || 'Affiliate';
-      try {
-        await sendEmail(
-          aff.email,
-          `🏛️ ${monthLabel} Monthly Audit is Open — Complete by the 7th`,
-          heartbeatReminderEmail({ firstName, daysLeft, monthLabel, isUrgent: false })
-        );
-        sent++;
-      } catch (err) {
-        console.error(`[HeartbeatV2] Day 1 email failed for ${aff.email}:`, err.message);
-        errors++;
-      }
-    }
-
-    console.log(`[HeartbeatV2] Day 1 reminders: sent=${sent}, errors=${errors}`);
-    return { sent, errors, monthYear };
-  } finally {
-    client.release();
-  }
+async function runDay1Reminders(pool, options = {}) {
+  return require('../modules/mod_cron/reminders').runLegacy(pool, 'opening', options);
 }
 
 /**
@@ -934,175 +887,23 @@ async function runDay60and90Warnings(pool) {
  * runSquadHealthReport — Day 5 squad compliance email to leaders.
  * Shows green/red per direct team member. Calls out Level 5 Anchors at risk.
  */
-async function runSquadHealthReport(pool) {
-  console.log('[HeartbeatV2] Starting Day 5 Squad Health Report...');
-  const monthYear = getCurrentMonthYear();
-  const monthLabel = getMonthLabel(monthYear);
-  const daysLeft = getDaysLeftInWindow();
-
-  const client = await pool.connect();
-  try {
-    const { rows: leaders } = await client.query(`
-      SELECT DISTINCT
-        parent.id,
-        parent.user_id,
-        parent.email,
-        u.name AS full_name
-      FROM affiliates parent
-      JOIN affiliates child ON child.parent_affiliate_id = parent.id
-      JOIN users u ON u.id = parent.user_id
-      WHERE parent.status = 'active'
-    `);
-
-    console.log(`[HeartbeatV2] Sending Squad Health Reports to ${leaders.length} leaders`);
-    let sentCount = 0, errorCount = 0;
-
-    for (const leader of leaders) {
-      const { rows: children } = await client.query(`
-        SELECT
-          child.id,
-          child.affiliate_level,
-          child.email,
-          child.referral_link_mode,
-          u.name AS full_name,
-          EXISTS (
-            SELECT 1 FROM affiliate_heartbeats h
-            WHERE h.user_id = child.user_id
-              AND h.month_year = $1
-              AND h.signature_confirmed = true
-          ) AS completed
-        FROM affiliates child
-        JOIN users u ON u.id = child.user_id
-        WHERE child.parent_affiliate_id = $2
-          AND child.status IN ('active', 'at_risk')
-        ORDER BY child.affiliate_level ASC, u.name ASC
-      `, [monthYear, leader.id]);
-
-      if (children.length === 0) continue;
-
-      const teamRows = children.map(c => ({
-        name: c.full_name || 'Team Member',
-        email: c.email,
-        level: c.affiliate_level,
-        completed: c.completed
-      }));
-
-      const anchorAlert = children.some(c => c.affiliate_level === 5 && !c.completed);
-      const firstName = leader.full_name?.split(' ')[0] || 'Leader';
-
-      try {
-        await sendEmail(
-          leader.email,
-          `📋 Action Required: Squad Compliance Alert [2 Days Left to Complete Monthly Audit]`,
-          squadHealthReportEmail({ firstName, monthLabel, daysLeft, teamRows, anchorAlert })
-        );
-        sentCount++;
-      } catch (err) {
-        console.error(`[HeartbeatV2] Squad email failed for ${leader.email}:`, err.message);
-        errorCount++;
-      }
-
-      // Also send urgent reminder to pending direct children
-      const pendingChildren = children.filter(c => !c.completed);
-      for (const child of pendingChildren) {
-        const childFirstName = child.full_name?.split(' ')[0] || 'Affiliate';
-        try {
-          await sendEmail(
-            child.email,
-            `⏰ 2 Days Left — Complete Your ${monthLabel} Monthly Audit Now`,
-            heartbeatReminderEmail({ firstName: childFirstName, daysLeft, monthLabel, isUrgent: true })
-          );
-        } catch (err) {
-          console.error(`[HeartbeatV2] Urgent reminder failed for ${child.email}:`, err.message);
-        }
-      }
-    }
-
-    console.log(`[HeartbeatV2] Squad Health Reports: sent=${sentCount}, errors=${errorCount}`);
-    return { sentCount, errorCount, monthYear };
-  } finally {
-    client.release();
-  }
+async function runSquadHealthReport(pool, options = {}) {
+  return require('../modules/mod_cron/reminders').runLegacy(pool, 'squad', options);
 }
 
 /**
  * runFamilyTagAlerts — Day 5: alerts sponsors about pending Family Legacy members.
  */
-async function runFamilyTagAlerts(pool) {
-  console.log('[HeartbeatV2] Starting Family Tag Alerts...');
-  const monthYear = getCurrentMonthYear();
-  const monthLabel = getMonthLabel(monthYear);
-  const daysLeft = getDaysLeftInWindow();
-
-  const client = await pool.connect();
-  try {
-    const { rows: familyPending } = await client.query(`
-      SELECT
-        child.id AS child_id,
-        child.user_id AS child_user_id,
-        child.email AS child_email,
-        child.parent_affiliate_id,
-        cu.name AS child_name,
-        parent.email AS sponsor_email,
-        pu.name AS sponsor_name
-      FROM affiliates child
-      JOIN users cu ON cu.id = child.user_id
-      LEFT JOIN affiliates parent ON parent.id = child.parent_affiliate_id
-      LEFT JOIN users pu ON pu.id = parent.user_id
-      WHERE child.referral_link_mode = 'family_legacy'
-        AND child.status = 'active'
-        AND NOT EXISTS (
-          SELECT 1 FROM affiliate_heartbeats h
-          WHERE h.user_id = child.user_id
-            AND h.month_year = $1
-            AND h.signature_confirmed = true
-        )
-    `, [monthYear]);
-
-    console.log(`[HeartbeatV2] Family Legacy pending: ${familyPending.length}`);
-    let alertsSent = 0;
-
-    for (const member of familyPending) {
-      if (!member.sponsor_email) continue;
-      const sponsorFirstName = member.sponsor_name?.split(' ')[0] || 'Sponsor';
-      try {
-        await sendEmail(
-          member.sponsor_email,
-          `👨‍👩‍👧 Family Legacy Alert: ${member.child_name} Monthly Audit Pending`,
-          familyLegacyAlertEmail({
-            sponsorFirstName,
-            memberName: member.child_name,
-            memberEmail: member.child_email,
-            monthLabel,
-            daysLeft
-          })
-        );
-        alertsSent++;
-      } catch (err) {
-        console.error(`[HeartbeatV2] Family alert failed for ${member.sponsor_email}:`, err.message);
-      }
-    }
-
-    console.log(`[HeartbeatV2] Family alerts: sent=${alertsSent}`);
-    return { alertsSent, monthYear };
-  } finally {
-    client.release();
-  }
+async function runFamilyTagAlerts(pool, options = {}) {
+  return require('../modules/mod_cron/reminders').runLegacy(pool, 'family', options);
 }
 
 /**
  * runDay5Jobs — wrapper for Day 5 squad health + family alerts.
  */
-async function runDay5Jobs(pool) {
-  const [squadResult, familyResult] = await Promise.allSettled([
-    runSquadHealthReport(pool),
-    runFamilyTagAlerts(pool)
-  ]);
-
-  return {
-    squad: squadResult.status === 'fulfilled' ? squadResult.value : { error: squadResult.reason?.message },
-    family: familyResult.status === 'fulfilled' ? familyResult.value : { error: familyResult.reason?.message }
-  };
+async function runDay5Jobs(pool, options = {}) {
+  const result = await require('../modules/mod_cron/reminders').runLegacy(pool, 'final', options);
+  return { ...result, squad: { ...result }, family: { ...result } };
 }
 
 module.exports = {
@@ -1117,6 +918,9 @@ module.exports = {
   // Sub-jobs (also exported for direct use)
   runSquadHealthReport,
   runFamilyTagAlerts,
+
+  // Templates shared with the secured cron module
+  reminderTemplates: { heartbeatReminderEmail, squadHealthReportEmail, familyLegacyAlertEmail },
 
   // Date helpers
   getCurrentMonthYear,

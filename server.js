@@ -144,7 +144,7 @@ app.use(function requestTimeoutGuard(req, res, next) {
       '<p><a href="/app" style="color:#38bdf8">Try again</a></p>' +
       '</body></html>'
     );
-  }, 10000);
+  }, require('./modules/mod_cron/auth').isExtendedCronRequest(req) ? 290000 : 10000);
   function clearTimer() { clearTimeout(timer); }
   res.on('finish', clearTimer);
   res.on('close', clearTimer);

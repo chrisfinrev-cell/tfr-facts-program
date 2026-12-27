@@ -1,0 +1,51 @@
+# Vercel Cron reminders
+
+Vercel calls `GET /api/admin/cron/send-reminders` daily at 09:00 UTC. The existing schedule in `vercel.json` is unchanged. The endpoint is implemented in `modules/mod_cron/`.
+
+## Authentication and modes
+
+Every request must include `Authorization: Bearer <CRON_SECRET>`. The owner should configure a random secret of at least 16 characters for Vercel Production and redeploy. Requests are rejected if the secret is missing or incorrect. Only GET requests are accepted.
+
+Reminders run in dry-run mode by default. A dry run reads the database in a read-only transaction, returns counts, and sends no email.
+
+| Setting | Effect |
+|---|---|
+| `CRON_REMINDERS_MODE` unset or anything other than `live` | Dry run |
+| `CRON_REMINDERS_MODE=live` and `VERCEL_ENV=production` | Sends reminders |
+| `?dryRun=true` | Forces a dry run |
+| `DRY_RUN=true` | Forces a dry run |
+| `CRON_JOBS_DISABLED=true` | Stops the job |
+
+Existing manual admin triggers and in-process schedulers that call the reminder functions in `jobs/heartbeat-compliance.js` use the same settings and deduplication records.
+
+## Reminder schedule
+
+- UTC days 1–4: opening reminder.
+- UTC days 5–7: final reminder, squad health reports, and Family Legacy alerts.
+- UTC days 8 onward: no reminders.
+
+Recipients are active or at-risk affiliates and signed Founder and Prime 100 members. Each user receives at most one individual reminder of each type per month. Users who completed the monthly audit, users on an active hiatus, and unsigned Founder and Prime 100 members are excluded.
+
+## Database and recovery
+
+Before enabling live reminders, obtain separate approval and apply only `migrations/20261227010000_cron_runs.js` to the confirmed production database after taking a backup. The migration creates `mod_cron.leases`, `mod_cron.runs`, `mod_cron.items`, and `mod_cron.email_outbox`. Dry runs also work before this migration. Live runs return 503 until it is applied.
+
+A live run takes a six-minute database lease. A completed duplicate on the same UTC day returns 200 with `skipped`; an overlapping run returns 409. Failed or partial runs can be retried through the same secured endpoint. The next day's run also retries unsent reminders while the reminder window is open.
+
+Email uses a stable Resend idempotency key. If delivery remains uncertain for 23 hours, the outbox record becomes `review` and is not sent again automatically. Check the email provider before deciding how to handle that record.
+
+Authenticated cron requests have a 290-second application timeout. Other requests retain their existing timeout. The job stops starting new emails after 240 seconds or 500 email attempts. Vercel's default function duration with Fluid compute is 300 seconds; confirm the project's function duration setting before enabling live reminders.
+
+## Activation and rollback
+
+Review a production dry run first. Enable live reminders only after the owner approves the counts. Keep `IN_PROCESS_CRONS_ENABLED` unset or false on Vercel.
+
+To stop reminders, set `CRON_JOBS_DISABLED=true` or return `CRON_REMINDERS_MODE` to `dry-run`, then redeploy. Retain the additive database tables and audit records if the code is reverted.
+
+## Tests
+
+```sh
+node --test --test-force-exit scripts/test-vercel-cron.js
+```
+
+The test creates a disposable local PostgreSQL database and mocks email delivery.

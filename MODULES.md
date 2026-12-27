@@ -475,3 +475,7 @@ Refer to reference implementations:
 - `core-api-contract.js` — core API definitions
 - `module-loader.js` — how modules are discovered/mounted
 - `preview-environment.js` — admin panel logic
+
+## Scheduled jobs
+
+`modules/mod_cron/` serves authenticated Vercel Cron requests at `/api/admin/cron`. The existing daily reminder schedule calls `GET /api/admin/cron/send-reminders`. Jobs default to dry-run mode. See `docs/vercel-cron.md`.
