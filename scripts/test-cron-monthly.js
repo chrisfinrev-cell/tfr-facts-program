@@ -364,7 +364,8 @@ test('full app secures the monthly endpoint and preserves existing schedules', a
     { path: '/api/admin/cron/send-reminders', schedule: '0 9 * * *' },
     { path: '/api/admin/cron/daily-backup', schedule: '0 3 * * *' },
     { path: ENDPOINT, schedule: '0 5 * * *' },
-    { path: '/api/admin/cron/missed-payment-warnings', schedule: '0 13 * * *' }
+    { path: '/api/admin/cron/missed-payment-warnings', schedule: '0 13 * * *' },
+    { path: '/api/admin/cron/affiliate-commissions', schedule: '0 11 * * *' }
   ]);
   const missedPath = '/api/admin/cron/missed-payment-warnings';
   assert.strictEqual((await request('GET', missedPath, null)).status, 401);

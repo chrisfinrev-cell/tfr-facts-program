@@ -420,6 +420,7 @@ test('backup verification is scheduled three hours after the existing Neon snaps
     { path: '/api/admin/cron/send-reminders', schedule: '0 9 * * *' },
     { path: ENDPOINT, schedule: '0 3 * * *' },
     { path: '/api/admin/cron/monthly-reconciliation', schedule: '0 5 * * *' },
-    { path: '/api/admin/cron/missed-payment-warnings', schedule: '0 13 * * *' }
+    { path: '/api/admin/cron/missed-payment-warnings', schedule: '0 13 * * *' },
+    { path: '/api/admin/cron/affiliate-commissions', schedule: '0 11 * * *' }
   ]);
 });

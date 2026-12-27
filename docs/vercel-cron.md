@@ -101,6 +101,23 @@ This endpoint calls only the missed-payment warning job. It never deletes users 
 npx jest tests/missed-payment-warnings.test.js --detectOpenHandles --forceExit
 ```
 
+## Affiliate commission approval
+
+Vercel calls `GET /api/admin/cron/affiliate-commissions` daily at 11:00 UTC. The endpoint requires `Authorization: Bearer <CRON_SECRET>` and accepts only GET requests. It defaults to dry-run mode. Only `CRON_AFFILIATE_MODE=live` together with `VERCEL_ENV=production` approves commissions or sends email. `?dryRun=true` and `DRY_RUN=true` force a dry run, and `CRON_JOBS_DISABLED=true` stops the job.
+
+- Calls only `approveCommissions`. It does not send dunning emails, pause or revoke affiliates, forfeit commissions, change placement settings, or send payouts.
+- Approves pending commissions earned at least 30 days ago, on or after the affiliate achieved good standing. The affiliate must be active, have an active paid subscription, and have signed Heartbeat Audits for the previous three months.
+- Excludes commissions on compliance hold, in escrow, or frozen, and accounts that are ineligible to receive affiliate income.
+- Locks each user, affiliate, and selected commission, and credits the affiliate balance only for commissions changed from pending to approved.
+- Stores approval emails in the existing outbox in the same transaction. Failed emails are retried without crediting the commission again. Uncertain deliveries older than 23 hours require review.
+- Processes up to 500 commissions per affiliate transaction and stops after 500 affiliates receive approvals or the time budget expires. A later retry continues unfinished work.
+
+The job shares the `financial-jobs` lease and uses the existing `mod_cron` tables. It adds no migration. If the required affiliate, commission, vesting, heartbeat, or cron tables are missing, live runs fail without approving commissions. Existing manual affiliate jobs use the same approval function and deduplication records.
+
+```sh
+node --test --test-force-exit scripts/test-cron-affiliate-commissions.js
+```
+
 ## Tests
 
 ```sh

@@ -6,7 +6,8 @@ const KNOWN_PATHS = new Set([
   '/api/admin/cron/send-reminders',
   '/api/admin/cron/daily-backup',
   '/api/admin/cron/monthly-reconciliation',
-  '/api/admin/cron/missed-payment-warnings'
+  '/api/admin/cron/missed-payment-warnings',
+  '/api/admin/cron/affiliate-commissions'
 ]);
 
 function isAuthorized(req) {

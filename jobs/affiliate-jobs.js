@@ -457,8 +457,8 @@ async function checkInactivityRequirement(pool) {
 //
 // Runs before releasing any pending commissions.
 // Returns { passed: bool, reason: string, heartbeatsCompleted: number }
-async function runIntegrityCheck(affiliateId, affiliateEmail, pool) {
-  const now = new Date();
+async function runIntegrityCheck(affiliateId, affiliateEmail, pool, currentTime) {
+  const now = currentTime ? new Date(currentTime) : new Date();
 
   // 1. Active Pro subscriber check
   const proResult = await pool.query(
@@ -497,10 +497,6 @@ async function runIntegrityCheck(affiliateId, affiliateEmail, pool) {
   const heartbeatsCompleted = parseInt(hbResult.rows[0]?.completed_count || 0);
 
   if (heartbeatsCompleted < REQUIRED_HEARTBEATS) {
-    console.log(
-      `[IntegrityCheck] ${affiliateEmail}: only ${heartbeatsCompleted}/${REQUIRED_HEARTBEATS} heartbeats ` +
-      `in ${months.join(', ')} — commissions held pending.`
-    );
     return { passed: false, reason: 'insufficient_heartbeats', heartbeatsCompleted };
   }
 
@@ -518,157 +514,375 @@ async function runIntegrityCheck(affiliateId, affiliateEmail, pool) {
 //
 // If checks fail: commissions stay pending until next daily run.
 // On first-ever release: sends Day 31 celebration email.
-async function approveCommissions(pool) {
-  console.log('Running: Approve commissions after 30-day vesting...');
+const APPROVAL_JOB = 'affiliate-commissions';
+const APPROVAL_BATCH_SIZE = 500;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
-  try {
-    const cutoffDate = new Date();
-    cutoffDate.setDate(cutoffDate.getDate() - VESTING_DAYS);
+function approvalError(code, status = 503) {
+  const err = new Error(code);
+  err.code = code;
+  err.status = status;
+  return err;
+}
 
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-
-      // Find commissions that have passed their 30-day vesting window.
-      // Eligible conditions:
-      //   - status = 'pending'
-      //   - earned_at <= 30 days ago
-      //   - Affiliate is ACTIVE
-      //   - Affiliate has achieved good standing
-      //   - Commission earned AFTER good_standing_achieved_at
-      const commissionsResult = await client.query(
-        `SELECT c.id, c.affiliate_id, c.amount_cents, a.email,
-                a.first_release_sent_at, a.good_standing_achieved_at
-         FROM commissions c
-         JOIN affiliates a ON a.id = c.affiliate_id
-         WHERE c.status = 'pending'
-           AND c.earned_at <= $1
-           AND a.status = 'active'
-           AND a.good_standing_achieved_at IS NOT NULL
-           AND c.earned_at >= a.good_standing_achieved_at`,
-        [cutoffDate]
-      );
-
-      if (commissionsResult.rows.length === 0) {
-        console.log('No commissions ready for 30-day vesting release.');
-        await client.query('ROLLBACK');
-        return;
-      }
-
-      // Group by affiliate
-      const byAffiliate = {};
-      for (const comm of commissionsResult.rows) {
-        if (!byAffiliate[comm.affiliate_id]) {
-          byAffiliate[comm.affiliate_id] = {
-            email: comm.email,
-            first_release_sent_at: comm.first_release_sent_at,
-            good_standing_achieved_at: comm.good_standing_achieved_at,
-            total: 0,
-            commissions: []
-          };
-        }
-        byAffiliate[comm.affiliate_id].total += comm.amount_cents;
-        byAffiliate[comm.affiliate_id].commissions.push(comm.id);
-      }
-
-      let totalApproved = 0;
-      let totalHeld = 0;
-
-      // Run integrity check per affiliate before releasing
-      for (const affiliateId in byAffiliate) {
-        const { email, first_release_sent_at, total, commissions } = byAffiliate[affiliateId];
-
-        const integrity = await runIntegrityCheck(parseInt(affiliateId), email, pool);
-
-        // Mark integrity check result on commissions (non-blocking metadata)
-        await client.query(
-          `UPDATE commissions
-           SET integrity_check_passed = $1,
-               integrity_check_at = NOW(),
-               updated_at = NOW()
-           WHERE id = ANY($2)`,
-          [integrity.passed, commissions]
-        );
-
-        if (!integrity.passed) {
-          console.log(
-            `[Vesting] HELD $${(total / 100).toFixed(2)} for ${email}: ${integrity.reason} ` +
-            `(${integrity.heartbeatsCompleted}/${REQUIRED_HEARTBEATS} heartbeats)`
-          );
-          totalHeld += total;
-          continue;
-        }
-
-        // ── All checks passed — release funds ──────────────────────
-        await client.query(
-          `UPDATE commissions
-           SET status = 'approved', approved_at = NOW(), updated_at = NOW()
-           WHERE id = ANY($1)`,
-          [commissions]
-        );
-
-        await client.query(
-          `UPDATE affiliates
-           SET pending_balance_cents = GREATEST(0, pending_balance_cents - $1),
-               approved_balance_cents = approved_balance_cents + $1,
-               updated_at = NOW()
-           WHERE id = $2`,
-          [total, affiliateId]
-        );
-
-        // Update vesting_entries to reflect approval
-        await client.query(
-          `UPDATE vesting_entries
-           SET status = 'approved', approved_at = NOW(), updated_at = NOW()
-           WHERE commission_id = ANY($1)`,
-          [commissions]
-        );
-
-        console.log(`[Vesting] RELEASED $${(total / 100).toFixed(2)} for ${email}`);
-        totalApproved += total;
-
-        // Send appropriate email
-        try {
-          const isFirstRelease = !first_release_sent_at;
-
-          if (isFirstRelease) {
-            // Day 91 Lump Sum Celebration
-            const emailContent = getDay91CelebrationEmail(total, integrity.heartbeatsCompleted);
-            await sendEmail(email, emailContent.subject, emailContent.html);
-
-            await client.query(
-              `UPDATE affiliates
-               SET first_release_sent_at = NOW(),
-                   first_release_amount_cents = $1,
-                   updated_at = NOW()
-               WHERE id = $2`,
-              [total, affiliateId]
-            );
-            console.log(`[Vesting] Sent Day 91 celebration email to ${email}`);
-          } else {
-            // Standard rolling release email
-            const emailContent = getCommissionApprovedEmail(total);
-            await sendEmail(email, emailContent.subject, emailContent.html);
-          }
-        } catch (emailErr) {
-          console.error(`Failed to send vesting release email to ${email}:`, emailErr.message);
-        }
-      }
-
-      await client.query('COMMIT');
-      console.log(
-        `[Vesting] Cycle complete. Released: $${(totalApproved / 100).toFixed(2)} | ` +
-        `Held (integrity check): $${(totalHeld / 100).toFixed(2)}`
-      );
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
+async function getCommissionApprovalSchema(db) {
+  const required = {
+    users: ['id', 'email', 'paid_until'],
+    affiliates: ['id', 'user_id', 'status', 'good_standing_achieved_at', 'pending_balance_cents',
+      'approved_balance_cents', 'first_release_sent_at', 'first_release_amount_cents', 'updated_at',
+      'commissions_on_compliance_hold'],
+    commissions: ['id', 'affiliate_id', 'amount_cents', 'status', 'earned_at', 'approved_at',
+      'updated_at', 'integrity_check_passed', 'integrity_check_at', 'escrow_amount_cents'],
+    affiliate_heartbeats: ['user_id', 'month_year', 'signature_confirmed'],
+    vesting_entries: ['commission_id', 'status', 'approved_at', 'updated_at']
+  };
+  const { rows } = await db.query(
+    `SELECT t.name AS table_name, a.attname AS column_name
+       FROM unnest($1::text[]) AS t(name)
+       JOIN pg_attribute a ON a.attrelid = to_regclass(t.name)
+      WHERE a.attnum > 0 AND NOT a.attisdropped`,
+    [Object.keys(required)]
+  );
+  const columns = Object.fromEntries(Object.keys(required).map((name) => [name, new Set()]));
+  for (const row of rows) columns[row.table_name].add(row.column_name);
+  for (const [table, names] of Object.entries(required)) {
+    for (const name of names) {
+      if (!columns[table].has(name)) throw approvalError('affiliate_commission_schema_missing');
     }
-  } catch (err) {
-    console.error('approveCommissions error:', err.message);
   }
+
+  const c = columns.commissions;
+  const conditions = [];
+  if (c.has('escrow_amount_cents')) conditions.push('COALESCE(c.escrow_amount_cents, 0) = 0');
+  if (c.has('escrow_started_at')) conditions.push('c.escrow_started_at IS NULL');
+  if (c.has('frozen_until_pro')) conditions.push('COALESCE(c.frozen_until_pro, false) = false');
+  for (const name of ['compliance_hold', 'on_compliance_hold', 'commissions_on_compliance_hold', 'is_escrow']) {
+    if (c.has(name)) conditions.push(`COALESCE(c.${name}::text, 'false') NOT IN ('true', 't', '1')`);
+  }
+  conditions.push(`NOT EXISTS (
+    SELECT 1 FROM vesting_entries v
+     WHERE v.commission_id = c.id
+       AND LOWER(COALESCE(v.status, '')) IN ('escrow', 'escrowed', 'held', 'hold', 'on_hold', 'compliance_hold', 'frozen', 'forfeited', 'cancelled', 'canceled', 'reversed', 'refunded')
+  )`);
+  return { columns, commissionConditions: conditions.map((condition) => `AND ${condition}`).join('\n') };
+}
+
+function affiliateHoldReason(affiliate, user) {
+  if (!affiliate || !user) return 'affiliate_not_found';
+  if (affiliate.status !== 'active') return 'affiliate_inactive';
+  if (affiliate.commissions_on_compliance_hold === true) return 'compliance_hold';
+  if (['escrow', 'forfeited'].includes(String(affiliate.heartbeat_status || '').toLowerCase())) {
+    return 'compliance_hold';
+  }
+  if (affiliate.is_ghost_slot === true || affiliate.is_master_node === true) return 'affiliate_ineligible';
+  if (require('../config/adminIncomePolicy').isAdminIncomeBlockedUser(user)) return 'affiliate_ineligible';
+  if (!affiliate.good_standing_achieved_at) return 'good_standing_required';
+  return null;
+}
+
+async function loadApprovalAffiliate(client, affiliateId, lock) {
+  const initial = await client.query('SELECT user_id FROM affiliates WHERE id = $1', [affiliateId]);
+  if (!initial.rows.length) return { affiliate: null, user: null };
+  const userId = initial.rows[0].user_id;
+  let user = null;
+  if (userId != null) {
+    const result = await client.query(
+      `SELECT to_jsonb(u) AS data, u.paid_until FROM users u WHERE u.id = $1${lock ? ' FOR SHARE' : ''}`,
+      [userId]
+    );
+    if (result.rows.length) user = { ...result.rows[0].data, paid_until: result.rows[0].paid_until };
+  }
+  const result = await client.query(
+    `SELECT a.* FROM affiliates a WHERE a.id = $1${lock ? ' FOR UPDATE' : ''}`,
+    [affiliateId]
+  );
+  const affiliate = result.rows[0] || null;
+  if (affiliate && String(affiliate.user_id) !== String(userId)) {
+    throw approvalError('affiliate_changed', 409);
+  }
+  return { affiliate, user };
+}
+
+async function processAffiliateCommissions(client, affiliateId, context) {
+  const { now, cutoff, schema, execute, options } = context;
+  const stats = { approved: 0, approvedCents: 0, held: 0, notVested: 0, remaining: 0, queued: null };
+
+  const { affiliate, user } = await loadApprovalAffiliate(client, affiliateId, execute);
+  if (!affiliate) return stats;
+
+  const limit = options.commissionLimit || APPROVAL_BATCH_SIZE;
+  const counts = await client.query(
+    `SELECT COUNT(*) FILTER (WHERE c.earned_at > $2)::int AS not_vested,
+            COUNT(*) FILTER (WHERE c.earned_at IS NULL OR c.earned_at <= $2)::int AS matured
+       FROM commissions c
+      WHERE c.affiliate_id = $1 AND c.status = 'pending'`,
+    [affiliateId, cutoff]
+  );
+  stats.notVested = counts.rows[0].not_vested;
+  const matured = counts.rows[0].matured;
+  if (!matured) return stats;
+
+  const hold = affiliateHoldReason(affiliate, user);
+  if (hold) {
+    stats.held = matured;
+    return stats;
+  }
+
+  const eligible = `
+    c.affiliate_id = $1
+    AND c.status = 'pending'
+    AND c.earned_at <= $2
+    AND c.earned_at >= $3
+    ${schema.commissionConditions}
+    ${context.hasOutbox ? `AND NOT EXISTS (
+      SELECT 1 FROM mod_cron.items i
+       WHERE i.item_key = 'affiliate-commission-' || c.id::text
+    )` : ''}`;
+  const params = [affiliateId, cutoff, affiliate.good_standing_achieved_at];
+
+  const selected = await client.query(
+    `SELECT c.id, c.amount_cents FROM commissions c
+      WHERE ${eligible}
+      ORDER BY c.id
+      LIMIT $4${execute ? ' FOR UPDATE OF c' : ''}`,
+    [...params, limit]
+  );
+
+  if (execute && selected.rows.length) {
+    await client.query(
+      'SELECT 1 FROM vesting_entries WHERE commission_id = ANY($1) FOR UPDATE',
+      [selected.rows.map((row) => row.id)]
+    );
+  }
+
+  // Recheck after locking vesting entries, which may have changed while waiting.
+  const current = execute && selected.rows.length
+    ? await client.query(
+      `SELECT c.id, c.amount_cents FROM commissions c
+        WHERE ${eligible} AND c.id = ANY($4)
+        ORDER BY c.id`,
+      [...params, selected.rows.map((row) => row.id)]
+    )
+    : selected;
+
+  const eligibleCount = Number((await client.query(
+    `SELECT COUNT(*)::int AS count FROM commissions c WHERE ${eligible}`,
+    params
+  )).rows[0].count);
+
+  if (!current.rows.length) {
+    stats.held = Math.max(0, matured - eligibleCount);
+    stats.remaining = eligibleCount;
+    return stats;
+  }
+
+  const integrity = await runIntegrityCheck(affiliateId, affiliate.email, client, now);
+  const ids = current.rows.map((row) => row.id);
+  if (!integrity.passed) {
+    if (execute) {
+      await client.query(
+        `UPDATE commissions
+            SET integrity_check_passed = false, integrity_check_at = $2, updated_at = $2
+          WHERE id = ANY($1) AND status = 'pending'`,
+        [ids, now]
+      );
+    }
+    stats.held = matured;
+    return stats;
+  }
+
+  for (const row of current.rows) {
+    const amount = Number(row.amount_cents);
+    if (row.amount_cents == null || !Number.isSafeInteger(amount) || amount < 0) {
+      throw approvalError('invalid_commission_amount', 500);
+    }
+  }
+
+  if (!execute) {
+    stats.approved = current.rows.length;
+    stats.approvedCents = current.rows.reduce((sum, row) => sum + Number(row.amount_cents), 0);
+    stats.held = Math.max(0, matured - eligibleCount);
+    stats.remaining = Math.max(0, eligibleCount - current.rows.length);
+    return stats;
+  }
+
+  const changed = await client.query(
+    `UPDATE commissions c
+        SET status = 'approved', approved_at = $5, updated_at = $5,
+            integrity_check_passed = true, integrity_check_at = $5
+      WHERE ${eligible} AND c.id = ANY($4)
+      RETURNING c.id, c.amount_cents`,
+    [...params, ids, now]
+  );
+  stats.held = Math.max(0, matured - eligibleCount);
+  stats.remaining = Math.max(0, eligibleCount - changed.rows.length);
+  if (!changed.rows.length) return stats;
+
+  const changedIds = changed.rows.map((row) => row.id);
+  const total = changed.rows.reduce((sum, row) => sum + Number(row.amount_cents), 0);
+  const firstRelease = !affiliate.first_release_sent_at;
+
+  await client.query(
+    `UPDATE affiliates
+        SET pending_balance_cents = GREATEST(0, COALESCE(pending_balance_cents, 0) - $1),
+            approved_balance_cents = COALESCE(approved_balance_cents, 0) + $1,
+            first_release_sent_at = CASE WHEN $3 THEN $4 ELSE first_release_sent_at END,
+            first_release_amount_cents = CASE WHEN $3 THEN $1 ELSE first_release_amount_cents END,
+            updated_at = $4
+      WHERE id = $2`,
+    [total, affiliateId, firstRelease, now]
+  );
+  await client.query(
+    `UPDATE vesting_entries
+        SET status = 'approved', approved_at = $2, updated_at = $2
+      WHERE commission_id = ANY($1)`,
+    [changedIds, now]
+  );
+
+  const email = firstRelease
+    ? getDay91CelebrationEmail(total, integrity.heartbeatsCompleted)
+    : getCommissionApprovedEmail(total);
+  const recipient = affiliate.email || user.email;
+  const payload = { to: recipient || '', subject: email.subject, html: email.html, from: mailer.defaultFrom() };
+  const sortedIds = changedIds.map(String).sort();
+  const digest = require('crypto').createHash('sha256').update(sortedIds.join(',')).digest('hex').slice(0, 32);
+  const key = `affiliate-commissions-${affiliateId}-${digest}`;
+
+  if (context.hasOutbox) {
+    const period = now.toISOString().slice(0, 10);
+    const runId = options.lease ? options.lease.runId : null;
+    await client.query(
+      `INSERT INTO mod_cron.items (item_key, job, period, user_id, status, run_id)
+       SELECT 'affiliate-commission-' || id, $2, $3, $4, 'completed', $5
+         FROM unnest($1::text[]) AS id`,
+      [sortedIds, APPROVAL_JOB, period, user.id, runId]
+    );
+    await client.query(
+      `INSERT INTO mod_cron.items (item_key, job, period, user_id, status, run_id)
+       VALUES ($1, $2, $3, $4, 'completed', $5)`,
+      [key, APPROVAL_JOB, period, user.id, runId]
+    );
+    await client.query(
+      `INSERT INTO mod_cron.email_outbox
+         (item_key, job, user_id, reminder_type, month_year, status, payload)
+       VALUES ($1, $2, $3, $4, $5, 'pending', $6::jsonb)`,
+      [key, APPROVAL_JOB, user.id, firstRelease ? 'first_release' : 'commission_approved',
+        now.toISOString().slice(0, 7), JSON.stringify(payload)]
+    );
+  }
+
+  stats.approved = changed.rows.length;
+  stats.approvedCents = total;
+  stats.queued = { key, payload };
+  return stats;
+}
+
+async function approveCommissions(pool, options = {}) {
+  const runtime = require('../modules/mod_cron/runtime');
+  const execute = options.execute !== false;
+  const now = options.now ? new Date(options.now) : new Date();
+  const cutoff = new Date(now.getTime() - VESTING_DAYS * DAY_MS);
+  const summary = {
+    approved: 0,
+    approvedCents: 0,
+    affiliatesApproved: 0,
+    held: 0,
+    notVested: 0,
+    failed: 0,
+    failedAffiliateIds: [],
+    remaining: 0,
+    remainingAffiliates: 0
+  };
+  const queued = [];
+
+  const add = (stats) => {
+    summary.approved += stats.approved;
+    summary.approvedCents += stats.approvedCents;
+    if (stats.approved > 0) summary.affiliatesApproved++;
+    summary.held += stats.held;
+    summary.notVested += stats.notVested;
+    summary.remaining += stats.remaining;
+    if (stats.queued) queued.push(stats.queued);
+  };
+
+  const prepare = async (client) => ({
+    now,
+    cutoff,
+    execute,
+    options,
+    schema: await getCommissionApprovalSchema(client),
+    hasOutbox: await runtime.hasCronSchema(client)
+  });
+  const candidatesSql = `
+    SELECT DISTINCT a.id
+      FROM affiliates a
+      JOIN commissions c ON c.affiliate_id = a.id
+     WHERE c.status = 'pending'
+     ORDER BY a.id`;
+
+  if (!execute) {
+    await runtime.transaction(pool, async (client) => {
+      const context = await prepare(client);
+      const candidates = (await client.query(candidatesSql)).rows;
+      for (const candidate of candidates) add(await processAffiliateCommissions(client, candidate.id, context));
+    }, true);
+    return summary;
+  }
+
+  const context = await prepare(pool);
+  if (options.requireOutbox && !context.hasOutbox) throw approvalError('cron_migration_required');
+  const candidates = (await pool.query(candidatesSql)).rows;
+  const maxAffiliates = options.limit || 500;
+  let processed = 0;
+
+  for (let i = 0; i < candidates.length; i++) {
+    if ((options.shouldStop && options.shouldStop()) || processed >= maxAffiliates) {
+      summary.remainingAffiliates = candidates.length - i;
+      break;
+    }
+    const affiliateId = candidates[i].id;
+    try {
+      const work = (client) => processAffiliateCommissions(client, affiliateId, context);
+      const stats = options.lease
+        ? await runtime.transaction(pool, async (client) => {
+          await runtime.assertLease(client, options.lease);
+          return work(client);
+        })
+        : await runtime.transaction(pool, work);
+      add(stats);
+      if (stats.approved > 0) processed++;
+    } catch (err) {
+      if (err && err.code === 'lease_lost') throw err;
+      summary.failed++;
+      if (summary.failedAffiliateIds.length < 50) summary.failedAffiliateIds.push(Number(affiliateId));
+      console.error(`[affiliate-commissions] affiliate ${affiliateId} failed: ${runtime.errorCode(err)}`);
+    }
+  }
+
+  // Existing manual and in-process callers deliver their own queued notifications.
+  if (!options.deferEmail) {
+    let emailFailed = 0;
+    if (context.hasOutbox) {
+      const delivery = await require('../modules/mod_cron/affiliate-commissions').deliverApprovalEmails(
+        pool, null, { emailIntervalMs: options.emailIntervalMs, keys: queued.map((item) => item.key) }
+      );
+      emailFailed = delivery.emailFailed + delivery.needsReview + delivery.emailsRemaining;
+    } else {
+      for (const item of queued) {
+        try {
+          await sendEmail(item.payload.to, item.payload.subject, item.payload.html);
+        } catch (_) {
+          emailFailed++;
+        }
+      }
+    }
+    if (summary.failed || emailFailed) {
+      const err = approvalError('affiliate_commission_approval_failed', 500);
+      err.summary = { ...summary, emailFailed };
+      throw err;
+    }
+  }
+  return summary;
 }
 
 // ─── Job 2: Monitor grace periods and send dunning emails ──
@@ -1433,4 +1647,4 @@ if (require.main === module) {
 
 // Note: runSilentAutoFill is exported for reference only — it is NOT called by runAffiliateJobs.
 // The 3:1 Merit Gate does not include auto-fill. Slot assignments are merit-based queue placements only.
-module.exports = { runAffiliateJobs, checkAndUpdateDepthGates, recalculateMasterValve };
+module.exports = { runAffiliateJobs, approveCommissions, getCommissionApprovalSchema, checkAndUpdateDepthGates, recalculateMasterValve };
