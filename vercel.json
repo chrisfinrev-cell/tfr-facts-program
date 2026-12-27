@@ -18,6 +18,10 @@
     {
       "path": "/api/admin/cron/monthly-reconciliation",
       "schedule": "0 5 * * *"
+    },
+    {
+      "path": "/api/admin/cron/missed-payment-warnings",
+      "schedule": "0 13 * * *"
     }
   ]
 }
