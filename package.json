@@ -57,7 +57,8 @@
     "test:routes": "npx --yes tsx scripts/test-routes.ts",
     "test:link-bucket-2": "jest tests/link-to-bucket-2.test.js",
     "cron:forensic-milestones": "node jobs/forensic-audit-milestones.js",
-    "worker:audit-milestones": "node jobs/audit-milestone-worker.js"
+    "worker:audit-milestones": "node jobs/audit-milestone-worker.js",
+    "test:react-invite-ui": "node --test --test-force-exit scripts/test-react-invite-ui.js"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.0",

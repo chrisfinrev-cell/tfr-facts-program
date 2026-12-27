@@ -81,7 +81,7 @@ async function enforceNda(req, res, next) {
 // --- 0. GET /api/auth/invite-context ---
 // Preview inviter relationship for disclosure banner (no auth required).
 router.get('/api/auth/invite-context', async (req, res) => {
-  const code = String(req.query.code || req.query.inviteCode || '').trim();
+  const code = normalizeInviteCodeInput(String(req.query.code || req.query.inviteCode || ''));
   if (!code) {
     return res.status(400).json({ error: 'Invite code is required.' });
   }
@@ -95,23 +95,50 @@ router.get('/api/auth/invite-context', async (req, res) => {
     const inviterRelationshipTag = await resolveInviterRelationshipTag(db, code);
     const showPersonalContactDisclosure = isPersonalContactTag(inviterRelationshipTag);
     let letter = showPersonalContactDisclosure ? 'material' : 'hundred';
+    let cohort = null;
+    let targetedInvite = null;
     const sharedInvite = await findInviteCode(db, code);
+    if (sharedInvite && sharedInvite.status === 'ACTIVE') {
+      cohort = 'PRIME100';
+    }
     if (!sharedInvite) {
       try {
         const inviteRes = await db.query(
-          'SELECT recipient_metadata FROM beta_invites WHERE UPPER(code) = $1 LIMIT 1',
-          [code.toUpperCase()]
+          `SELECT recipient_metadata,
+                  (uses_count < max_uses AND (claimed_by_user_id IS NULL OR max_uses > 1)) AS active
+           FROM beta_invites WHERE UPPER(code) = $1 LIMIT 1`,
+          [code]
         );
-        const storedMeta = readMeta(inviteRes.rows[0] && inviteRes.rows[0].recipient_metadata);
+        targetedInvite = inviteRes.rows[0] || null;
+        const storedMeta = readMeta(targetedInvite && targetedInvite.recipient_metadata);
         const storedLetter = storedMeta.pool === 'founder' ? 'founder' : storedMeta.letter;
         if (storedLetter === 'material' || storedLetter === 'hundred' || storedLetter === 'founder' || storedLetter === 'member') {
           letter = storedLetter;
+        }
+        if (targetedInvite && targetedInvite.active) {
+          if (storedLetter === 'founder') cohort = 'FOUNDER';
+          else if ((!storedLetter || storedLetter === 'hundred')
+              && (storedMeta.pool === 'admin' || storedMeta.cohort === 'PRIME100')) {
+            cohort = 'PRIME100';
+          }
         }
       } catch (lookupErr) {
         if (!lookupErr || lookupErr.code !== '42P01') throw lookupErr;
       }
     }
-    if (!sharedInvite && letter !== 'founder') {
+    if (!sharedInvite && !(targetedInvite && targetedInvite.active)) {
+      const cohortInvite = await findActiveCohortInvite(db, code);
+      if (cohortInvite) {
+        if (String(cohortInvite.row.cohort_type || '').toUpperCase() === 'FOUNDER') {
+          cohort = 'FOUNDER';
+          letter = 'founder';
+        } else {
+          cohort = 'PRIME100';
+          letter = 'hundred';
+        }
+      }
+    }
+    if (!sharedInvite && !cohort && letter !== 'founder') {
       const referral = await findMemberReferralInvite(db, code);
       if (referral && referral.user) {
         letter = isAdminIncomeBlockedUser(referral.user)
@@ -121,11 +148,15 @@ router.get('/api/auth/invite-context', async (req, res) => {
     }
     return res.json({
       success: true,
-      code: code.toUpperCase(),
+      code,
       letter: normalizeLetter(letter),
+      cohort,
       inviterRelationshipTag,
       showPersonalContactDisclosure,
       disclosure: (await resolveLetterCopy(db, letter)).disclosure,
+      ...(showPersonalContactDisclosure && letter !== 'material'
+        ? { personalContactDisclosure: (await resolveLetterCopy(db, 'material')).disclosure }
+        : {}),
       // Explicit payout parity signal for clients
       commissionRates: resolveCommissionRates(inviterRelationshipTag)
     });

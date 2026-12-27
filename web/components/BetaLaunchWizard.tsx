@@ -1,11 +1,10 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   ShieldCheck,
   FileText,
-  CheckCircle2,
   Lock,
   ArrowRight,
   Sparkles,
@@ -14,6 +13,7 @@ import {
 } from 'lucide-react';
 import { SovereignPassportCard } from './SovereignPassportCard';
 import { registerBeta } from '@/lib/auth';
+import { extractInviteCode, isInviteUrl, normalizeInviteCode, storeInviteCode } from '@/lib/inviteCode';
 
 // SETTING THIS TO 'false' DISABLES THE NDA STEP FOR POST-BETA LAUNCH
 const IS_BETA_MODE = true;
@@ -51,29 +51,39 @@ export const BetaLaunchWizard: React.FC = () => {
     targetMonthsToIndependence: number;
   } | null>(null);
 
+  const codeInputRef = useRef<HTMLInputElement>(null);
+  const [disclosureCode, setDisclosureCode] = useState('');
+
+  const updateInviteCode = (value: string) => {
+    setFormData((prev) => ({ ...prev, referralCode: value }));
+    storeInviteCode(value);
+  };
+
   useEffect(() => {
-    const codeFromUrl = searchParams.get('ref') || searchParams.get('code');
-    const storedCode = sessionStorage.getItem('facts_ref_code');
-    const finalCode = codeFromUrl || storedCode || '';
-
-    if (codeFromUrl) {
-      sessionStorage.setItem('facts_ref_code', codeFromUrl);
+    const codeFromUrl = extractInviteCode(searchParams.get('code') || '')
+      || extractInviteCode(searchParams.get('ref') || '');
+    let storedCode = '';
+    try {
+      storedCode = sessionStorage.getItem('facts_ref_code') || '';
+    } catch {
+      // Continue with the URL value when browser storage is unavailable.
     }
+    const finalCode = codeFromUrl || extractInviteCode(storedCode);
 
-    if (finalCode) {
-      setFormData((prev) => ({ ...prev, referralCode: finalCode }));
-    }
+    storeInviteCode(finalCode);
+    setFormData((prev) => ({ ...prev, referralCode: finalCode }));
   }, [searchParams]);
 
+  const normalizedInviteCode = extractInviteCode(formData.referralCode);
+
   useEffect(() => {
-    const code = formData.referralCode.trim();
-    if (!code) {
-      setDisclosure(null);
-      return;
-    }
+    const code = normalizedInviteCode;
+    setDisclosure(null);
+    setDisclosureCode('');
+    if (!code || code.startsWith('FIN-REV-')) return;
 
     let cancelled = false;
-    (async () => {
+    const timer = setTimeout(async () => {
       try {
         const res = await fetch(
           `/api/auth/invite-context?code=${encodeURIComponent(code)}`,
@@ -81,20 +91,62 @@ export const BetaLaunchWizard: React.FC = () => {
         );
         const data = await res.json().catch(() => ({}));
         if (cancelled) return;
-        if (data.showPersonalContactDisclosure) {
-          setDisclosure(data.disclosure || DISCLOSURE_FALLBACK);
-        } else {
-          setDisclosure(null);
+        let text: string | null = null;
+        if (res.ok) {
+          if (data.showPersonalContactDisclosure) {
+            text = data.personalContactDisclosure || data.disclosure || DISCLOSURE_FALLBACK;
+          } else if (data.letter === 'material') {
+            text = data.disclosure || DISCLOSURE_FALLBACK;
+          } else if ((data.cohort === 'FOUNDER' || data.cohort === 'PRIME100') && data.disclosure) {
+            text = data.disclosure;
+          }
         }
+        setDisclosure(text);
+        setDisclosureCode(code);
       } catch {
-        if (!cancelled) setDisclosure(null);
+        if (!cancelled) {
+          setDisclosure(null);
+          setDisclosureCode('');
+        }
       }
-    })();
+    }, 150);
 
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [formData.referralCode]);
+  }, [normalizedInviteCode]);
+
+  const applyPastedCode = (input: HTMLInputElement, pasted: string) => {
+    if (isInviteUrl(pasted)) {
+      updateInviteCode(extractInviteCode(pasted));
+      return;
+    }
+    const current = input.value;
+    const start = input.selectionStart ?? current.length;
+    const end = input.selectionEnd ?? start;
+    const combined = current.slice(0, start) + pasted + current.slice(end);
+    updateInviteCode(extractInviteCode(combined));
+  };
+
+  const pasteHandlerRef = useRef(applyPastedCode);
+  pasteHandlerRef.current = applyPastedCode;
+
+  // Some mobile browsers insert clipboard text without firing a paste event.
+  useEffect(() => {
+    const input = codeInputRef.current;
+    if (!input || currentStep !== 'code') return;
+    const onBeforeInput = (event: Event) => {
+      const inputEvent = event as InputEvent;
+      if (inputEvent.inputType !== 'insertFromPaste' && inputEvent.inputType !== 'insertFromPasteAsQuotation') return;
+      const pasted = inputEvent.data ?? inputEvent.dataTransfer?.getData('text/plain');
+      if (pasted == null || !inputEvent.cancelable) return;
+      inputEvent.preventDefault();
+      pasteHandlerRef.current(input, pasted);
+    };
+    input.addEventListener('beforeinput', onBeforeInput);
+    return () => input.removeEventListener('beforeinput', onBeforeInput);
+  }, [currentStep]);
 
   const [launchEnabled, setLaunchEnabled] = useState(false);
 
@@ -112,15 +164,9 @@ export const BetaLaunchWizard: React.FC = () => {
   }, []);
 
   const handleNextFromCode = () => {
-    const normalized = formData.referralCode
-      .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
-      .replace(/[\u2010-\u2015\u2212]/g, '-')
-      .trim()
-      .toUpperCase()
-      .replace(/[\s_]+/g, '-')
-      .replace(/[^A-Z0-9-]/g, '')
-      .replace(/-+/g, '-')
-      .replace(/^-|-$/g, '');
+    const normalized = extractInviteCode(formData.referralCode);
+    updateInviteCode(normalized);
+    if (!normalized) return;
     if (normalized.startsWith('FIN-REV-')) {
       window.location.href = '/official-launch?code=' + encodeURIComponent(normalized);
       return;
@@ -139,7 +185,7 @@ export const BetaLaunchWizard: React.FC = () => {
       const result = await registerBeta({
         email: formData.email.trim(),
         password: formData.password,
-        inviteCode: formData.referralCode.trim(),
+        inviteCode: extractInviteCode(formData.referralCode),
         name: formData.fullName.trim(),
         fullName: formData.fullName.trim(),
         relationshipTag: formData.relationshipTag,
@@ -148,6 +194,7 @@ export const BetaLaunchWizard: React.FC = () => {
 
       if (result.showPersonalContactDisclosure) {
         setDisclosure(result.disclosure || DISCLOSURE_FALLBACK);
+        setDisclosureCode(extractInviteCode(formData.referralCode));
       }
 
       setIssuedPassport({
@@ -196,8 +243,8 @@ export const BetaLaunchWizard: React.FC = () => {
         </div>
       )}
 
-      {disclosure ? (
-        <div className="mb-4 flex gap-3 rounded-xl border border-violet-500/40 bg-violet-950/40 p-3 text-xs leading-relaxed text-violet-100">
+      {disclosure && disclosureCode === normalizedInviteCode ? (
+        <div role="note" className="mb-4 flex gap-3 rounded-xl border border-violet-500/40 bg-violet-950/40 p-3 text-xs leading-relaxed text-violet-100">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-violet-300" />
           <p>{disclosure}</p>
         </div>
@@ -216,32 +263,30 @@ export const BetaLaunchWizard: React.FC = () => {
           </div>
 
           <div className="mb-6">
-            <label className="mb-2 block text-xs font-semibold text-slate-300">
+            <label htmlFor="beta-invite-code" className="mb-2 block text-xs font-semibold text-slate-300">
               Referral / Invite Code
             </label>
-            {formData.referralCode ? (
-              <div className="flex items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3 text-sm text-emerald-400">
-                <div className="flex items-center gap-2">
-                  <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                  <span className="font-mono font-bold tracking-wider">{formData.referralCode}</span>
-                </div>
-                <button
-                  type="button"
-                  className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 hover:text-white"
-                  onClick={() => setFormData((prev) => ({ ...prev, referralCode: '' }))}
-                >
-                  Change
-                </button>
-              </div>
-            ) : (
-              <input
-                type="text"
-                value={formData.referralCode}
-                onChange={(e) => setFormData((prev) => ({ ...prev, referralCode: e.target.value }))}
-                placeholder="e.g. P100-XXXX-XXXX"
-                className="w-full rounded-xl border border-slate-800 bg-slate-900 p-3 text-sm text-white focus:border-amber-400 focus:outline-none"
-              />
-            )}
+            <input
+              ref={codeInputRef}
+              id="beta-invite-code"
+              name="inviteCode"
+              type="text"
+              value={formData.referralCode}
+              onChange={(e) => {
+                const value = e.target.value;
+                updateInviteCode(isInviteUrl(value) ? extractInviteCode(value) : value);
+              }}
+              onPaste={(e) => {
+                e.preventDefault();
+                applyPastedCode(e.currentTarget, e.clipboardData.getData('text'));
+              }}
+              placeholder="e.g. P100-XXXX-XXXX"
+              autoComplete="off"
+              autoCapitalize="characters"
+              autoCorrect="off"
+              spellCheck={false}
+              className="w-full rounded-xl border border-slate-800 bg-slate-900 p-3 text-sm text-white focus:border-amber-400 focus:outline-none"
+            />
             <p className="mt-2 text-xs text-slate-400">
               Enter a FOUNDER-* or P100-* beta code.
               {launchEnabled && ' Official launch codes (FIN-REV-*) are also active.'}
@@ -251,7 +296,7 @@ export const BetaLaunchWizard: React.FC = () => {
           <button
             type="button"
             onClick={handleNextFromCode}
-            disabled={!formData.referralCode}
+            disabled={!normalizedInviteCode}
             className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-400 py-3.5 text-sm font-bold text-slate-950 transition-colors hover:bg-amber-300 disabled:opacity-50"
           >
             Continue <ArrowRight className="h-4 w-4" />
