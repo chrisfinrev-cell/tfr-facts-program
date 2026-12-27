@@ -294,6 +294,8 @@ test('full app authenticates cron requests and allows only GET', async () => {
     if (method === 'OPTIONS' && r.status === 204) continue;
     assert.strictEqual(r.status, 405, `${method} returned ${r.status}`);
   }
+  assert.strictEqual((await request('GET', '/api/admin/cron/inactive-account-cleanup', null)).status, 401);
+  assert.strictEqual((await request('POST', '/api/admin/cron/inactive-account-cleanup')).status, 405);
   assert.strictEqual((await request('GET', '/api/admin/cron/unknown')).status, 404);
   assert.strictEqual((await request('GET', '/api/mod_cron/send-reminders', null)).status, 401);
   assert.strictEqual(emails.length, 0);

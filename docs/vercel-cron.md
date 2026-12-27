@@ -124,6 +124,33 @@ If the required affiliate, commission, vesting, heartbeat, or cron tables are mi
 node --test --test-force-exit scripts/test-cron-affiliate-commissions.js
 ```
 
+## Inactive-account cleanup
+
+Vercel calls `GET /api/admin/cron/inactive-account-cleanup` daily at 15:00 UTC. The endpoint requires `Authorization: Bearer <CRON_SECRET>` and accepts only GET requests. It defaults to dry-run mode. Only `CRON_CLEANUP_MODE=live` together with `VERCEL_ENV=production` deletes accounts. `?dryRun=true` and `DRY_RUN=true` force a dry run, and `CRON_JOBS_DISABLED=true` stops the job.
+
+- Selects free accounts with no login or recorded activity for six calendar months. Accounts with unknown activity are retained.
+- Retains paid, admin, creator, and personal accounts, and all invited Founder and Prime 100 accounts, including unsigned accounts and accounts whose invitations expired.
+- Retains waived Founder and Prime 100 accounts with fewer than three lifetime missed reconciliation strikes. The waiver may be stored on the user or in the governance profile. The strike count is the higher of the governance count and the number of distinct months in the strike history.
+- Retains accounts with financial records, including transactions and allocations of any age, ledgers, bank accounts, and Plaid connections.
+- Retains accounts on either side of a referral or affiliate relationship, and accounts with their own affiliate or partner profile. An organic account automatically placed under the company, with no other protected records, remains eligible.
+- Retains owners of households, including households with only their owner, and owners of shared or customized workspaces.
+- Deletes an account only when its related records are limited to basic profile data and known automatic records. The job reads the database catalog and follows foreign keys, including indirect cascades, as well as columns that identify users, email addresses, workspaces, or other related records without a foreign key. Any other related record retains the account, including records in unknown tables and records whose foreign key would be set to null.
+- The tables whose records may be deleted are `public.users`, `public.user_profiles`, `public.nda_acceptances`, `public.disclaimer_acceptances` (signup only), `public.affiliate_houses` (empty), `public.workspaces` (default personal free workspace), `public.workspace_bucket_configs`, `public.user_allocations`, `public.permanent_allocations`, `public.user_bucket_state` (default allocations and zero balances), `public.orphan_pool`, `public.orphan_assignment_events`, `public.user_events`, `public.user_activity_events` (activity older than six months), and `public.password_reset_tokens` (expired). A new nonempty column in one of these related tables retains the account.
+- Automatic company affiliate profiles in `public.affiliates` remain with `user_id` cleared. General signup invitations in `public.beta_invites`, `public.invite_codes`, and `public.cohort_invites` also remain; deleting the account clears a claimed beta invitation's `claimed_by_user_id`.
+- Retains accounts when deletion triggers, row-level security that hides data, or failed relationship lookups prevent a complete check. Live deletion locks all discovered related tables.
+- Requires a verified scheduled Neon snapshot of the production branch from the previous 24 hours before live deletion. The job checks Neon directly with read-only requests, so this also works while the daily backup verification job is in dry-run mode.
+- Requires `CRON_CLEANUP_MAX_CANDIDATES`, a non-negative integer set by the owner after reviewing a dry run. If it is unset or the candidate count exceeds it, live cleanup deletes nothing.
+- Deletes at most 25 accounts per UTC day. Remaining accounts are processed on later days.
+- Locks each user and repeats activity and protection checks in the same transaction as deletion. Missing protection schema stops the job. Failed lookups retain the account.
+- Removes the deleted user's own `orphan_pool` entry in the same transaction and preserves the shared organic signup sequence. Other related records retain the account.
+- Records deleted internal user IDs in `mod_cron.items` without personal data. HTTP responses contain counts and status information only.
+
+The endpoint calls only inactive-account cleanup. It uses the existing `mod_cron` tables and shares the `financial-jobs` lease. No new migration is required if the listed protection and activity tables and columns exist. The legacy combined inactivity scheduler and manual admin trigger also use this secured cleanup job.
+
+```sh
+node --test --test-force-exit scripts/test-cron-inactive-cleanup.js
+```
+
 ## Tests
 
 ```sh

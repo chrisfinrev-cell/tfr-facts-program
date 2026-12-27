@@ -362,7 +362,21 @@ async function routeOrphanUser(pool, args) {
             AND next_index IS NOT NULL`,
         [companyRootId]
       );
-      const nextIndex = count.rows[0].count + 1;
+      let previousCount = count.rows[0].count;
+      const audit = await client.query("SELECT to_regclass('mod_cron.items') IS NOT NULL AS present");
+      if (audit.rows[0].present) {
+        // Cleanup retains the numeric organic position of deleted accounts.
+        const retained = await client.query(
+          `SELECT COALESCE(MAX(split_part(item_key, ':', 4)::int), 0)::int AS count
+             FROM mod_cron.items
+            WHERE job = 'inactive-account-cleanup'
+              AND item_key LIKE 'inactive-account-cleanup:organic:%'
+              AND split_part(item_key, ':', 3) = $1`,
+          [String(companyRootId)]
+        );
+        previousCount = Math.max(previousCount, retained.rows[0].count);
+      }
+      const nextIndex = previousCount + 1;
       const placement = decidePlacement(nextIndex, null, companyRootId);
       if (nextIndex <= 50 || placement.destination === 'company') {
         event = {

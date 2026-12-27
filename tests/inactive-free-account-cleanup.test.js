@@ -9,8 +9,21 @@ const {
 } = require('../lib/inactiveFreeAccountCleanup');
 const { runInactivityJob } = require('../jobs/inactivity-manager');
 
+jest.mock('../lib/inactiveCleanupRetention', () => ({
+  additionalRetention: jest.fn(async () => null),
+  checkRetentionSchema: jest.fn(async () => {}),
+  lockRetentionTables: jest.fn(async () => {})
+}));
+
 jest.mock('../lib/mailer', () => ({
   sendEmail: jest.fn(async () => ({ sent: true }))
+}));
+
+jest.mock('../modules/mod_cron/inactive-cleanup', () => ({
+  runInactiveCleanup: jest.fn(async () => ({
+    httpStatus: 200,
+    body: { scanned: 1, candidates: 0, deleted: 0, kept: 1, failed: 0, mode: 'dry-run', status: 'completed' }
+  }))
 }));
 
 const NOW = new Date('2026-12-20T02:00:00.000Z');
@@ -129,7 +142,7 @@ describe('scheduled inactivity job source', () => {
     expect(src).not.toContain('FREE_GRACE_DAYS');
     expect(src).not.toContain('PAID_GRACE_DAYS');
     expect(src).not.toContain('deleteUserData');
-    expect(src).toContain('runInactiveFreeAccountCleanup');
+    expect(src).toContain('runInactiveCleanup');
     expect(src).toContain('runMissedPaymentWarnings');
   });
 });
@@ -143,6 +156,10 @@ describe('inactive free account cleanup job', () => {
         const text = String(sql);
         if (/^(BEGIN|COMMIT|ROLLBACK)/.test(text)) {
           return { rows: [], rowCount: 0 };
+        }
+        if (text.includes('/* retention-cleanup-user */')) {
+          const row = users.find((user) => user.id === params[0]);
+          return { rows: row ? [Object.assign({}, row)] : [], rowCount: row ? 1 : 0 };
         }
         if (text.includes('/* invited-beta-cleanup */')) {
           return { rows: [], rowCount: 0 };
@@ -246,3 +263,19 @@ describe('inactive free account cleanup job', () => {
     expect(shouldDeleteInactiveFreeAccount(users[0], NOW)).toBe(false);
   });
 });
+
+test('legacy inactivity job uses secured cleanup and preserves dry-run requests', async () => {
+  const { runInactiveCleanup } = require('../modules/mod_cron/inactive-cleanup');
+  const mock = createMockPoolForLegacy();
+  runInactiveCleanup.mockClear();
+  await runInactivityJob(mock, { now: NOW, execute: false, log() {} });
+  expect(runInactiveCleanup).toHaveBeenCalledWith(mock, { now: NOW, dryRun: true });
+});
+
+function createMockPoolForLegacy() {
+  return {
+    async connect() {
+      return { async query() { return { rows: [], rowCount: 0 }; }, release() {} };
+    }
+  };
+}

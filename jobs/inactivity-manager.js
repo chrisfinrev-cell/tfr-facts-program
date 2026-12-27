@@ -9,7 +9,7 @@
  * The old 90-day paid inactivity data wipe is replaced by the missed-payment schedule.
  */
 
-const { runInactiveFreeAccountCleanup } = require('../lib/inactiveFreeAccountCleanup');
+const { runInactiveCleanup } = require('../modules/mod_cron/inactive-cleanup');
 const { runMissedPaymentWarnings } = require('../lib/missedPaymentWarnings');
 
 /**
@@ -21,11 +21,22 @@ async function runInactivityJob(pool, options = {}) {
 
   try {
     const missed = await runMissedPaymentWarnings(pool, options);
-    const cleanup = await runInactiveFreeAccountCleanup(pool, {
+    // Legacy schedulers and manual triggers use the same cleanup safeguards.
+    const result = await runInactiveCleanup(pool, {
       now: options.now,
-      execute: options.execute,
-      log: options.log
+      dryRun: options.execute === false
     });
+    const body = result.body;
+    const cleanup = {
+      scanned: body.scanned || 0,
+      candidates: body.candidates || 0,
+      deleted: body.deleted || 0,
+      kept: body.kept || 0,
+      errors: (body.failed || 0) + (result.httpStatus >= 400 && !body.failed ? 1 : 0),
+      candidatesDetail: [],
+      mode: body.mode,
+      status: body.status
+    };
 
     const duration = ((Date.now() - startTime) / 1000).toFixed(2);
     console.log(`[Inactivity] Complete in ${duration}s - Missed-payment warnings: ${missed.warned}, Converted: ${missed.converted}, Free candidates: ${cleanup.candidates}, Free deleted: ${cleanup.deleted}, Kept: ${cleanup.kept}, Errors: ${missed.errors + cleanup.errors}`);
