@@ -194,6 +194,8 @@
 
   <div id="facts-industry-preset-root"></div>
 
+  <div id="facts-business-ledger" hidden></div>
+
   <!-- Business FACTS Allocation Sliders -->
   <div class="biz-alloc-section" id="biz-alloc-section">
     <div class="section-title">📊 Business FACTS — Allocation Split</div>
@@ -221,6 +223,9 @@
   <!-- Friday Sweep Calculator -->
   <div class="section">
     <div class="section-title">🧹 Friday Sweep — Allocation Worksheet</div>
+    <p id="friday-sweep-separate" style="color:var(--muted);font-size:0.85rem;margin-bottom:20px;">
+      Friday Sweep is a separate calculation. Recorded Friday Sweeps use 25% Taxes, 15% Marketing, 10% Innovation, and 50% reserve fill, and do not change the Business deposit balances above.
+    </p>
 
     <div class="sweep-grid">
       <div class="form-group">
@@ -694,6 +699,7 @@
 <script defer src="/legal-disclaimer.js"></script>
 <script src="/analytics-tracker.js" defer></script>
 <script src="/js/global-footer.js"></script>
+<script src="/js/business-ledger.js" defer></script>
 <script src="/js/workspace-switcher.js" defer></script>
 <script src="/js/business-industry-presets.js" defer></script>
 </body>

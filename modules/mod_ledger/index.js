@@ -142,6 +142,12 @@ router.post(
       (req.body && (req.body.transaction_type || req.body.transactionType)) || 'MANUAL'
     ).slice(0, 50);
 
+    if (require('../mod_workspaces/businessLedger').RESERVED_TYPES.has(transactionType.trim().toUpperCase())) {
+      return res.status(400).json({
+        error: 'Use the Business deposit, Owner\'s Draw, or reversal action to record this entry.'
+      });
+    }
+
     if (validated.normalized) {
       // Percent map → one educational meta row (no fund movement)
       const { rows } = await pool.query(

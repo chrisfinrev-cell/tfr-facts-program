@@ -397,7 +397,7 @@
     getWorkspace: function () { return selectedWorkspace; },
     updateWorkspace: function (workspace) {
       if (selectedWorkspace && workspace && selectedWorkspace.id === workspace.id) {
-        selectedWorkspace = workspace;
+        announce(workspace);
       }
     }
   };

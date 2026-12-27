@@ -180,16 +180,25 @@
 
       if (state.drawOpen && biz && personal) {
         html += '<div class="fws-draw">';
+        var source = state.drawSource || 'NEC';
+        var sourceNames = { NEC: 'Operations', VEL: 'Taxes', RES: 'Reserves', GRO: 'Marketing', LIF: 'Innovation' };
+        html += '<label>From Business bucket <select id="fws-source">' +
+          Object.keys(sourceNames).map(function (key) {
+            var available = state.drawBalances ? ' — ' + (state.drawBalances[key] / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD' }) : '';
+            return '<option value="' + key + '"' + (source === key ? ' selected' : '') + '>' + sourceNames[key] + available + '</option>';
+          }).join('') + '</select></label>';
         html +=
-          '<label>Amount (USD) <input type="number" min="1" step="1" id="fws-amount" value="' +
-          (state.amountCents / 100).toFixed(0) +
+          '<label>Amount (USD) <input type="number" min="0.01" step="0.01" id="fws-amount" value="' +
+          (state.amountCents / 100).toFixed(2) +
           '"></label>';
         html +=
           '<label>Memo <input type="text" id="fws-memo" maxlength="200" value="' +
-          String(state.memo || '').replace(/"/g, '&quot;') +
+          String(state.memo || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;') +
           '"></label>';
         html +=
-          '<button type="button" class="fws-btn" data-action="confirm-draw">Transfer LIF → Personal</button>';
+          '<button type="button" class="fws-btn" data-action="confirm-draw"' +
+          (state.drawBusy ? ' disabled' : '') + '>' +
+          (state.drawBusy ? 'Recording…' : 'Transfer to Personal') + '</button>';
         html +=
           '<button type="button" class="fws-btn fws-btn-quiet" data-action="cancel-draw">Cancel</button>';
         html += '</div>';
@@ -235,7 +244,9 @@
       '.fws-draw{width:100%;display:flex;flex-wrap:wrap;gap:0.5rem;align-items:end;' +
       'padding-top:0.5rem;border-top:1px solid rgba(255,255,255,0.12)}' +
       '.fws-draw label{display:flex;flex-direction:column;gap:0.2rem;font-size:0.75rem}' +
-      '.fws-draw input{min-height:44px;padding:0.35rem 0.5rem;background:#0b1220;color:#fff;' +
+      '.fws-draw select{min-height:44px;padding:0.35rem 0.5rem;background:#0b1220;color:#fff;' +
+      'border:1px solid rgba(255,255,255,0.2);max-width:100%}' +
+      '.fws-draw input{max-width:100%;min-height:44px;padding:0.35rem 0.5rem;background:#0b1220;color:#fff;' +
       'border:1px solid rgba(255,255,255,0.2)}';
     document.head.appendChild(style);
   }
@@ -322,6 +333,26 @@
     });
   }
 
+  function loadDrawBalances() {
+    var biz = findByKind('BUSINESS');
+    if (!biz || !window.FactsLedgerRequests) return;
+    window.FactsLedgerRequests.api('/api/mod_workspaces/' + encodeURIComponent(biz.id) + '/business-ledger')
+      .then(function (data) {
+        state.drawBalances = data.balances;
+        var select = document.getElementById('fws-source');
+        if (!select) return;
+        var names = { NEC: 'Operations', VEL: 'Taxes', RES: 'Reserves', GRO: 'Marketing', LIF: 'Innovation' };
+        Array.prototype.forEach.call(select.options, function (option) {
+          option.textContent = names[option.value] + ' — ' + window.FactsLedgerRequests.money(data.balances[option.value]);
+        });
+      })
+      .catch(function () { /* The transfer request reports any server error. */ });
+  }
+
+  window.addEventListener('facts:business-ledger-changed', function () {
+    if (state.drawOpen) loadDrawBalances();
+  });
+
   function onClick(e) {
     var btn = e.target.closest('[data-ws-id], [data-action]');
     if (!btn) return;
@@ -342,6 +373,7 @@
     if (action === 'owner-draw') {
       state.drawOpen = true;
       render();
+      loadDrawBalances();
       return;
     }
     if (action === 'cancel-draw') {
@@ -354,24 +386,29 @@
       var personal = findByKind('PERSONAL');
       var amountEl = document.getElementById('fws-amount');
       var memoEl = document.getElementById('fws-memo');
-      var dollars = amountEl ? Number(amountEl.value) : 0;
+      if (state.drawBusy) return;
+      var sourceEl = document.getElementById('fws-source');
+      state.drawSource = sourceEl ? sourceEl.value : 'NEC';
       state.memo = memoEl ? memoEl.value : '';
-      state.amountCents = Math.round(dollars * 100);
-      if (!biz || !personal || state.amountCents <= 0) {
-        window.alert('Enter a positive amount.');
+      var requests = window.FactsLedgerRequests;
+      var parsed = requests ? requests.parseCents(amountEl ? amountEl.value : '', false) : null;
+      if (!biz || !personal || parsed === null) {
+        window.alert('Enter a positive amount with at most two decimal places.');
         return;
       }
-      api('/api/workspaces/owner-draw', {
-        method: 'POST',
-        body: {
+      state.amountCents = parsed;
+      state.drawBusy = true;
+      btn.disabled = true;
+      btn.textContent = 'Recording…';
+      requests.submit('/api/mod_workspaces/owner-draw', {
           businessWorkspaceId: biz.id,
           personalWorkspaceId: personal.id,
           amountCents: state.amountCents,
-          sourceBusinessBucket: 'LIF',
+          sourceBusinessBucket: state.drawSource,
           memo: state.memo || null
-        }
       })
         .then(function (data) {
+          state.drawBusy = false;
           state.activeId = personal.id;
           state.drawOpen = false;
           state.banner = {
@@ -382,6 +419,12 @@
           dispatchWorkspaceChanged(personal.id);
         })
         .catch(function (err) {
+          state.drawBusy = false;
+          var current = document.querySelector('#facts-workspace-switcher [data-action="confirm-draw"]');
+          if (current) {
+            current.disabled = false;
+            current.textContent = 'Transfer to Personal';
+          }
           window.alert(err.message || 'Owner\'s Draw failed');
         });
       return;
@@ -464,6 +507,13 @@
     }
     ensureStyles();
     root.addEventListener('click', onClick);
+    root.addEventListener('input', function (event) {
+      if (event.target.id === 'fws-source') state.drawSource = event.target.value;
+      if (event.target.id === 'fws-memo') state.memo = event.target.value;
+    });
+    root.addEventListener('change', function (event) {
+      if (event.target.id === 'fws-source') state.drawSource = event.target.value;
+    });
     handleReturnQueryFlags().then(function () {
       return load();
     });
