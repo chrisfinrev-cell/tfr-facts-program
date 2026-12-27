@@ -882,16 +882,29 @@ familyInviteRouter.post('/:token/accept', requireAuth, async (req, res) => {
     // 1. Set referred_by_user_id to the family owner (makes them a direct leg)
     // 2. Create/update their affiliate record with family_household_id (if 18+)
     // 3. Under-18 members get is_minor=true, no affiliate code yet
+    let familyAdultPlacement = false;
     try {
       const memberUser = await client.query(
         'SELECT id, email, date_of_birth, referred_by_user_id FROM users WHERE id = $1',
         [req.userId]
       );
       const memberData = memberUser.rows[0];
+      const familyPlacement = require('../modules/mod_affiliate/legacy-placement');
+      const memberExcluded = await familyPlacement.accountExcluded(client, req.userId);
+      const ownerExcluded = await familyPlacement.accountExcluded(client, invite.owner_id);
 
       // Set referred_by_user_id to owner if not already set
       // This makes them a permanent leg under the owner's affiliate tree
-      if (memberData && !memberData.referred_by_user_id) {
+      if (!memberExcluded && ownerExcluded && memberData && !memberData.referred_by_user_id) {
+        await client.query(
+          `UPDATE users u
+              SET invite_metadata = COALESCE(u.invite_metadata, '{}'::jsonb) || '{"companyInvite":true}'::jsonb
+            WHERE u.id = $1
+              AND (to_jsonb(u)->>'referrer_id') IS NULL
+              AND NOT EXISTS (SELECT 1 FROM affiliates a WHERE a.user_id = u.id)`,
+          [req.userId]
+        );
+      } else if (!memberExcluded && memberData && !memberData.referred_by_user_id) {
         await client.query(
           'UPDATE users SET referred_by_user_id = $1 WHERE id = $2',
           [invite.owner_id, req.userId]
@@ -907,24 +920,18 @@ familyInviteRouter.post('/:token/accept', requireAuth, async (req, res) => {
         isMinor = new Date() < eighteenth;
       }
 
-      if (!isMinor && invite.role !== 'minor') {
-        // Adult member (18+): create/update affiliate with family_household_id
-        const existingCode = await client.query(
-          'SELECT referral_code FROM affiliates WHERE user_id = $1', [req.userId]
-        );
-        let referralCode = existingCode.rows[0]?.referral_code;
-        if (!referralCode) {
-          referralCode = await generateUniqueReferralCode();
-        }
+      if (memberExcluded) {
+        // Admin and personal accounts can join a household without an affiliate profile.
+      } else if (!isMinor && invite.role !== 'minor') {
+        // Adult member (18+): place after this transaction commits.
+        familyAdultPlacement = true;
         await client.query(
-          `INSERT INTO affiliates (user_id, email, referral_code, status, is_minor, age_verified_at, family_household_id)
-           VALUES ($1, $2, $3, 'active', false, NOW(), $4)
-           ON CONFLICT (user_id) DO UPDATE SET
-             family_household_id = $4, is_minor = false, updated_at = NOW()`,
-          [req.userId, memberData.email, referralCode, invite.household_id]
+          `UPDATE affiliates SET family_household_id = $2, is_minor = false, updated_at = NOW()
+            WHERE user_id = $1`,
+          [req.userId, invite.household_id]
         );
         await client.query(
-          `UPDATE household_members SET affiliate_id = (SELECT id FROM affiliates WHERE user_id = $1)
+          `UPDATE household_members SET affiliate_id = (SELECT id FROM affiliates WHERE user_id = $1 ORDER BY id LIMIT 1)
            WHERE household_id = $2 AND user_id = $1`,
           [req.userId, invite.household_id]
         );
@@ -944,6 +951,29 @@ familyInviteRouter.post('/:token/accept', requireAuth, async (req, res) => {
     // ── End Family Affiliate Setup ────────────────────────────────────────────
 
     await client.query('COMMIT');
+
+    if (familyAdultPlacement) {
+      try {
+        const placed = await require('../modules/mod_affiliate/legacy-placement').place(pool, req.userId);
+        if (!placed.skipped && placed.affiliate) {
+          const referralCode = placed.affiliate.referral_code || await generateUniqueReferralCode();
+          await pool.query(
+            `UPDATE affiliates
+                SET referral_code = $2, family_household_id = $3, is_minor = false,
+                    age_verified_at = COALESCE(age_verified_at, NOW()), updated_at = NOW()
+              WHERE id = $1`,
+            [placed.affiliate.id, referralCode, invite.household_id]
+          );
+          await pool.query(
+            `UPDATE household_members SET affiliate_id = $3
+              WHERE household_id = $2 AND user_id = $1`,
+            [req.userId, invite.household_id, placed.affiliate.id]
+          );
+        }
+      } catch (affiliateErr) {
+        console.error('[FamilyPlan] Affiliate setup on invite accept failed:', affiliateErr.message);
+      }
+    }
 
     res.json({
       success: true,

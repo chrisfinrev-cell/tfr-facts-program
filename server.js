@@ -8477,13 +8477,19 @@ async function checkAndGrantAffiliateAccess(userId) {
     );
     if (existingAffiliate.rows.length > 0) return; // Already active
 
-    // Grant affiliate access — generate referral code and create record
+    const legacyPlacement = require('./modules/mod_affiliate/legacy-placement');
+    if (await legacyPlacement.accountExcluded(pool, userId)) return;
+
+    // Grant affiliate access using the shared referral placement.
     const referralCode = await generateUniqueReferralCode();
+    const placed = await legacyPlacement.place(pool, userId);
+    if (placed.skipped || !placed.affiliate) return;
     await pool.query(
-      `INSERT INTO affiliates (user_id, email, referral_code, status, is_minor, age_verified_at)
-       VALUES ($1, $2, $3, 'active', false, NOW())
-       ON CONFLICT (user_id) DO UPDATE SET status = 'active', is_minor = false, age_verified_at = NOW()`,
-      [userId, user.email, referralCode]
+      `UPDATE affiliates
+          SET referral_code = COALESCE(referral_code, $2),
+              status = 'active', is_minor = false, age_verified_at = NOW()
+        WHERE id = $1`,
+      [placed.affiliate.id, referralCode]
     );
 
     // Mark user as having been notified (avoid duplicate notifications)
@@ -8492,7 +8498,7 @@ async function checkAndGrantAffiliateAccess(userId) {
       [userId]
     );
 
-    console.log(`[AffiliateUnlock] User ${userId} unlocked affiliate access — code: ${referralCode}`);
+    console.log(`[AffiliateUnlock] User ${userId} unlocked affiliate access — code: ${placed.affiliate.referral_code || referralCode}`);
   } catch (err) {
     console.error('[AffiliateUnlock] checkAndGrantAffiliateAccess error:', err.message);
   }
@@ -11577,191 +11583,6 @@ async function getFirstLineAffiliateCount() {
   return parseInt(result.rows[0].count, 10);
 }
 
-// Breadth-first placement: find the best parent node for a codeless post-seed signup.
-// Algorithm: find the affiliate at the shallowest level with the fewest direct children.
-// Tie-break: shallowest level first, then oldest (created_at ASC).
-// This naturally fills Level 2 across all Level-1 nodes before going to Level 3, etc.
-async function bfsAffiliatePlacement() {
-  const result = await pool.query(`
-    SELECT a1.id, a1.affiliate_level, a1.user_id,
-           COUNT(a2.id) AS child_count
-    FROM affiliates a1
-    LEFT JOIN affiliates a2 ON a2.parent_affiliate_id = a1.id
-    WHERE a1.affiliate_level < 5
-      AND a1.status = 'active'
-    GROUP BY a1.id, a1.affiliate_level, a1.user_id, a1.created_at
-    ORDER BY COUNT(a2.id) ASC, a1.affiliate_level ASC, a1.created_at ASC
-    LIMIT 1
-  `);
-
-  if (result.rows.length === 0) {
-    // Fallback: place at Level 1 (shouldn't happen post-seed)
-    return { parentAffiliateId: null, affiliateLevel: 1, placementMethod: 'bfs', parentUserId: null };
-  }
-
-  const parent = result.rows[0];
-  return {
-    parentAffiliateId: parent.id,
-    affiliateLevel: parent.affiliate_level + 1,
-    placementMethod: 'bfs',
-    parentUserId: parent.user_id
-  };
-}
-
-// Get the front-line child count for an affiliate (direct recruits, non-revoked, non-ghost)
-async function getAffiliateFrontLineWidth(affiliateId) {
-  const result = await pool.query(
-    `SELECT COUNT(*) AS count FROM affiliates
-     WHERE parent_affiliate_id = $1 AND status != 'revoked'`,
-    [affiliateId]
-  );
-  return parseInt(result.rows[0].count);
-}
-
-// Get the next leg position for an affiliate's front line (1-indexed)
-async function getNextLegPosition(affiliateId) {
-  const result = await pool.query(
-    `SELECT COALESCE(MAX(leg_position), 0) + 1 AS next_pos
-     FROM affiliates
-     WHERE parent_affiliate_id = $1 AND status != 'revoked'`,
-    [affiliateId]
-  );
-  return parseInt(result.rows[0].next_pos);
-}
-
-// Find the weakest leg (fewest total descendants) for Legacy Placement overflow.
-// "Weakest" = the direct child with the smallest subtree size (closest to needing
-// a Level-5 anchor). Ties broken by oldest creation date.
-async function findWeakestLeg(affiliateId) {
-  const result = await pool.query(`
-    WITH direct_children AS (
-      SELECT id, user_id, affiliate_level, created_at
-      FROM affiliates
-      WHERE parent_affiliate_id = $1
-        AND status != 'revoked'
-        AND is_ghost_slot = false
-    ),
-    subtree_counts AS (
-      SELECT dc.id, dc.user_id, dc.affiliate_level, dc.created_at,
-             (
-               SELECT COUNT(*)
-               FROM affiliates desc_a
-               WHERE desc_a.parent_affiliate_id = dc.id
-                 AND desc_a.status != 'revoked'
-             ) AS direct_child_count
-      FROM direct_children dc
-    )
-    SELECT id, user_id, affiliate_level, direct_child_count
-    FROM subtree_counts
-    ORDER BY direct_child_count ASC, created_at ASC
-    LIMIT 1
-  `, [affiliateId]);
-
-  return result.rows.length > 0 ? result.rows[0] : null;
-}
-
-// Determine where a joining user should be placed in the affiliate tree.
-// 4x5 Gated Progression rules:
-//   1. Referral code (referred_by_user_id set):
-//      a. Referrer has capacity in current phase (< current_phase * 4 legs) → place directly
-//      b. Referrer at phase capacity → Legacy Placement: drop to weakest leg
-//   2. Seed phase (< 100 Level-1 affiliates) → Level 1 (corporate/seed)
-//   3. Post-seed → BFS auto-placement under corporate node
-async function determineAffiliatePlacement(userId) {
-  const userResult = await pool.query(
-    'SELECT id, referred_by_user_id FROM users WHERE id = $1', [userId]
-  );
-  if (userResult.rows.length === 0) {
-    return { parentAffiliateId: null, affiliateLevel: 1, placementMethod: 'seed', parentUserId: null, isLegacyPlacement: false, enrollerId: null };
-  }
-
-  const referredByUserId = userResult.rows[0].referred_by_user_id;
-
-  // ── Case 1: User was referred via a referral code ─────────────────────────
-  if (referredByUserId) {
-    const parentAff = await pool.query(
-      `SELECT id, affiliate_level, current_phase FROM affiliates
-       WHERE user_id = $1 AND status != 'revoked'`,
-      [referredByUserId]
-    );
-
-    if (parentAff.rows.length > 0) {
-      const p = parentAff.rows[0];
-      const currentPhase = p.current_phase || 1;
-      const maxWidth = currentPhase * 4; // 4x5: 4 legs per phase, max 20 total
-
-      const currentWidth = await getAffiliateFrontLineWidth(p.id);
-
-      if (currentWidth < maxWidth) {
-        // ── Direct placement: referrer has capacity in current phase ──────
-        const nextPos = await getNextLegPosition(p.id);
-        return {
-          parentAffiliateId: p.id,
-          affiliateLevel: (p.affiliate_level || 1) + 1,
-          placementMethod: 'code',
-          parentUserId: referredByUserId,
-          isLegacyPlacement: false,
-          enrollerId: null,
-          legPosition: nextPos
-        };
-      } else {
-        // ── Legacy Placement: referrer at phase capacity ──────────────────
-        // Drop recruit into the referrer's weakest leg (fewest descendants).
-        // Enroller earns 20% Month 1 (vs standard 16%).
-        console.log(`[Placement] ${referredByUserId} at phase capacity (${currentWidth}/${maxWidth}) → Legacy Placement for user ${userId}`);
-        const weakestLeg = await findWeakestLeg(p.id);
-
-        if (weakestLeg) {
-          const nextPos = await getNextLegPosition(weakestLeg.id);
-          return {
-            parentAffiliateId: weakestLeg.id,
-            affiliateLevel: (weakestLeg.affiliate_level || 1) + 1,
-            placementMethod: 'legacy_drop',
-            parentUserId: weakestLeg.user_id,
-            isLegacyPlacement: true,
-            enrollerId: p.id, // original recruiter (earns 20% Month 1)
-            legPosition: nextPos
-          };
-        }
-
-        // Fallback: place directly despite capacity (edge case, no legs exist yet)
-        const nextPosFallback = await getNextLegPosition(p.id);
-        return {
-          parentAffiliateId: p.id,
-          affiliateLevel: (p.affiliate_level || 1) + 1,
-          placementMethod: 'code',
-          parentUserId: referredByUserId,
-          isLegacyPlacement: false,
-          enrollerId: null,
-          legPosition: nextPosFallback
-        };
-      }
-    }
-
-    // Referrer exists but isn't an affiliate yet — place under them at level 2
-    return {
-      parentAffiliateId: null,
-      affiliateLevel: 2,
-      placementMethod: 'code',
-      parentUserId: referredByUserId,
-      isLegacyPlacement: false,
-      enrollerId: null,
-      legPosition: 1
-    };
-  }
-
-  // ── Case 2: No referral code — check seed phase ───────────────────────────
-  // Corporate/seed placements have unlimited width (Master Node has no phase cap).
-  const firstLineCount = await getFirstLineAffiliateCount();
-  if (firstLineCount < 100) {
-    return { parentAffiliateId: null, affiliateLevel: 1, placementMethod: 'seed', parentUserId: null, isLegacyPlacement: false, enrollerId: null };
-  }
-
-  // ── Case 3: Post-seed — BFS placement ────────────────────────────────────
-  // BFS under the corporate node has no width cap (infinite Master Node width).
-  const bfsResult = await bfsAffiliatePlacement();
-  return { ...bfsResult, isLegacyPlacement: false, enrollerId: null };
-}
 
 // ═══════════════════════════════════════════════════════════
 // ─── ORPHAN PLACEMENT SYSTEM ─────────────────────────────
@@ -11794,116 +11615,25 @@ function getOrphanSlotForPhase(phase) {
   return null;
 }
 
-// Returns the next company gift slot after the current one.
-// After 3 gifts (slot 9) → null (eligibility ends).
-function getNextCompanyGiftSlot(currentSlot) {
-  if (currentSlot === 1) return 5;
-  if (currentSlot === 5) return 9;
-  return null; // slot 9 was the 3rd and final gift
-}
-
-// ── MASTER VALVE — Sliding-Scale Orphan Distribution ─────────────────────────
-//
-// The cycle length is cached in orphan_placement_config.current_cycle_length and
-// updated weekly by the recalculateMasterValve() job in affiliate-jobs.js.
-//
-// Tiers (based on active legs from Company Master Node):
-//   Startup  (1-20  legs): cycle=5  → 4 field + 1 corp per cycle
-//   Growth   (21-50 legs): cycle=3  → 2 field + 1 corp per cycle
-//   Sovereign (51+  legs): cycle=50 → 49 field + 1 corp per cycle
-//
-// Returns the cycle length for the current valve tier.
-// Reads from DB cache; falls back to 5 (startup) if table/row not yet seeded.
-async function getMasterValveCycleLength(client) {
-  const result = await client.query(
-    'SELECT current_cycle_length FROM orphan_placement_config WHERE id = 1'
-  );
-  if (result.rows.length === 0) return 5; // Startup fallback
-  return result.rows[0].current_cycle_length || 5;
-}
-
-// Count active direct legs from the Company Master Node.
-// "Legs" = direct active children of the master node in the affiliate tree.
-async function getActiveLegCountFromMaster(client) {
-  const result = await client.query(`
-    SELECT COUNT(*) AS leg_count
-    FROM affiliates a
-    JOIN affiliates master ON master.is_master_node = true
-    WHERE a.parent_affiliate_id = master.id
-      AND a.status = 'active'
-      AND a.is_ghost_slot = false
-  `);
-  return parseInt(result.rows[0]?.leg_count || 0);
-}
-
-// Determine if the next orphan goes to Field or Corp.
-// Uses orphan_sequence_number to track position in the ratio cycle.
-// Increments the counter. Must be called inside a transaction with FOR UPDATE.
-async function determineOrphanDestination(client) {
-  const configResult = await client.query(
-    'SELECT orphan_sequence_number, current_cycle_length, current_valve_tier FROM orphan_placement_config WHERE id = 1 FOR UPDATE'
-  );
-  if (configResult.rows.length === 0) return { destination: 'field', valveTier: 'startup', activelegs: 0 };
-  const config = configResult.rows[0];
-  const seqNum = config.orphan_sequence_number;
-
-  // Use cached cycle length from Master Valve (updated weekly)
-  const cycleLength = config.current_cycle_length || 5;
-  const valveTier = config.current_valve_tier || 'startup';
-  const positionInCycle = seqNum % cycleLength;
-  // Last slot in the cycle = Corp
-  const destination = (positionInCycle === cycleLength - 1) ? 'corp' : 'field';
-
-  // Advance counter
-  await client.query(
-    'UPDATE orphan_placement_config SET orphan_sequence_number = orphan_sequence_number + 1, updated_at = NOW() WHERE id = 1'
-  );
-  return { destination, valveTier };
-}
-
-// Find the longest-waiting eligible affiliate for orphan placement.
-// Merit Gate eligibility rules:
-//   ✅ Active, non-ghost, orphan_placement_eligible, FACTS certified
-//   ✅ Has an open orphan slot queued (next_orphan_slot IS NOT NULL)
-//   ✅ Has received fewer than 3 company gifts (company_gifts_received < 3)
-//   ✅ Slot 5 gate: if requesting Slot 5, must have personal_recruit_count >= 3
-async function findNextEligibleAffiliateForOrphan(client) {
-  const result = await client.query(`
-    SELECT a.id, a.user_id, a.next_orphan_slot, a.orphan_waiting_since,
-           a.affiliate_level, a.company_gifts_received, a.personal_recruit_count
-    FROM affiliates a
-    JOIN users u ON u.id = a.user_id
-    WHERE a.status = 'active'
-      AND a.is_ghost_slot = false
-      AND a.orphan_placement_eligible = true
-      AND (u.is_facts_certified = true OR a.is_facts_certified = true)
-      AND a.next_orphan_slot IS NOT NULL
-      AND a.orphan_waiting_since IS NOT NULL
-      AND a.company_gifts_received < 3
-      AND (
-        a.next_orphan_slot != 5
-        OR a.personal_recruit_count >= 3
-        -- Slot 5 Merit Gate: must have ≥3 active personals before receiving 2nd gift
-      )
-    ORDER BY a.orphan_waiting_since ASC
-    LIMIT 1
-  `);
-  return result.rows.length > 0 ? result.rows[0] : null;
-}
-
 // Full orphan placement flow — called when a holding-tank user upgrades to Pro.
-// Determines Field vs Corp via Master Valve sliding scale, then applies Merit Gate.
 async function processOrphanUpgrade(userId) {
-  const client = await pool.connect();
+  let client = null;
   try {
+    client = await pool.connect();
     await client.query('BEGIN');
 
     // Only process if user is in the pool in waiting_upgrade state
     const orphanResult = await client.query(
-      `SELECT * FROM orphan_pool WHERE user_id = $1 AND status = 'waiting_upgrade'`,
+      `SELECT * FROM orphan_pool WHERE user_id = $1 AND status = 'waiting_upgrade' FOR UPDATE`,
       [userId]
     );
     if (orphanResult.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return;
+    }
+
+    const legacy = require('./modules/mod_affiliate/legacy-placement');
+    if (await legacy.accountExcluded(client, userId)) {
       await client.query('ROLLBACK');
       return;
     }
@@ -11926,178 +11656,46 @@ async function processOrphanUpgrade(userId) {
       }
     }
 
-    // Mark as upgraded (ready to place)
-    await client.query(
-      `UPDATE orphan_pool SET status = 'ready_to_place', upgraded_at = NOW() WHERE user_id = $1`,
-      [userId]
-    );
-
-    // Determine destination via Master Valve sliding scale
-    const { destination, valveTier } = await determineOrphanDestination(client);
-
-    // Count current active legs for audit trail
-    const activeLegCount = await getActiveLegCountFromMaster(client);
-
-    if (destination === 'field') {
-      const eligibleAffiliate = await findNextEligibleAffiliateForOrphan(client);
-
-      if (eligibleAffiliate) {
-        const slotNum = eligibleAffiliate.next_orphan_slot;
-
-        // Get the orphan user's email
-        const orphanUser = await client.query(
-          'SELECT email, referred_by_user_id FROM users WHERE id = $1', [userId]
-        );
-        if (orphanUser.rows.length === 0) { await client.query('ROLLBACK'); return; }
-        const orphanEmail = orphanUser.rows[0].email;
-
-        // Check if orphan is already in affiliates (ghost slot from a previous referral — edge case)
-        const existingAff = await client.query(
-          'SELECT id FROM affiliates WHERE user_id = $1', [userId]
-        );
-        if (existingAff.rows.length === 0) {
-          // Place orphan in the affiliate's tree (no level cap — 4x5 supports deep chains)
-          const orphanLevel = (eligibleAffiliate.affiliate_level || 1) + 1;
-          const orphanNextPos = await getNextLegPosition(eligibleAffiliate.id);
-          await client.query(
-            `INSERT INTO affiliates
-               (user_id, email, referral_code, status, parent_affiliate_id, affiliate_level,
-                placement_method, is_ghost_slot, leg_position, good_standing_started_at, created_at)
-             VALUES ($1, $2, NULL, 'active', $3, $4, 'orphan', false, $5, NOW(), NOW())`,
-            [userId, orphanEmail, eligibleAffiliate.id, orphanLevel, orphanNextPos]
-          );
-          // Link user's referred_by_user_id to the receiving affiliate's user
-          await client.query(
-            `UPDATE users SET referred_by_user_id = $1 WHERE id = $2 AND referred_by_user_id IS NULL`,
-            [eligibleAffiliate.user_id, userId]
-          );
-        }
-
-        // Mark orphan as placed
-        await client.query(
-          `UPDATE orphan_pool
-           SET status = 'placed', placement_affiliate_id = $1, placement_slot = $2, placed_at = NOW()
-           WHERE user_id = $3`,
-          [eligibleAffiliate.id, slotNum, userId]
-        );
-
-        // ── Merit Gate: Advance orphan slot to next company gift position ──────
-        // Company gift slots: 1 → 5 → 9 → null (max 3 gifts)
-        const nextSlot = getNextCompanyGiftSlot(slotNum);
-
-        await client.query(
-          `UPDATE affiliates
-           SET orphans_received        = orphans_received + 1,
-               company_gifts_received  = company_gifts_received + 1,
-               orphan_waiting_since    = CASE WHEN $1 IS NOT NULL THEN NOW() ELSE NULL END,
-               next_orphan_slot        = $1,
-               updated_at              = NOW()
-           WHERE id = $2`,
-          [nextSlot, eligibleAffiliate.id]
-        );
-
-        // ── Audit Log ─────────────────────────────────────────────────────────
-        await client.query(
-          `INSERT INTO assignment_log
-             (orphan_user_id, assigned_affiliate_id, slot_number, destination,
-              valve_tier, active_legs_at_time, is_auto_fill, merit_gate_passed)
-           VALUES ($1, $2, $3, 'field', $4, $5, false, true)`,
-          [userId, eligibleAffiliate.id, slotNum, valveTier, activeLegCount]
-        );
-
-        console.log(`[Orphan] Field placement: user ${userId} → affiliate ${eligibleAffiliate.id} slot ${slotNum} [${valveTier}]`);
-      } else {
-        // No eligible affiliates → fallback to Corp (all field slots blocked by Merit Gate)
-        await client.query(
-          `UPDATE orphan_pool SET status = 'corp_placed', placed_at = NOW() WHERE user_id = $1`, [userId]
-        );
-        await client.query(
-          `UPDATE orphan_placement_config SET corp_front_line_width = corp_front_line_width + 1, updated_at = NOW() WHERE id = 1`
-        );
-        await client.query(
-          `INSERT INTO assignment_log
-             (orphan_user_id, assigned_affiliate_id, slot_number, destination,
-              valve_tier, active_legs_at_time, is_auto_fill, merit_gate_passed)
-           VALUES ($1, NULL, NULL, 'corp_fallback', $2, $3, false, false)`,
-          [userId, valveTier, activeLegCount]
-        );
-        console.log(`[Orphan] No eligible affiliates (Merit Gate) — corp fallback for user ${userId} [${valveTier}]`);
-      }
-    } else {
-      // Corp placement by Master Valve scaling split
-      await client.query(
-        `UPDATE orphan_pool SET status = 'corp_placed', placed_at = NOW() WHERE user_id = $1`, [userId]
-      );
-      await client.query(
-        `UPDATE orphan_placement_config SET corp_front_line_width = corp_front_line_width + 1, updated_at = NOW() WHERE id = 1`
-      );
-      await client.query(
-        `INSERT INTO assignment_log
-           (orphan_user_id, assigned_affiliate_id, slot_number, destination,
-            valve_tier, active_legs_at_time, is_auto_fill, merit_gate_passed)
-         VALUES ($1, NULL, NULL, 'corp', $2, $3, false, true)`,
-        [userId, valveTier, activeLegCount]
-      );
-      console.log(`[Orphan] Corp placement (Master Valve ${valveTier}): user ${userId}`);
-    }
-
-    await client.query('COMMIT');
-  } catch (err) {
+    // Release this transaction before the shared router starts its own.
     await client.query('ROLLBACK');
+    client.release();
+    client = null;
+
+    const placed = await legacy.place(pool, userId);
+    if (!placed.skipped) {
+      await pool.query('UPDATE orphan_pool SET upgraded_at = NOW() WHERE user_id = $1', [userId]);
+    }
+  } catch (err) {
+    if (client) await client.query('ROLLBACK').catch(() => {});
     console.error('[Orphan] processOrphanUpgrade error:', err.message);
   } finally {
-    client.release();
+    if (client) client.release();
   }
 }
 
 // ─── GHOST SLOT CREATION ─────────────────────────────────────────────────────
 // Called at signup when a free user signs up via a referral link.
-// Creates a ghost affiliate record — they hold a tree position but earn $0 commission.
 async function createGhostSlotForReferral(userId, referrerId) {
   try {
-    // Don't double-create
-    const existing = await pool.query('SELECT id FROM affiliates WHERE user_id = $1', [userId]);
-    if (existing.rows.length > 0) return;
-    const inPool = await pool.query('SELECT id FROM orphan_pool WHERE user_id = $1', [userId]);
-    if (inPool.rows.length > 0) return;
+    const legacy = require('./modules/mod_affiliate/legacy-placement');
+    if (await legacy.accountExcluded(pool, userId)) return;
 
-    // Find referrer's affiliate record
-    const referrerAff = await pool.query(
-      `SELECT id, affiliate_level FROM affiliates WHERE user_id = $1 AND status IS DISTINCT FROM 'revoked'`,
-      [referrerId]
-    );
-    if (referrerAff.rows.length === 0) {
-      // The shared registration router creates the referrer's affiliate profile.
-      await require('./modules/mod_affiliate/orphan-router').routeOrphanUser(pool, { newUserId: userId });
-      return;
+    const user = (await pool.query('SELECT to_jsonb(u) AS data FROM users u WHERE u.id = $1', [userId])).rows[0]?.data;
+    if (!user) return;
+    if (!user.referred_by_user_id && !user.referrer_id && referrerId
+        && String(referrerId) !== String(userId)) {
+      await pool.query(
+        'UPDATE users SET referred_by_user_id = $1 WHERE id = $2 AND referred_by_user_id IS NULL',
+        [referrerId, userId]
+      );
     }
-
-    const referrerAffiliate = referrerAff.rows[0];
-    const ghostLevel = (referrerAffiliate.affiliate_level || 1) + 1;
-
-    const userResult = await pool.query('SELECT email FROM users WHERE id = $1', [userId]);
-    if (userResult.rows.length === 0) return;
-
-    const nextLegPos = await getNextLegPosition(referrerAffiliate.id);
-
-    // Insert ghost slot record
-    await pool.query(
-      `INSERT INTO affiliates
-         (user_id, email, referral_code, status, parent_affiliate_id, affiliate_level,
-          placement_method, is_ghost_slot, leg_position, created_at)
-       VALUES ($1, $2, NULL, 'active', $3, $4, 'ghost', true, $5, NOW())
-       ON CONFLICT DO NOTHING`,
-      [userId, userResult.rows[0].email, referrerAffiliate.id, ghostLevel, nextLegPos]
-    );
-
-    // Increment referrer's personal_recruit_count (they personally referred this person)
-    // Ghost slots DO count as personal recruits — they just don't earn commission until upgraded.
-    await pool.query(
-      `UPDATE affiliates SET personal_recruit_count = personal_recruit_count + 1 WHERE id = $1`,
-      [referrerAffiliate.id]
-    );
-
-    console.log(`[Ghost] Created ghost slot for user ${userId} under affiliate ${referrerAffiliate.id}`);
+    const placed = await legacy.place(pool, userId);
+    if (placed.created && placed.destination === 'affiliate') {
+      await pool.query(
+        `UPDATE affiliates SET is_ghost_slot = true WHERE id = $1`,
+        [placed.affiliate.id]
+      );
+    }
   } catch (err) {
     console.error('[Ghost] createGhostSlotForReferral error:', err.message);
     // Non-fatal
@@ -12295,19 +11893,25 @@ async function checkAndUpdateDepthGates(pool) {
 }
 
 // ─── ADD TO ORPHAN POOL ───────────────────────────────────────────────────────
-// Called at signup for users with no referral code — they go to the Holding Tank.
+// Called at signup for users with no referral code.
 async function addToOrphanPool(userId) {
   try {
-    await pool.query(
-      `INSERT INTO orphan_pool (user_id, status, created_at)
-       VALUES ($1, 'waiting_upgrade', NOW())
-       ON CONFLICT (user_id) DO NOTHING`,
-      [userId]
-    );
-    console.log(`[OrphanPool] User ${userId} added to Holding Tank`);
+    await require('./modules/mod_affiliate/legacy-placement').place(pool, userId);
   } catch (err) {
     console.error('[OrphanPool] addToOrphanPool error:', err.message);
-    // Non-fatal
+    // Keep the user available for a later placement attempt.
+    try {
+      if (!(await require('./modules/mod_affiliate/legacy-placement').accountExcluded(pool, userId))) {
+        await pool.query(
+          `INSERT INTO orphan_pool (user_id, status, created_at)
+           VALUES ($1, 'waiting_upgrade', NOW())
+           ON CONFLICT (user_id) DO NOTHING`,
+          [userId]
+        );
+      }
+    } catch (fallbackErr) {
+      console.error('[OrphanPool] holding pool insert skipped:', fallbackErr.message);
+    }
   }
 }
 
@@ -12342,13 +11946,13 @@ app.post('/api/affiliate/join', async (req, res) => {
 
     // Admin and owner (ex-Future Gen allowlist) accounts are permanently blocked from affiliate enrollment.
     // Owner emails (OWNER_EMAILS) get free sovereign access but earn no commissions or referral payouts.
-    if (isAdminIncomeBlockedUser(user)) {
+    if (isAdminIncomeBlockedUser(user)
+        || await require('./modules/mod_affiliate/legacy-placement').accountExcluded(pool, user.id)) {
       return res.status(403).json({ error: INCOME_BLOCK_ERROR, code: 'ADMIN_INCOME_BLOCKED' });
     }
 
     const {
       findAffiliateByUserId,
-      ensureLeanAffiliate,
       getTableColumns
     } = require('./lib/affiliateWorkspace');
 
@@ -12377,99 +11981,45 @@ app.post('/api/affiliate/join', async (req, res) => {
       }
     }
 
-    // Prefer lean ensure when fat affiliate columns are absent
-    const affCols = await getTableColumns(pool, 'affiliates');
-    const leanOnly = [
-      'email', 'referral_code', 'parent_affiliate_id', 'affiliate_level', 'placement_method',
-      'enrollment_type', 'enroller_id', 'is_legacy_placement', 'leg_position', 'enrolled_at',
-      'beta_invites_remaining', 'personal_recruit_count'
-    ].some((column) => !affCols.has(column));
-    if (leanOnly) {
-      const lean = await ensureLeanAffiliate(pool, {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        display_name: user.display_name,
-        referral_code: referralCode,
-        affiliate_code: user.affiliate_code,
-        affiliate_tier: user.affiliate_tier,
-        is_affiliate_disabled: user.is_affiliate_disabled,
-        _forceEnsure: true
-      });
-      if (!lean) {
-        return res.status(500).json({ error: 'Failed to create affiliate record' });
-      }
-      return res.json({
-        message: 'Welcome to The Freedom Engine!',
-        affiliate: { ...lean, email: normalizedEmail, referral_code: referralCode }
-      });
-    }
-
     // If user already has an active Pro subscription, start the good standing clock immediately.
     const proCheck = await hasProAccess(user);
+    const enrolled = await require('./modules/mod_affiliate/legacy-placement').enroll(pool, user.id, {
+      referralCode,
+      goodStanding: !!proCheck
+    });
+    const newAffiliate = enrolled.affiliate;
+    if (enrolled.alreadyExists) {
+      return res.json({ message: 'Already an affiliate', affiliate: newAffiliate });
+    }
 
-    // Determine placement: seed / BFS / code / legacy_drop (4x5 rules)
-    const placement = await determineAffiliatePlacement(user.id);
-
-    const enrollmentType = placement.isLegacyPlacement ? 'legacy' : 'standard';
-    const enrollerId = placement.enrollerId || null;
-
-    const result = await pool.query(
-      `INSERT INTO affiliates (user_id, email, referral_code, status, good_standing_started_at,
-                               parent_affiliate_id, affiliate_level, placement_method,
-                               enrollment_type, enroller_id, is_legacy_placement, leg_position, enrolled_at)
-       VALUES ($1, $2, $3, 'active', $4, $5, $6, $7, $8, $9, $10, $11, NOW()) RETURNING *`,
-      [user.id, normalizedEmail, referralCode, proCheck ? new Date() : null,
-       placement.parentAffiliateId, placement.affiliateLevel, placement.placementMethod,
-       enrollmentType, enrollerId, placement.isLegacyPlacement || false, placement.legPosition || null]
-    );
-
-    const newAffiliate = result.rows[0];
+    const affCols = await getTableColumns(pool, 'affiliates');
+    if (affCols.has('enrollment_type')) {
+      await pool.query(`UPDATE affiliates SET enrollment_type = 'standard' WHERE id = $1`, [newAffiliate.id]);
+      newAffiliate.enrollment_type = 'standard';
+    }
+    if (affCols.has('enrolled_at')) {
+      await pool.query(`UPDATE affiliates SET enrolled_at = NOW() WHERE id = $1`, [newAffiliate.id]);
+    }
 
     // ── Beta Phase Invite Taper: set beta_invites_remaining based on tier ────
-    // Tier = affiliate_level (Tier 0 = master node = unlimited, Tier 1-5+ = 5-1)
-    // This is set immediately so the affiliate has their invite quota from day 1.
-    const inviteLevel = placement.affiliateLevel || 1;
-    const betaInvitesRemaining = (inviteLevel <= 0)
-      ? null  // Tier 0 / master node = unlimited
-      : Math.max(1, 6 - inviteLevel);  // Level 1→5, Level 2→4, …, Level 5+→1
-    await pool.query(
-      `UPDATE affiliates
-       SET beta_invites_remaining = $1, updated_at = NOW()
-       WHERE id = $2 AND beta_invites_remaining IS NULL`,
-      [betaInvitesRemaining, newAffiliate.id]
-    );
-    newAffiliate.beta_invites_remaining = betaInvitesRemaining;
-
-    // Sync users.referred_by_user_id (ensures commission chain works for renewals)
-    if (placement.parentUserId) {
+    const inviteLevel = newAffiliate.affiliate_level || 1;
+    const betaInvitesRemaining = (inviteLevel <= 0) ? null : Math.max(1, 6 - inviteLevel);
+    if (affCols.has('beta_invites_remaining')) {
       await pool.query(
-        `UPDATE users SET referred_by_user_id = $1 WHERE id = $2 AND referred_by_user_id IS NULL`,
-        [placement.parentUserId, user.id]
+        `UPDATE affiliates
+         SET beta_invites_remaining = $1, updated_at = NOW()
+         WHERE id = $2 AND beta_invites_remaining IS NULL`,
+        [betaInvitesRemaining, newAffiliate.id]
       );
+      newAffiliate.beta_invites_remaining = betaInvitesRemaining;
     }
 
-    // Increment personal_recruit_count on the ENROLLER (not the placement parent for legacy):
-    // - Standard: increment parent's personal_recruit_count
-    // - Legacy: increment the enroller's personal_recruit_count (they personally recruited this person)
-    // Orphans do NOT count toward personal recruit totals.
-    if (placement.parentAffiliateId && !placement.isLegacyPlacement) {
-      await pool.query(
-        `UPDATE affiliates SET personal_recruit_count = personal_recruit_count + 1, updated_at = NOW()
-         WHERE id = $1`,
-        [placement.parentAffiliateId]
-      );
-    } else if (placement.isLegacyPlacement && enrollerId) {
-      await pool.query(
-        `UPDATE affiliates SET personal_recruit_count = personal_recruit_count + 1, updated_at = NOW()
-         WHERE id = $1`,
-        [enrollerId]
-      );
-    }
-
-    res.json({ message: 'Welcome to the affiliate program!', affiliate: newAffiliate, placement_type: enrollmentType });
+    res.json({ message: 'Welcome to the affiliate program!', affiliate: newAffiliate, placement_type: 'standard' });
   } catch (err) {
     console.error('POST /api/affiliate/join error:', err.message);
+    if (['ADMIN_INCOME_BLOCKED', 'AFFILIATE_PLACEMENT_UNAVAILABLE'].includes(err.code)) {
+      return res.status(err.status).json({ error: err.message, code: err.code });
+    }
     res.status(500).json({ error: 'Failed to join The Freedom Engine' });
   }
 });
@@ -13402,6 +12952,25 @@ async function trackReferral(email, referralCode, subscriptionId) {
 
     const affiliate = affiliateResult.rows[0];
 
+    const existingUser = (await pool.query(
+      'SELECT to_jsonb(u) AS data FROM users u WHERE LOWER(u.email) = LOWER($1)',
+      [email]
+    )).rows[0]?.data;
+    if (existingUser) {
+      const legacy = require('./modules/mod_affiliate/legacy-placement');
+      if (legacy.isExcludedAccount(existingUser)) return;
+      const saved = existingUser.referred_by_user_id || existingUser.referrer_id;
+      if (saved && String(saved) !== String(affiliate.user_id)) return;
+      const events = await pool.query("SELECT to_regclass('orphan_assignment_events') IS NOT NULL AS present");
+      if (events.rows[0].present) {
+        const assigned = (await pool.query(
+          'SELECT assigned_to_id FROM orphan_assignment_events WHERE new_user_id = $1 ORDER BY id LIMIT 1',
+          [existingUser.id]
+        )).rows[0];
+        if (assigned && String(assigned.assigned_to_id) !== String(affiliate.id)) return;
+      }
+    }
+
     // Set referred_by_user_id on the referred user (builds the commission tree)
     await pool.query(
       `UPDATE users SET referred_by_user_id = $1, updated_at = NOW()
@@ -14202,6 +13771,10 @@ async function processCommission(subscriptionId, isRenewal = false, verifiedPaym
 app.post('/api/future-generations/join', requireAuth, async (req, res) => {
   try {
     const userId = req.userId;
+    const legacyPlacement = require('./modules/mod_affiliate/legacy-placement');
+    if (await legacyPlacement.accountExcluded(pool, userId)) {
+      return res.status(403).json({ error: INCOME_BLOCK_ERROR, code: 'ADMIN_INCOME_BLOCKED' });
+    }
 
     // Check if already a member
     const existing = await pool.query('SELECT * FROM affiliates WHERE user_id = $1', [userId]);
@@ -14233,31 +13806,20 @@ app.post('/api/future-generations/join', requireAuth, async (req, res) => {
     // If user is already Pro, start the 30-day good standing clock immediately
     const proCheck = await hasProAccess(userId);
 
-    // Determine placement: seed / BFS / code
-    const placement = await determineAffiliatePlacement(userId);
-
-    const result = await pool.query(
-      `INSERT INTO affiliates (user_id, email, referral_code, status, good_standing_started_at,
-                               parent_affiliate_id, affiliate_level, placement_method)
-       VALUES ($1, $2, $3, 'active', $4, $5, $6, $7) RETURNING *`,
-      [userId, email.toLowerCase(), referralCode, proCheck ? new Date() : null,
-       placement.parentAffiliateId, placement.affiliateLevel, placement.placementMethod]
-    );
-
-    // Sync users.referred_by_user_id for BFS placements (ensures commission chain works for renewals)
-    if (placement.parentUserId) {
-      await pool.query(
-        `UPDATE users SET referred_by_user_id = $1 WHERE id = $2 AND referred_by_user_id IS NULL`,
-        [placement.parentUserId, userId]
-      );
-    }
+    const enrolled = await legacyPlacement.enroll(pool, userId, {
+      referralCode,
+      goodStanding: !!proCheck
+    });
 
     res.json({
       message: 'Welcome to The Freedom Engine!',
-      affiliate: result.rows[0]
+      affiliate: enrolled.affiliate
     });
   } catch (err) {
     console.error('POST /api/future-generations/join error:', err.message);
+    if (['ADMIN_INCOME_BLOCKED', 'AFFILIATE_PLACEMENT_UNAVAILABLE'].includes(err.code)) {
+      return res.status(err.status).json({ error: err.message, code: err.code });
+    }
     if (err.code === '23505') {
       // Unique constraint — already exists
       const existing = await pool.query('SELECT * FROM affiliates WHERE user_id = $1', [req.userId]);
@@ -22800,7 +22362,7 @@ app.get('/api/affiliate/sovereign-dashboard', optionalAuth, async (req, res) => 
       [userId]
     );
     if (!affRes.rows.length && (user.referral_code || user.affiliate_code)) {
-      await ensureLeanAffiliate(pool, user);
+      await require('./lib/affiliateWorkspace').ensureDashboardAffiliate(pool, user);
       affRes = await pool.query(
         `SELECT * FROM affiliates WHERE user_id = $1 ORDER BY id ASC LIMIT 1`,
         [userId]
@@ -23735,7 +23297,7 @@ app.post('/api/affiliate/graduate', requireAuth, async (req, res) => {
 
     const user = userRes.rows[0];
 
-    if (user.is_creator) {
+    if (user.is_creator || await require('./modules/mod_affiliate/legacy-placement').accountExcluded(pool, userId)) {
       return res.status(403).json({ error: 'This account is not eligible to join The Freedom Engine.' });
     }
 
@@ -23797,31 +23359,17 @@ app.post('/api/affiliate/graduate', requireAuth, async (req, res) => {
       attempts++;
     }
 
-    // Step 4: Determine tree placement
-    const placement = await determineAffiliatePlacement(userId);
-
-    // Step 5: Create affiliate record with status = active
-    const result = await pool.query(
-      `INSERT INTO affiliates (user_id, email, referral_code, status, good_standing_started_at,
-                               parent_affiliate_id, affiliate_level, placement_method)
-       VALUES ($1, $2, $3, 'active', NOW(), $4, $5, $6) RETURNING *`,
-      [userId, user.email.toLowerCase(), referralCode,
-       placement.parentAffiliateId, placement.affiliateLevel, placement.placementMethod]
-    );
-
-    // Step 6: Sync referred_by_user_id for commission chain
-    if (placement.parentUserId) {
-      await pool.query(
-        `UPDATE users SET referred_by_user_id = $1 WHERE id = $2 AND referred_by_user_id IS NULL`,
-        [placement.parentUserId, userId]
-      );
-    }
-
-    const aff = result.rows[0];
+    // Steps 4–6: Place and enroll the user with the shared referral policy.
+    const enrolled = await require('./modules/mod_affiliate/legacy-placement').enroll(pool, userId, {
+      referralCode,
+      goodStanding: true
+    });
+    const aff = enrolled.affiliate;
+    referralCode = aff.referral_code || referralCode;
     const appUrl = process.env.APP_URL || 'https://app.factsmoney.com';
     const referralLink = `${appUrl}/signup?ref=${referralCode}`;
 
-    console.log(`[Graduation] User ${userId} graduated to affiliate. Code: ${referralCode}, Level: ${placement.affiliateLevel}`);
+    console.log(`[Graduation] User ${userId} graduated to affiliate. Code: ${referralCode}, Level: ${aff.affiliate_level}`);
 
     res.json({
       success: true,
@@ -23830,11 +23378,14 @@ app.post('/api/affiliate/graduate', requireAuth, async (req, res) => {
       referral_link: referralLink,
       affiliate_status: 'active',
       affiliate_activation_date: new Date().toISOString(),
-      affiliate_level: placement.affiliateLevel,
+      affiliate_level: aff.affiliate_level,
       orphan_eligible: true // First orphan is available on join
     });
   } catch (err) {
     console.error('[Graduation] POST /api/affiliate/graduate error:', err.message);
+    if (['ADMIN_INCOME_BLOCKED', 'AFFILIATE_PLACEMENT_UNAVAILABLE'].includes(err.code)) {
+      return res.status(err.status).json({ error: err.message, code: err.code });
+    }
     res.status(500).json({ error: 'Failed to complete graduation' });
   }
 });
@@ -30142,7 +29693,13 @@ async function runAuditSweep() {
 app.post('/api/internal/audit-sweep', function(req, res) {
   var secret = req.headers['x-internal-secret'];
   var expected = process.env.INTERNAL_SECRET || '';
-  if (expected && secret !== expected) {
+  if (!expected.trim()) {
+    return res.status(503).json({ error: 'Internal audit sweep is unavailable.' });
+  }
+  if (!secret) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+  if (secret !== expected) {
     return res.status(403).json({ error: 'Unauthorized' });
   }
   runAuditSweep().catch(function(e) { console.error('[AuditSweep] manual trigger error:', e.message); });

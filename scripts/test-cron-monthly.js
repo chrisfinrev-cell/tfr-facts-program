@@ -198,8 +198,26 @@ before(async () => {
   base = `http://127.0.0.1:${server.address().port}`;
 });
 
+async function setLaunch(enabled, launchedAt) {
+  const store = require('../modules/mod_official_launch/store');
+  await store.ensureSchema(pool);
+  await pool.query('DELETE FROM mod_official_launch.admin_events');
+  await pool.query(
+    'UPDATE mod_official_launch.settings SET enabled = $1, updated_at = $2 WHERE id = 1',
+    [enabled, launchedAt || null]
+  );
+  if (launchedAt) {
+    await pool.query(
+      `INSERT INTO mod_official_launch.admin_events (action, created_at) VALUES ('enabled', $1)`,
+      [launchedAt]
+    );
+  }
+}
+
 beforeEach(async () => {
   fakeNow = RealDate.parse('2027-01-08T05:00:00Z');
+  // Existing enforcement tests simulate a system that has already launched.
+  await setLaunch(true, '2026-12-01T00:00:00Z');
   for (const key of ['CRON_MONTHLY_MODE', 'CRON_REMINDERS_MODE', 'CRON_BACKUP_MODE', 'CRON_JOBS_DISABLED', 'DRY_RUN']) {
     delete process.env[key];
   }
@@ -378,6 +396,7 @@ test('full app secures the monthly endpoint and preserves existing schedules', a
   assert.strictEqual(isExtendedCronRequest({
     method: 'GET', path: ENDPOINT, headers: { authorization: `Bearer ${SECRET}` }
   }), true);
+  await setLaunch(false);
   const launch = await request('GET', '/api/mod_official_launch/status', null);
   assert.strictEqual(launch.data.enabled, false);
 });
@@ -751,5 +770,120 @@ test('monthly reconciliation never calls billing, payouts, or transfers', async 
   } finally {
     master.runFirstOfMonthJob = originalFirst;
     repoModule.createMasterCronPgRepository = originalCreate;
+  }
+});
+
+test('beta strikes begin only in the first full reconciliation window after Official Launch', async () => {
+  await setLaunch(false);
+  await member('founder', { cohort: 'FOUNDER', strikes: 2 });
+  await member('prime', { cohort: 'PRIME100', strikes: 2 });
+  await member('resting', { cohort: 'PRIME100', strikes: 2 });
+  await member('completed', { cohort: 'FOUNDER' });
+  await hiatus('resting', '2027-01');
+  await heartbeat('completed', '2027-01', '2027-01-03T00:00:00Z');
+  const pending = await commission('prime', '2026-12');
+  const completed = await commission('completed', '2026-12');
+
+  const legacy = require('../jobs/master-cron-pg-repository').createMasterCronPgRepository(pool, null);
+  const blocked = await legacy.recordStrikeAndForfeitCommissions({
+    userId: String(users.prime.id), collectionMonth: '2026-12'
+  });
+  assert.strictEqual(blocked.recorded, false);
+
+  for (const date of ['2027-01-08T05:00:00Z', '2027-02-08T05:00:00Z']) {
+    fakeNow = RealDate.parse(date);
+    delete process.env.CRON_MONTHLY_MODE;
+    const beforeState = await snapshot();
+    const dry = ok(await run());
+    assert.strictEqual(dry.strikes, 0, JSON.stringify(dry));
+    assert.strictEqual(dry.hiatusStrikes, 0, JSON.stringify(dry));
+    assert.deepStrictEqual(await snapshot(), beforeState);
+    live();
+    ok(await run());
+  }
+
+  // Launch during March: March is a partial window and still does not count.
+  await setLaunch(true, '2027-03-03T12:00:00Z');
+  fakeNow = RealDate.parse('2027-03-08T05:00:00Z');
+  live();
+  ok(await run());
+  for (const label of ['founder', 'prime', 'resting']) {
+    const s = await state(label);
+    assert.strictEqual(s.strike_count, 2, label);
+    assert.strictEqual(s.has_subscription_waiver, true, label);
+    assert.strictEqual(s.subscription_waived, true, label);
+  }
+  assert.strictEqual(await commissionStatus(pending), 'CLEARING');
+  assert.strictEqual(await commissionStatus(completed), 'APPROVED_FOR_PAYOUT');
+  assert.strictEqual(emails.length, 0);
+
+  const retroactive = await legacy.recordStrikeAndForfeitCommissions({
+    userId: String(users.prime.id), collectionMonth: '2027-01'
+  });
+  assert.strictEqual(retroactive.recorded, false);
+
+  // Temporarily disabling launch pauses enforcement without consuming the month.
+  await pool.query("UPDATE mod_official_launch.settings SET enabled = false WHERE id = 1");
+  fakeNow = RealDate.parse('2027-04-08T05:00:00Z');
+  const paused = ok(await run());
+  assert.strictEqual(paused.strikes, 0, JSON.stringify(paused));
+
+  await pool.query("UPDATE mod_official_launch.settings SET enabled = true, updated_at = '2027-04-09T00:00:00Z' WHERE id = 1");
+  await pool.query("INSERT INTO mod_official_launch.admin_events (action, created_at) VALUES ('enabled', '2027-04-09T00:00:00Z')");
+  fakeNow = RealDate.parse('2027-04-09T05:00:00Z');
+  const enforced = ok(await run());
+  assert.strictEqual(enforced.strikes, 4, JSON.stringify(enforced));
+  for (const label of ['founder', 'prime', 'resting']) {
+    const s = await state(label);
+    assert.strictEqual(s.strike_count, 3, label);
+    assert.strictEqual(s.has_subscription_waiver, false, label);
+  }
+  assert.strictEqual((await state('completed')).strike_count, 1);
+});
+
+test('launch at the start of a window counts that window; missing launch settings fail closed', async () => {
+  const gate = require('../lib/reconciliationLaunchGate');
+  await setLaunch(true, '2027-03-01T00:00:00Z');
+  assert.strictEqual(await gate.strikeExclusion(pool, '2027-03'), null);
+  assert.strictEqual(await gate.strikeExclusion(pool, '2027-02'), 'before_official_launch');
+
+  await pool.query('DELETE FROM mod_official_launch.admin_events');
+  await pool.query('UPDATE mod_official_launch.settings SET updated_at = NULL WHERE id = 1');
+  assert.strictEqual(await gate.strikeExclusion(pool, '2027-04'), 'before_official_launch');
+
+  await member('founder', { cohort: 'FOUNDER' });
+  await pool.query('ALTER SCHEMA mod_official_launch RENAME TO mod_official_launch_hidden');
+  try {
+    fakeNow = RealDate.parse('2027-04-08T05:00:00Z');
+    live();
+    const r = ok(await run());
+    assert.strictEqual(r.strikes, 0, JSON.stringify(r));
+    assert.strictEqual((await state('founder')).strike_count, 0);
+  } finally {
+    await pool.query('ALTER SCHEMA mod_official_launch_hidden RENAME TO mod_official_launch');
+  }
+});
+
+test('internal audit sweep fails closed without a configured secret', async () => {
+  const original = process.env.INTERNAL_SECRET;
+  try {
+    for (const value of [undefined, '', '   ']) {
+      if (value === undefined) delete process.env.INTERNAL_SECRET;
+      else process.env.INTERNAL_SECRET = value;
+      const r = await request('POST', '/api/internal/audit-sweep', null, { 'x-internal-secret': 'anything' });
+      assert.strictEqual(r.status, 503, JSON.stringify(r.data));
+    }
+    process.env.INTERNAL_SECRET = 'local-internal-test-secret';
+    assert.strictEqual((await request('POST', '/api/internal/audit-sweep', null)).status, 401);
+    assert.strictEqual((await request('POST', '/api/internal/audit-sweep', null, {
+      'x-internal-secret': 'wrong'
+    })).status, 403);
+    const valid = await request('POST', '/api/internal/audit-sweep', null, {
+      'x-internal-secret': 'local-internal-test-secret'
+    });
+    assert.strictEqual(valid.status, 200, JSON.stringify(valid.data));
+  } finally {
+    if (original === undefined) delete process.env.INTERNAL_SECRET;
+    else process.env.INTERNAL_SECRET = original;
   }
 });

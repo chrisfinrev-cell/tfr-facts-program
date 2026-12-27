@@ -152,15 +152,22 @@ async function signup(req, res, db, overrideCode) {
     });
 
     if (!existing.rows[0] && email !== creatorEmail) {
+      const legacy = require('../mod_affiliate/legacy-placement');
       try {
-        if (await store.tableExists(db, 'orphan_pool')) {
-          await db.query(
-            `INSERT INTO orphan_pool (user_id, status, created_at) VALUES ($1, 'waiting_upgrade', NOW())`,
-            [result.userId]
-          );
-        }
+        await legacy.place(db, result.userId);
       } catch (err) {
-        console.warn('[mod_official_launch] holding pool placement skipped:', err.message);
+        console.warn('[mod_official_launch] placement deferred:', err.message);
+        try {
+          if (!(await legacy.accountExcluded(db, result.userId)) && await store.tableExists(db, 'orphan_pool')) {
+            await db.query(
+              `INSERT INTO orphan_pool (user_id, status, created_at) VALUES ($1, 'waiting_upgrade', NOW())
+               ON CONFLICT (user_id) DO NOTHING`,
+              [result.userId]
+            );
+          }
+        } catch (fallbackErr) {
+          console.warn('[mod_official_launch] holding pool placement skipped:', fallbackErr.message);
+        }
       }
     }
 

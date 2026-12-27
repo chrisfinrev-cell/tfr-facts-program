@@ -121,14 +121,14 @@ async function affiliateForReferrer(client, userId) {
   }
   const user = (await client.query('SELECT to_jsonb(u) AS data FROM users u WHERE id = $1', [userId])).rows[0]?.data;
   if (!user) return null;
-  const { isAdminIncomeBlockedUser } = require('../../config/adminIncomePolicy');
-  if (isAdminIncomeBlockedUser(user)) return null;
+  if (require('./legacy-placement').isExcludedAccount(user)) return null;
   return require('../../lib/affiliateWorkspace').ensureLeanAffiliate(client, user);
 }
 
 function isCompanyInvite(user) {
   const meta = require('../../lib/disclosureBadges').readMeta(user.invite_metadata);
   return meta.pool === 'founder' || meta.pool === 'admin'
+    || meta.companyInvite === true
     || !!(meta.reactAffiliatePlacement && meta.reactAffiliatePlacement.adminBetaSeat);
 }
 
@@ -261,6 +261,10 @@ async function routeOrphanUser(pool, args) {
     }
 
     const { isAdminIncomeBlockedUser } = require('../../config/adminIncomePolicy');
+    if (require('./legacy-placement').isExcludedAccount(user)) {
+      await client.query('ROLLBACK');
+      return { skipped: true, reason: 'affiliate_excluded' };
+    }
     const meta = require('../../lib/disclosureBadges').readMeta(user.invite_metadata);
     const companyInvite = isCompanyInvite(user);
     let affiliateId = null;
@@ -271,7 +275,7 @@ async function routeOrphanUser(pool, args) {
       const referrer = (await client.query(
         'SELECT to_jsonb(u) AS data FROM users u WHERE id = $1', [savedReferrer]
       )).rows[0]?.data;
-      if (referrer && isAdminIncomeBlockedUser(referrer)) {
+      if (referrer && require('./legacy-placement').isExcludedAccount(referrer)) {
         companyOwned = true;
       } else if (referrer) {
         const affiliate = await affiliateForReferrer(client, referrer.id);
@@ -292,7 +296,7 @@ async function routeOrphanUser(pool, args) {
         if (owner && owner.data) {
           if (String(owner.data.id) === String(newUserId)) {
             affiliateId = null;
-          } else if (isAdminIncomeBlockedUser(owner.data)) {
+          } else if (require('./legacy-placement').isExcludedAccount(owner.data)) {
             companyOwned = true;
             affiliateId = null;
           } else {

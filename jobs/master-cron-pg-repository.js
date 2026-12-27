@@ -10,6 +10,12 @@ const AUTO_MODE_UTILITY_FEE_CENTS = 1000; // $10.00
 
 // The caller must hold a row lock on the user's governance profile.
 async function insertStrike(client, governance, { userId, collectionMonth, reason }) {
+  const month = String(collectionMonth || '').trim();
+  const gate = require('../lib/reconciliationLaunchGate');
+  const excluded = /^\d{4}-(0[1-9]|1[0-2])$/.test(month)
+    ? await gate.strikeExclusion(client, require('./master-cron-monthly-repository').shiftMonth(month, 1), true)
+    : 'before_official_launch';
+  if (excluded) return { recorded: false, excluded };
   const newStrikeCount = (Number(governance.strike_count) || 0) + 1;
   const revokeWaiverPermanently = newStrikeCount >= 3 && !!governance.has_subscription_waiver;
   const inserted = await client.query(
@@ -101,7 +107,10 @@ function createMasterCronPgRepository(pool, dispatcher) {
         );
 
         let defaultedUsers = 0;
+        const gate = require('../lib/reconciliationLaunchGate');
+        const launch = overdueRes.rows.length ? await gate.loadLaunchState(client, true) : null;
         for (const row of overdueRes.rows) {
+          if (gate.exclusionFor(launch, row.target_audit_month)) continue;
           await client.query(
             `
             UPDATE user_hiatus_periods
@@ -334,6 +343,8 @@ function createMasterCronPgRepository(pool, dispatcher) {
     },
 
     async deferCommissionsForValidHiatus(userId, collectionMonth, deadlineUtc) {
+      const auditMonth = require('./master-cron-monthly-repository').shiftMonth(String(collectionMonth).trim(), 1);
+      if (await require('../lib/reconciliationLaunchGate').strikeExclusion(pool, auditMonth)) return;
       await pool.query(
         `
         UPDATE commission_allocations

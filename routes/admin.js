@@ -1490,17 +1490,23 @@ router.post('/legacy-placement', requireAuth, async (req, res) => {
       });
     }
 
-    // Validate recruit exists and is not already an affiliate
-    const recruitUser = await pool.query('SELECT id, email FROM users WHERE id = $1', [recruit_user_id]);
+    const legacy = require('../modules/mod_affiliate/legacy-placement');
+    const recruitUser = await pool.query('SELECT to_jsonb(u) AS data FROM users u WHERE u.id = $1', [recruit_user_id]);
     if (recruitUser.rows.length === 0) {
       return res.status(404).json({ error: 'Recruit user not found' });
     }
+    const recruit = recruitUser.rows[0].data;
     const existingAffiliate = await pool.query('SELECT id FROM affiliates WHERE user_id = $1', [recruit_user_id]);
     if (existingAffiliate.rows.length > 0) {
       return res.status(409).json({ error: 'Recruit is already a Freedom Engine member' });
     }
+    if (legacy.isExcludedAccount(recruit)) {
+      return res.status(403).json({ error: 'This account is not eligible for income-generating programs.', code: 'ADMIN_INCOME_BLOCKED' });
+    }
+    if (String(recruit_user_id) === String(enroller_user_id)) {
+      return res.status(400).json({ error: 'Cannot place user under themselves' });
+    }
 
-    // Validate enroller is an active affiliate
     const enrollerAff = await pool.query(
       `SELECT a.id FROM affiliates a WHERE a.user_id = $1 AND a.status = 'active'`,
       [enroller_user_id]
@@ -1509,84 +1515,55 @@ router.post('/legacy-placement', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'Enroller is not an active affiliate' });
     }
 
-    // Validate placement parent exists as an affiliate
-    const placementParent = await pool.query(
-      `SELECT a.id, a.affiliate_level FROM affiliates a WHERE a.id = $1 AND a.status != 'revoked'`,
-      [placement_parent_id]
-    );
-    if (placementParent.rows.length === 0) {
-      return res.status(400).json({ error: 'Placement parent affiliate not found or is revoked' });
+    const savedReferrer = recruit.referred_by_user_id || recruit.referrer_id;
+    if (savedReferrer && String(savedReferrer) !== String(enroller_user_id)) {
+      return res.status(409).json({ error: 'This user already belongs to another referrer.' });
     }
 
-    // Determine level for the recruit (one deeper than placement parent, capped at 5)
-    const recruitLevel = Math.min((placementParent.rows[0].affiliate_level || 1) + 1, 5);
-
-    // Generate referral code for recruit
-    const recruitEmail = recruitUser.rows[0].email;
-    let referralCode;
-    let codeAttempts = 0;
-    while (codeAttempts < 10) {
-      const username = recruitEmail.split('@')[0].replace(/[^a-zA-Z0-9]/g, '');
-      const random = Math.random().toString(36).substring(2, 6).toUpperCase();
-      referralCode = `${username.substring(0, 8).toUpperCase()}${random}`;
-      const codeCheck = await pool.query('SELECT id FROM affiliates WHERE referral_code = $1', [referralCode]);
-      if (codeCheck.rows.length === 0) break;
-      codeAttempts++;
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [recruit_user_id]);
+      if (await legacy.accountExcluded(client, enroller_user_id)) {
+        await client.query(
+          `UPDATE users SET invite_metadata = COALESCE(invite_metadata, '{}'::jsonb) || '{"companyInvite":true}'::jsonb
+            WHERE id = $1`,
+          [recruit_user_id]
+        );
+      } else {
+        await client.query(
+          'UPDATE users SET referred_by_user_id = COALESCE(referred_by_user_id, $1) WHERE id = $2',
+          [enroller_user_id, recruit_user_id]
+        );
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
     }
 
-    // Check if recruit already has Pro (to start good standing clock)
     const proCheck = await hasProAccess(recruit_user_id);
-
-    // Insert the legacy affiliate record
-    const result = await pool.query(
-      `INSERT INTO affiliates
-         (user_id, email, referral_code, status,
-          good_standing_started_at,
-          parent_affiliate_id, affiliate_level, placement_method,
-          enrollment_type, enroller_id, enrolled_at, is_legacy_placement)
-       VALUES ($1, $2, $3, 'active', $4, $5, $6, 'legacy_drop', 'legacy', $7, NOW(), TRUE)
-       RETURNING *`,
-      [
-        recruit_user_id,
-        recruitEmail.toLowerCase(),
-        referralCode,
-        proCheck ? new Date() : null,
-        placement_parent_id,
-        recruitLevel,
-        enrollerAff.rows[0].id
-      ]
-    );
-
-    // Set referred_by_user_id to placement parent's user (for tree continuity on renewals)
-    await pool.query(
-      `UPDATE users SET referred_by_user_id = (SELECT user_id FROM affiliates WHERE id = $1)
-       WHERE id = $2 AND referred_by_user_id IS NULL`,
-      [placement_parent_id, recruit_user_id]
-    );
-
-    console.log(
-      `[Admin] Legacy Placement created: recruit user ${recruit_user_id} placed under affiliate ${placement_parent_id} ` +
-      `by enroller affiliate ${enrollerAff.rows[0].id}. Level: ${recruitLevel}`
-    );
+    const enrolled = await legacy.enroll(pool, recruit_user_id, {
+      referralCode: recruit.referral_code || null,
+      goodStanding: !!proCheck
+    });
 
     res.json({
       success: true,
-      message: 'Legacy Placement created successfully',
-      affiliate: result.rows[0],
+      message: 'Affiliate placement created successfully',
+      affiliate: enrolled.affiliate,
       commission_structure: {
-        month_1: {
-          enroller: '20%',
-          placement_parent: '5%',
-          level_3: '3%',
-          level_4: '2%',
-          level_5: '1%',
-          total: '31%'
-        },
+        month_1: 'Standard 16-8-4-2-1 based on tree position',
         month_2_plus: 'Standard 16-8-4-2-1 based on tree position'
       }
     });
   } catch (err) {
     console.error('POST /api/admin/legacy-placement error:', err.message);
+    if (['ADMIN_INCOME_BLOCKED', 'AFFILIATE_PLACEMENT_UNAVAILABLE'].includes(err.code)) {
+      return res.status(err.status).json({ error: err.message, code: err.code });
+    }
     if (err.code === '23505') {
       return res.status(409).json({ error: 'Recruit is already in the affiliate system' });
     }
@@ -2171,6 +2148,15 @@ router.post('/affiliate-tree/place', requireAuth, async (req, res) => {
     }
     if (user_id === parent_user_id) {
       return res.status(400).json({ error: 'Cannot place user under themselves' });
+    }
+
+    const placementPolicy = require('../modules/mod_affiliate/legacy-placement');
+    if (await placementPolicy.accountExcluded(pool, user_id)
+        || await placementPolicy.accountExcluded(pool, parent_user_id)) {
+      return res.status(403).json({
+        error: 'This account is not eligible for income-generating programs.',
+        code: 'ADMIN_INCOME_BLOCKED'
+      });
     }
 
     // Circular reference check: walk up from parent to make sure we don't hit user_id

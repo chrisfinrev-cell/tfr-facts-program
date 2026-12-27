@@ -4,6 +4,7 @@
 const { userIsAdminAccount } = require('../config/adminAccess');
 const { isPersonalContactTag, isAffiliateExcluded } = require('../lib/relationshipTags');
 const { hasInvitedBetaMetadata, loadInvitedBetaProtection } = require('../lib/invitedBetaCleanupProtection');
+const { strikeExclusion } = require('../lib/reconciliationLaunchGate');
 
 const FIRST_AUDIT_MONTH = '2027-01';
 const JOB = 'monthly-reconciliation';
@@ -282,6 +283,9 @@ async function evaluateAudit(db, userId, auditMonth, lock = false) {
     && time(hiatus.backlog_reconciled_at_utc) < time(hiatus.reconciliation_deadline_utc);
   if (completed || backlog) return { action: 'reconciled', user: eligible.user, governance };
 
+  const launchExclusion = await strikeExclusion(db, auditMonth, lock);
+  if (launchExclusion) return { action: 'excluded', excluded: launchExclusion, user: eligible.user };
+
   if (hiatus && hiatus.status === 'ACTIVE') {
     const requested = time(hiatus.requested_at_utc);
     const valid = requested < Date.parse(w.deadline)
@@ -332,6 +336,8 @@ async function evaluateHiatus(db, hiatusId, userId, now, lock = false) {
   if (await existingStrike(db, userId, w.collectionMonth)) {
     return { action: 'duplicate', user: eligible.user, governance, hiatus, w };
   }
+  const launchExclusion = await strikeExclusion(db, auditMonth, lock);
+  if (launchExclusion) return { action: 'excluded', excluded: launchExclusion, user: eligible.user, w };
   const nextStrikeCount = (Number(governance.strike_count) || 0) + 1;
   return {
     action: 'strike',
@@ -389,6 +395,8 @@ function createMonthlyRepository(insertStrike) {
     }
     const result = await evaluateAudit(client, userId, auditMonth, true);
     if (result.action === 'already_processed') return result;
+    // A temporary pause must not permanently skip an otherwise eligible window.
+    if (result.excluded === 'official_launch_disabled') return result;
     const key = auditKey(userId, w.collectionMonth);
 
     if (result.action === 'reconciled') {
@@ -439,6 +447,7 @@ function createMonthlyRepository(insertStrike) {
     const userId = String(row.user_id);
     const result = await evaluateHiatus(client, row.id, userId, now, true);
     if (result.action === 'already_processed') return result;
+    if (result.excluded === 'official_launch_disabled') return result;
     const key = hiatusKey(row.id);
     const w = result.w || windowFor(String(row.target_audit_month).trim());
 

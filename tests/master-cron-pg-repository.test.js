@@ -140,6 +140,15 @@ describe('createMasterCronPgRepository', () => {
   describe('recordStrikeAndForfeitCommissions', () => {
     function strikePool(currentStrikes, duplicate = false) {
       return createMockPool((sql) => {
+        if (sql.includes("to_regclass('mod_official_launch.settings')")) {
+          return { rowCount: 1, rows: [{ settings: true, events: true }] };
+        }
+        if (sql.includes('FROM mod_official_launch.settings')) {
+          return { rowCount: 1, rows: [{ enabled: true, updated_at: '2026-10-01T00:00:00Z' }] };
+        }
+        if (sql.includes('FROM mod_official_launch.admin_events')) {
+          return { rowCount: 1, rows: [{ launched_at: '2026-10-01T00:00:00Z' }] };
+        }
         if (sql.includes('SELECT strike_count, has_subscription_waiver')) {
           return {
             rowCount: 1,
