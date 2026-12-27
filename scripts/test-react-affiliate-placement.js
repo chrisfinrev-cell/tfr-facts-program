@@ -193,7 +193,7 @@ before(async () => {
       ADD COLUMN IF NOT EXISTS beta_invites_remaining INTEGER,
       ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
     CREATE UNIQUE INDEX affiliates_user_unique ON affiliates(user_id);
-    CREATE TABLE orphan_pool (
+    CREATE TABLE IF NOT EXISTS orphan_pool (
       id SERIAL PRIMARY KEY,
       user_id INTEGER UNIQUE REFERENCES users(id),
       status VARCHAR(32),
@@ -452,4 +452,130 @@ test('existing users are not backfilled into the React placement flow', async ()
   assert.strictEqual(current.affiliates.length, 0);
   assert.strictEqual(current.orphans.length, 0);
   assert.strictEqual(existing.invite_metadata?.reactAffiliatePlacement, undefined);
+});
+
+test('production schema: static referred signup persists before and after the placement migration', async () => {
+  const ref = await makeReferrer('production-ref@example.test', 'FACTS-PROD01', null);
+  const plain = (await pool.query(
+    `INSERT INTO users (email, password_hash, referral_code) VALUES ('plain-ref@example.test', 'existing', 'FACTS-PLAIN1') RETURNING id`
+  )).rows[0].id;
+
+  await pool.query(`
+    DROP TABLE orphan_pool;
+    ALTER TABLE affiliates
+      DROP COLUMN email,
+      DROP COLUMN referral_code,
+      DROP COLUMN parent_affiliate_id,
+      DROP COLUMN affiliate_level,
+      DROP COLUMN placement_method,
+      DROP COLUMN is_ghost_slot,
+      DROP COLUMN leg_position,
+      DROP COLUMN current_phase,
+      DROP COLUMN personal_recruit_count,
+      DROP COLUMN beta_invites_remaining;
+  `);
+
+  async function staticSignup(refCode) {
+    const email = `production-static-${++seq}@example.test`;
+    const result = await request('/api/auth/signup', {
+      email, password: 'LocalTest12345', name: 'Static Tester',
+      invite_code: await makeCode('master'), ref_code: refCode, disclaimer_accepted: true
+    });
+    const user = (await pool.query('SELECT * FROM users WHERE email = $1', [email])).rows[0];
+    return { ...result, email, user };
+  }
+
+  const beforeMigration = await staticSignup(ref.code);
+  assert.strictEqual(beforeMigration.status, 200, JSON.stringify(beforeMigration.data));
+  assert.ok(beforeMigration.user, 'referred static signup must persist the account');
+  assert.strictEqual(beforeMigration.user.referred_by_user_id, ref.id);
+
+  const plainSignup = await staticSignup('FACTS-PLAIN1');
+  assert.strictEqual(plainSignup.status, 200, JSON.stringify(plainSignup.data));
+  assert.strictEqual(plainSignup.user.referred_by_user_id, plain);
+
+  const failedReact = await signup(await makeCode('master'), { refCode: ref.code });
+  assert.strictEqual(failedReact.status, 201, JSON.stringify(failedReact.data));
+  assert.strictEqual(failedReact.data.affiliatePlacement.status, 'failed');
+
+  const migration = require('../migrations/20261227143000_affiliate_registration_placement');
+  const beforeAffiliates = (await pool.query('SELECT id, user_id, status, is_master_node FROM affiliates ORDER BY id')).rows;
+  const client = await pool.connect();
+  try {
+    await migration.up(client);
+    await pool.query('UPDATE affiliates SET beta_invites_remaining = 3, orphans_assigned_count = 50 WHERE id = $1', [ref.affiliateId]);
+    await migration.up(client);
+  } finally {
+    client.release();
+  }
+  assert.deepStrictEqual(
+    (await pool.query('SELECT id, user_id, status, is_master_node FROM affiliates ORDER BY id')).rows,
+    beforeAffiliates
+  );
+  assert.strictEqual((await pool.query(
+    'SELECT beta_invites_remaining FROM affiliates WHERE id = $1', [ref.affiliateId]
+  )).rows[0].beta_invites_remaining, 3);
+
+  const retry = await request('/api/mod_affiliate/on-register', {}, failedReact.user.id);
+  assert.strictEqual(retry.status, 200, JSON.stringify(retry.data));
+  assert.strictEqual((await state(failedReact.user.id)).referredBy, ref.id);
+
+  for (const kind of ['founder', 'prime', 'master']) {
+    const result = await signup(await makeCode(kind));
+    assert.strictEqual(result.status, 201, JSON.stringify(result.data));
+    assert.strictEqual(result.data.affiliatePlacement.status, 'completed', JSON.stringify(result.data));
+    const current = await state(result.user.id);
+    assert.strictEqual(current.affiliates.length, 1);
+    assert.strictEqual(current.affiliates[0].parent_affiliate_id, rootAffiliate);
+    assert.strictEqual(current.orphans.length, 1);
+  }
+
+  const referredReact = await signup(await makeCode('master'), { refCode: ref.code });
+  assert.strictEqual(referredReact.status, 201, JSON.stringify(referredReact.data));
+  assert.strictEqual(referredReact.data.affiliatePlacement.status, 'completed', JSON.stringify(referredReact.data));
+  assert.strictEqual((await state(referredReact.user.id)).referredBy, ref.id);
+
+  const afterMigration = await signup(await makeCode('master'), { refCode: ref.code }, 'static');
+  assert.strictEqual(afterMigration.status, 200, JSON.stringify(afterMigration.data));
+  assert.ok(afterMigration.user);
+  assert.strictEqual((await state(afterMigration.user.id)).referredBy, ref.id);
+  assert.strictEqual((await pool.query(
+    'SELECT beta_invites_remaining FROM affiliates WHERE id = $1', [ref.affiliateId]
+  )).rows[0].beta_invites_remaining, 0);
+
+  const exhausted = await signup(await makeCode('master'), { refCode: ref.code }, 'static');
+  assert.strictEqual(exhausted.status, 200, JSON.stringify(exhausted.data));
+  assert.ok(exhausted.user);
+  assert.strictEqual(exhausted.user.referred_by_user_id, null);
+
+  // An unexpected quota error rolls back only the referral attempt and still links the account.
+  await pool.query(`
+    UPDATE affiliates SET beta_invites_remaining = 3 WHERE id = ${Number(ref.affiliateId)};
+    CREATE FUNCTION fail_quota() RETURNS trigger AS $$
+    BEGIN
+      IF NEW.beta_invites_remaining IS DISTINCT FROM OLD.beta_invites_remaining THEN
+        RAISE EXCEPTION 'simulated quota failure';
+      END IF;
+      RETURN NEW;
+    END;
+    $$ LANGUAGE plpgsql;
+    CREATE TRIGGER fail_quota BEFORE UPDATE ON affiliates
+      FOR EACH ROW EXECUTE FUNCTION fail_quota();
+  `);
+  try {
+    const fallback = await staticSignup(ref.code);
+    assert.strictEqual(fallback.status, 200, JSON.stringify(fallback.data));
+    assert.ok(fallback.user);
+    assert.strictEqual(fallback.user.referred_by_user_id, ref.id);
+    assert.strictEqual((await pool.query(
+      'SELECT beta_invites_remaining FROM affiliates WHERE id = $1', [ref.affiliateId]
+    )).rows[0].beta_invites_remaining, 3);
+  } finally {
+    await pool.query('DROP TRIGGER fail_quota ON affiliates; DROP FUNCTION fail_quota();');
+  }
+
+  const unknown = await staticSignup('UNKNOWN-REF');
+  assert.strictEqual(unknown.status, 200, JSON.stringify(unknown.data));
+  assert.ok(unknown.user);
+  assert.strictEqual(unknown.user.referred_by_user_id, null);
 });

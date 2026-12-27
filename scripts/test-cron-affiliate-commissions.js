@@ -163,7 +163,15 @@ before(async () => {
   await pool.query(`
     DROP TABLE IF EXISTS vesting_entries, commissions;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS paid_until TIMESTAMPTZ;
+    DROP TABLE IF EXISTS orphan_pool;
     ALTER TABLE affiliates
+      DROP COLUMN IF EXISTS referral_code,
+      DROP COLUMN IF EXISTS placement_method,
+      DROP COLUMN IF EXISTS is_ghost_slot,
+      DROP COLUMN IF EXISTS leg_position,
+      DROP COLUMN IF EXISTS current_phase,
+      DROP COLUMN IF EXISTS personal_recruit_count,
+      DROP COLUMN IF EXISTS beta_invites_remaining,
       DROP COLUMN IF EXISTS good_standing_started_at,
       DROP COLUMN IF EXISTS good_standing_achieved_at,
       DROP COLUMN IF EXISTS pending_balance_cents,

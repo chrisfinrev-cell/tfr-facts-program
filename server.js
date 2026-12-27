@@ -12378,7 +12378,11 @@ app.post('/api/affiliate/join', async (req, res) => {
 
     // Prefer lean ensure when fat affiliate columns are absent
     const affCols = await getTableColumns(pool, 'affiliates');
-    const leanOnly = !affCols.has('email') || !affCols.has('referral_code');
+    const leanOnly = [
+      'email', 'referral_code', 'parent_affiliate_id', 'affiliate_level', 'placement_method',
+      'enrollment_type', 'enroller_id', 'is_legacy_placement', 'leg_position', 'enrolled_at',
+      'beta_invites_remaining', 'personal_recruit_count'
+    ].some((column) => !affCols.has(column));
     if (leanOnly) {
       const lean = await ensureLeanAffiliate(pool, {
         id: user.id,
