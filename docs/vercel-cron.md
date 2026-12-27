@@ -124,6 +124,25 @@ If the required affiliate, commission, vesting, heartbeat, or cron tables are mi
 node --test --test-force-exit scripts/test-cron-affiliate-commissions.js
 ```
 
+## Inactive-account cleanup
+
+Vercel calls `GET /api/admin/cron/inactive-account-cleanup` daily at 15:00 UTC. The endpoint requires `Authorization: Bearer <CRON_SECRET>` and accepts only GET requests. It defaults to dry-run mode. Only `CRON_CLEANUP_MODE=live` together with `VERCEL_ENV=production` deletes accounts. `?dryRun=true` and `DRY_RUN=true` force a dry run, and `CRON_JOBS_DISABLED=true` stops the job.
+
+- Selects free accounts with no login or recorded activity for six calendar months. Accounts with unknown activity are retained.
+- Retains paid, admin, creator, and personal accounts, and all invited Founder and Prime 100 accounts, including unsigned accounts and accounts whose invitations expired.
+- Requires a verified scheduled Neon snapshot of the production branch from the previous 24 hours before live deletion. The job checks Neon directly with read-only requests, so this also works while the daily backup verification job is in dry-run mode.
+- Requires `CRON_CLEANUP_MAX_CANDIDATES`, a non-negative integer set by the owner after reviewing a dry run. If it is unset or the candidate count exceeds it, live cleanup deletes nothing.
+- Deletes at most 25 accounts per UTC day. Remaining accounts are processed on later days.
+- Locks each user and repeats activity and protection checks in the same transaction as deletion. Missing protection schema stops the job. Failed lookups retain the account.
+- Removes the deleted user's own `orphan_pool` entry in the same transaction and preserves the shared organic signup sequence. Other records that prevent deletion cause the account to be retained and the run to report an error.
+- Records deleted internal user IDs in `mod_cron.items` without personal data. HTTP responses contain counts and status information only.
+
+The endpoint calls only inactive-account cleanup. It uses the existing `mod_cron` tables and shares the `financial-jobs` lease. No new migration is required if the listed protection and activity tables and columns exist. The legacy combined inactivity scheduler and manual admin trigger also use this secured cleanup job.
+
+```sh
+node --test --test-force-exit scripts/test-cron-inactive-cleanup.js
+```
+
 ## Tests
 
 ```sh
