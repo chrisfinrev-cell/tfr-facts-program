@@ -44,6 +44,26 @@ Review a production dry run first. Enable live reminders only after the owner ap
 
 To stop reminders, set `CRON_JOBS_DISABLED=true` or return `CRON_REMINDERS_MODE` to `dry-run`, then redeploy. Retain the additive database tables and audit records if the code is reverted.
 
+## Daily Neon backup verification
+
+Neon already creates a daily snapshot of The Financial Revolution production branch `br-winter-pond-awbnqeky` in project `little-wildflower-58723797` at 00:00 UTC (4:00 PM PT in winter). Neon retains these snapshots for 35 days.
+
+Vercel calls `GET /api/admin/cron/daily-backup` daily at 03:00 UTC. The endpoint requires the same `CRON_SECRET` bearer token and only accepts GET requests. It checks that the existing schedule is still configured and that an unexpired scheduled snapshot of the production branch was captured within the previous 24 hours. Manual snapshots and snapshots from other branches do not satisfy this check.
+
+The endpoint sends only GET requests to Neon. It does not create, modify, restore, or delete snapshots or branches, and it does not change the Neon schedule. API-created snapshots would count toward Neon's limit of 100 manual snapshots; the existing scheduled snapshots do not.
+
+- Default: dry run. The endpoint checks Neon and returns the result without writing to the database.
+- `CRON_BACKUP_MODE=live` in Vercel Production: records the verification result in the existing `mod_cron` tables. This setting is independent of `CRON_REMINDERS_MODE`.
+- `?dryRun=true` or `DRY_RUN=true`: forces a dry run.
+- `CRON_JOBS_DISABLED=true`: stops the job.
+- `NEON_API_KEY`: required to read Neon. The owner must configure it in Vercel Production. If `NEON_PROJECT_ID` or `NEON_BACKUP_BRANCH_ID` is also set, it must match the production project and branch above.
+
+Missing or outdated backups and Neon API errors return a non-success response. Dry runs work before the `cron_runs` migration; live recording requires that migration.
+
+To restore, an authorized operator can use the Backup & restore page in the Neon Console and select the verified snapshot. Restoring creates an additional branch, so check the branch limit first. A restore can also change the production branch ID, which would require updating the branch targeted by this check.
+
+Run `node --test --test-force-exit scripts/test-cron-backup.js` to test this endpoint with a mocked Neon API.
+
 ## Tests
 
 ```sh

@@ -724,5 +724,8 @@ test('signed members without affiliate records save audit completion and stop re
 
 test('existing Vercel reminder schedule is preserved', () => {
   const config = JSON.parse(fs.readFileSync(path.join(root, 'vercel.json'), 'utf8'));
-  assert.deepStrictEqual(config.crons, [{ path: ENDPOINT, schedule: '0 9 * * *' }]);
+  assert.deepStrictEqual(
+    config.crons.filter((cron) => cron.path === ENDPOINT),
+    [{ path: ENDPOINT, schedule: '0 9 * * *' }]
+  );
 });

@@ -2,7 +2,10 @@
 
 const crypto = require('crypto');
 
-const KNOWN_PATHS = new Set(['/api/admin/cron/send-reminders']);
+const KNOWN_PATHS = new Set([
+  '/api/admin/cron/send-reminders',
+  '/api/admin/cron/daily-backup'
+]);
 
 function isAuthorized(req) {
   const secret = process.env.CRON_SECRET;
