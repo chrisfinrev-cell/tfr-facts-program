@@ -585,6 +585,143 @@ test('only authenticated GET requests to known cron endpoints get the extended t
   check('GET', '/api/admin/users', true, 10000);
 });
 
+test('signed members without affiliate records save audit completion and stop receiving reminders', async () => {
+  const prime = await addUser('prime-unplaced', { affiliate: false, cohort: 'PRIME100', signed: true });
+  const unsigned = await addUser('unsigned-unplaced', { affiliate: false, cohort: 'FOUNDER', unsigned: true });
+  const founder = users.founder;
+
+  await pool.query(`
+    ALTER TABLE transactions
+      ADD COLUMN IF NOT EXISTS transaction_date DATE,
+      ADD COLUMN IF NOT EXISTS category_id INTEGER,
+      ADD COLUMN IF NOT EXISTS is_split BOOLEAN DEFAULT FALSE
+  `);
+
+  const jwt = require('jsonwebtoken');
+  const previousSecret = process.env.JWT_SECRET;
+  process.env.JWT_SECRET = 'local-test-jwt-secret-0123456789abcdef0123456789abcdef0123456789abcdef';
+
+  async function submit(user, overrides = {}) {
+    const headers = { 'content-type': 'application/json' };
+    if (user) {
+      headers.authorization = `Bearer ${jwt.sign({ userId: user.id }, process.env.JWT_SECRET, { expiresIn: 300 })}`;
+    }
+    const res = await fetch(`${base}/api/audit/complete`, {
+      method: 'POST',
+      headers,
+      redirect: 'manual',
+      body: JSON.stringify({
+        auditMonth: new Date().toISOString().slice(0, 7),
+        incomeConfirmed: true,
+        ...overrides
+      })
+    });
+    const text = await res.text();
+    let data;
+    try { data = JSON.parse(text); } catch (_) { data = text; }
+    return { status: res.status, data };
+  }
+
+  async function records(user) {
+    return (await pool.query(
+      `SELECT month_year, signature_confirmed, completed_at
+         FROM affiliate_heartbeats WHERE user_id = $1 ORDER BY month_year`,
+      [user.id]
+    )).rows;
+  }
+
+  try {
+    const initial = await request();
+    assert.strictEqual(initial.status, 200);
+    assert.strictEqual(initial.data.wouldSend, 5);
+
+    assert.strictEqual((await submit(null)).status, 401);
+    assert.strictEqual((await submit(founder, { incomeConfirmed: false })).status, 400);
+    assert.deepStrictEqual(await records(founder), []);
+
+    await pool.query(
+      `INSERT INTO transactions (user_id, amount_cents, type, description, occurred_at)
+       VALUES ($1, 1000, 'expense', 'Uncategorized test expense', '2026-12-15T12:00:00Z')`,
+      [founder.id]
+    );
+    assert.strictEqual((await submit(founder)).status, 400);
+    assert.deepStrictEqual(await records(founder), []);
+    await pool.query('DELETE FROM transactions WHERE user_id = $1', [founder.id]);
+
+    // An earlier unconfirmed row must become a confirmed completion.
+    await complete('founder', false);
+    for (const user of [founder, prime, users.leader]) {
+      const result = await submit(user);
+      assert.strictEqual(result.status, 200, JSON.stringify(result.data));
+      const saved = await records(user);
+      assert.strictEqual(saved.length, 1);
+      assert.strictEqual(saved[0].month_year, '2027-01');
+      assert.strictEqual(saved[0].signature_confirmed, true);
+      assert.ok(saved[0].completed_at);
+    }
+
+    assert.strictEqual((await submit(founder)).status, 200);
+    assert.strictEqual((await records(founder)).length, 1);
+
+    for (const user of [unsigned, users.ordinary]) {
+      const result = await submit(user);
+      assert.strictEqual(result.status, 200, JSON.stringify(result.data));
+      assert.deepStrictEqual(await records(user), []);
+    }
+
+    const affiliates = await pool.query(
+      'SELECT id FROM affiliates WHERE user_id = ANY($1::int[])',
+      [[founder.id, prime.id]]
+    );
+    assert.strictEqual(affiliates.rows.length, 0);
+
+    const dry = await request();
+    assert.strictEqual(dry.status, 200);
+    assert.strictEqual(dry.data.mode, 'dry-run');
+    assert.strictEqual(dry.data.wouldSend, 2);
+    assert.strictEqual(emails.length, 0);
+    assert.strictEqual((await request('GET', ENDPOINT, null)).status, 401);
+
+    // Simulated live delivery uses only the mocked email service.
+    live();
+    const opening = await run();
+    assert.strictEqual(opening.httpStatus, 200, JSON.stringify(opening.body));
+    assert.deepStrictEqual(emails.map((e) => e.to[0]).sort(), ['child@example.test', 'prime@example.test']);
+
+    emails = [];
+    setDay(5);
+    const final = await run();
+    assert.strictEqual(final.httpStatus, 200, JSON.stringify(final.body));
+    assert.ok(emails.every((e) => e.to[0] !== founder.email && e.to[0] !== prime.email));
+
+    delete process.env.CRON_REMINDERS_MODE;
+    setDay(1, 2);
+    const nextMonth = await request();
+    assert.strictEqual(nextMonth.data.mode, 'dry-run');
+    assert.strictEqual(nextMonth.data.wouldSend, 6);
+
+    // A failed save must not report a successful audit to these members.
+    await pool.query(`
+      ALTER TABLE affiliate_heartbeats
+      ADD CONSTRAINT test_reject_completion CHECK (month_year <> '2027-02')
+    `);
+    try {
+      const failed = await submit(founder);
+      assert.strictEqual(failed.status, 500);
+      assert.strictEqual((await records(founder)).length, 1);
+    } finally {
+      await pool.query('ALTER TABLE affiliate_heartbeats DROP CONSTRAINT test_reject_completion');
+    }
+
+    setDay(8, 2);
+    assert.strictEqual((await submit(founder)).status, 400);
+    assert.strictEqual((await records(founder)).length, 1);
+  } finally {
+    if (previousSecret === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = previousSecret;
+  }
+});
+
 test('existing Vercel reminder schedule is preserved', () => {
   const config = JSON.parse(fs.readFileSync(path.join(root, 'vercel.json'), 'utf8'));
   assert.deepStrictEqual(config.crons, [{ path: ENDPOINT, schedule: '0 9 * * *' }]);

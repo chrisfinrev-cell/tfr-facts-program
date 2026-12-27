@@ -24,6 +24,8 @@ Existing manual admin triggers and in-process schedulers that call the reminder 
 - UTC days 5–7: final reminder, squad health reports, and Family Legacy alerts.
 - UTC days 8 onward: no reminders.
 
+When a signed Founder or Prime 100 member without an affiliate record completes the monthly audit, the completion is saved to `affiliate_heartbeats` without creating an affiliate record.
+
 Recipients are active or at-risk affiliates and signed Founder and Prime 100 members. Each user receives at most one individual reminder of each type per month. Users who completed the monthly audit, users on an active hiatus, and unsigned Founder and Prime 100 members are excluded.
 
 ## Database and recovery
