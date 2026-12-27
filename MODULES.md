@@ -478,4 +478,4 @@ Refer to reference implementations:
 
 ## Scheduled jobs
 
-`modules/mod_cron/` serves authenticated Vercel Cron requests at `/api/admin/cron`. The existing daily reminder schedule calls `GET /api/admin/cron/send-reminders`. `GET /api/admin/cron/daily-backup` verifies the existing Neon daily snapshot schedule. Jobs default to dry-run mode. See `docs/vercel-cron.md`.
+`modules/mod_cron/` serves authenticated Vercel Cron requests at `/api/admin/cron`. The existing daily reminder schedule calls `GET /api/admin/cron/send-reminders`. `GET /api/admin/cron/daily-backup` verifies the existing Neon daily snapshot schedule. `GET /api/admin/cron/monthly-reconciliation` checks monthly reconciliation, hiatus cutoffs, and governance strikes. Jobs default to dry-run mode. See `docs/vercel-cron.md`.
