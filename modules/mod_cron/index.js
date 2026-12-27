@@ -23,7 +23,8 @@ function createRouter(options = {}) {
       '/send-reminders': 'send-reminders',
       '/daily-backup': 'daily-backup',
       '/monthly-reconciliation': 'monthly-reconciliation',
-      '/missed-payment-warnings': 'missed-payment-warnings'
+      '/missed-payment-warnings': 'missed-payment-warnings',
+      '/affiliate-commissions': 'affiliate-commissions'
     };
     if (!Object.prototype.hasOwnProperty.call(jobs, req.path)) {
       return res.status(404).json({ success: false, error: 'Not found' });
@@ -43,7 +44,9 @@ function createRouter(options = {}) {
           ? require('./monthly').runMonthly
           : job === 'missed-payment-warnings'
             ? require('./missed-payments').runMissedPayments
-            : require('./reminders').runReminders;
+            : job === 'affiliate-commissions'
+              ? require('./affiliate-commissions').runAffiliateCommissions
+              : require('./reminders').runReminders;
       const result = await run(getDb(req), {
         dryRun,
         ...(options.now ? { now: options.now } : {})
@@ -95,7 +98,8 @@ module.exports = {
         remindersMode: runtime.isLive('CRON_REMINDERS_MODE') ? 'live' : 'dry-run',
         backupMode: runtime.isLive('CRON_BACKUP_MODE') ? 'live' : 'dry-run',
         monthlyMode: runtime.isLive('CRON_MONTHLY_MODE') ? 'live' : 'dry-run',
-        missedPaymentsMode: runtime.isLive('CRON_MISSED_PAYMENTS_MODE') ? 'live' : 'dry-run'
+        missedPaymentsMode: runtime.isLive('CRON_MISSED_PAYMENTS_MODE') ? 'live' : 'dry-run',
+        affiliateMode: runtime.isLive('CRON_AFFILIATE_MODE') ? 'live' : 'dry-run'
       };
     } catch (err) {
       return { module: 'mod_cron', status: 'error', version: '1.0.0', error: runtime.errorCode(err) };

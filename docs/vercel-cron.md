@@ -101,6 +101,29 @@ This endpoint calls only the missed-payment warning job. It never deletes users 
 npx jest tests/missed-payment-warnings.test.js --detectOpenHandles --forceExit
 ```
 
+## Affiliate commission approval
+
+Vercel calls `GET /api/admin/cron/affiliate-commissions` daily at 11:00 UTC. The endpoint requires `Authorization: Bearer <CRON_SECRET>` and accepts only GET requests. It defaults to dry-run mode. Only `CRON_AFFILIATE_MODE=live` together with `VERCEL_ENV=production` approves commissions or sends email. `?dryRun=true` and `DRY_RUN=true` force a dry run, and `CRON_JOBS_DISABLED=true` stops the job.
+
+- Calls only `approveCommissions`. It does not send dunning emails, pause or revoke affiliates, forfeit commissions, change placement settings, or send payouts.
+- Approves pending commissions earned at least 30 days ago. For paid affiliates, the commission must have been earned on or after the affiliate achieved good standing. The affiliate must be active, have an active paid subscription, and have signed Heartbeat Audits for the previous three months.
+- Waived Founders and Prime 100 members earn commissions without a paid subscription while they have fewer than three lifetime missed reconciliation deadlines. Strikes are read from `user_governance_profiles.strike_count` and `user_strike_logs`, using the higher count. These members do not need three consecutive Heartbeat Audits or a separate good-standing waiting period, and reconciliation holds, escrow, or a freeze until a Pro upgrade do not block their commissions. Their commissions still vest for 30 days. The same waiver grants free Pro account access and allows these members to join the affiliate program and generate commissions, including members whose affiliate record was created as an unpaid referral slot.
+- For other affiliates, excludes commissions on compliance hold, in escrow, or frozen. All affiliates must be eligible to receive affiliate income; revoked affiliates and accounts blocked from income programs remain excluded.
+- Tracks good standing before approving commissions, including for affiliates without pending commissions. Paid affiliates start a 30-day clock and achieve good standing after 30 days. Eligible waived members achieve good standing immediately. This tracking does not forfeit commissions.
+- Locks each user, affiliate, and selected commission, and credits the affiliate balance only for commissions changed from pending to approved.
+- Stores approval emails in the existing outbox in the same transaction. Failed emails are retried without crediting the commission again. Uncertain deliveries older than 23 hours require review.
+- Processes up to 500 commissions per affiliate transaction and stops after 500 affiliates receive approvals or the time budget expires. A later retry continues unfinished work.
+
+The job shares the `financial-jobs` lease and uses the existing `mod_cron` tables. Production requires the additive migration `migrations/20261227073000_affiliate_commission_approval.js`, which creates `commissions` and `vesting_entries` and adds the missing affiliate columns. Apply only that migration after separate approval, confirming the production target and taking a backup first. The migration can be run repeatedly and does not change existing balances or create commissions.
+
+When the legacy `subscriptions` or `referrals` tables are absent, checkout and signed Stripe webhooks record subscriptions on `users`. Referral codes are read from `users.referral_code` and `users.affiliate_code`, and referral relationships come from `users`, `affiliates`, and, when present, `affiliate_referrals` and `partners`. Each paid checkout or renewal creates commissions once. Plaid add-ons and the separate $10 Auto Mode fee do not generate commissions. The verification endpoint only reports payment status on this schema.
+
+If the required affiliate, commission, vesting, heartbeat, or cron tables are missing, the endpoint fails without approving commissions. Existing manual affiliate jobs use the same approval function and deduplication records.
+
+```sh
+node --test --test-force-exit scripts/test-cron-affiliate-commissions.js
+```
+
 ## Tests
 
 ```sh
