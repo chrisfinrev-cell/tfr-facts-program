@@ -3,6 +3,7 @@
 const crypto = require('crypto');
 const { ensureWorkspaceSchema, BUSINESS_BUCKETS, PERSONAL_BUCKETS } = require('../../lib/workspaceProvisioner');
 const { ensureLedgerSchema } = require('../mod_ledger/schema');
+const { subsidiaryBlock } = require('../../lib/holdingWorkspaces');
 const { previewPresetSplit, splitCentsByPercents, ALLOWED_PRESET_CODES } = require('../../utils/businessIndustryPresets');
 const { splitPersonalBuckets, pctConfigFromBucketRow } = require('../../utils/splitPersonalBuckets');
 
@@ -388,6 +389,10 @@ function registerBusinessLedger(router, { pool, requireSession, asyncRoute }) {
         result = { status: 200, body: { ...(await replay(client, previous.rows[0])), replayed: true } };
       } else {
         const workspaces = await lockWorkspaces(client, req.userId, workspaceIds);
+        for (const workspace of workspaces.values()) {
+          const blocked = await subsidiaryBlock(client, workspace);
+          if (blocked) fail(409, blocked, { code: 'SUBSIDIARY_READ_ONLY' });
+        }
         const body = await execute(client, workspaces, { key, request: stored });
         result = { status: 201, body };
       }
@@ -464,8 +469,12 @@ function registerBusinessLedger(router, { pool, requireSession, asyncRoute }) {
     const id = uuid(req.params.workspaceId);
     const ready = await prepare(false);
     const workspace = await owned(pool, req.userId, id);
+    const blocked = await subsidiaryBlock(pool, workspace);
     return res.json({
-      workspace: { id: workspace.id, name: workspace.name, kind: workspace.kind, status: workspace.status },
+      workspace: {
+        id: workspace.id, name: workspace.name, kind: workspace.kind, status: workspace.status,
+        ...(blocked ? { readOnlyReason: blocked } : {})
+      },
       ready,
       balances: await balances(pool, id),
       deposits: workspace.kind === 'BUSINESS' ? await depositHistory(pool, id, ready) : [],
@@ -479,6 +488,8 @@ function registerBusinessLedger(router, { pool, requireSession, asyncRoute }) {
     await prepare(false);
     const workspace = await owned(pool, req.userId, id);
     active(workspace, 'BUSINESS');
+    const blocked = await subsidiaryBlock(pool, workspace);
+    if (blocked) fail(409, blocked, { code: 'SUBSIDIARY_READ_ONLY' });
     const result = await calculateDeposit(pool, workspace, input);
     return res.json({ success: true, ...result });
   }));
@@ -598,7 +609,10 @@ function registerBusinessLedger(router, { pool, requireSession, asyncRoute }) {
       const personal = map.get(personalId);
       active(business, 'BUSINESS');
       active(personal, 'PERSONAL');
-      if (personal.sponsored_by_workspace_id !== business.id) {
+      const linkedBusinessId = business.is_subsidiary === true
+        ? business.parent_workspace_id
+        : business.id;
+      if (!linkedBusinessId || personal.sponsored_by_workspace_id !== linkedBusinessId) {
         fail(409, 'Personal workspace is not linked to this Business workspace.');
       }
       const available = await balances(client, businessId);

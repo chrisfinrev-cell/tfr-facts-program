@@ -34,6 +34,11 @@ router.get('/api/workspaces', requireAuth, async (req, res) => {
          w.elite_unlocked,
          w.industry_preset_code,
          w.preset_config,
+         to_jsonb(w) ->> 'holding_tier' AS holding_tier,
+         to_jsonb(w) ->> 'holding_status' AS holding_status,
+         to_jsonb(w) ->> 'parent_workspace_id' AS parent_workspace_id,
+         (to_jsonb(w) ->> 'max_child_workspaces')::int AS max_child_workspaces,
+         COALESCE((to_jsonb(w) ->> 'is_subsidiary')::boolean, false) AS is_subsidiary,
          w.created_at,
          w.updated_at,
          json_build_object(
@@ -49,6 +54,7 @@ router.get('/api/workspaces', requireAuth, async (req, res) => {
        WHERE w.owner_user_id = $1
        ORDER BY
          CASE WHEN w.kind = 'BUSINESS' THEN 0 ELSE 1 END,
+         CASE WHEN COALESCE((to_jsonb(w) ->> 'is_subsidiary')::boolean, false) THEN 1 ELSE 0 END,
          w.created_at ASC`,
       [userId]
     );
@@ -61,6 +67,15 @@ router.get('/api/workspaces', requireAuth, async (req, res) => {
       plaidUnlocked: Boolean(w.plaid_unlocked),
       autoModeUnlocked: Boolean(w.auto_mode_unlocked),
       sponsoredByWorkspaceId: w.sponsored_by_workspace_id || null,
+      ...(w.holding_tier || w.is_subsidiary === true
+        ? {
+            holdingTier: w.holding_tier || null,
+            holdingStatus: w.holding_status || null,
+            parentWorkspaceId: w.parent_workspace_id || null,
+            maxChildWorkspaces: w.max_child_workspaces == null ? null : Number(w.max_child_workspaces),
+            isSubsidiary: w.is_subsidiary === true
+          }
+        : {}),
       industryPresetCode: w.kind === 'BUSINESS'
         ? (w.industry_preset_code || 'standard_business')
         : 'standard_business',

@@ -40,7 +40,7 @@ router.get('/onboarding', requireAuth, async (req, res) => {
     const user = result.rows[0];
 
     // Only business tier users need this onboarding
-    const isBusiness = user.pricing_tier === 'business_core' || user.pricing_tier === 'business_bundle';
+    const isBusiness = user.pricing_tier === 'business_core' || user.pricing_tier === 'business_bundle' || await require('../lib/holdingWorkspaces').userHasActiveHolding(pool, req.userId);
     const sovereigntyFloor = user.survival_burn_cents
       ? user.survival_burn_cents * 6
       : null;
@@ -83,7 +83,7 @@ router.post('/onboarding', requireAuth, async (req, res) => {
     }
     // Allow access for creators and business tier
     const pt = check.rows[0].pricing_tier;
-    if (!['business_core', 'business_bundle'].includes(pt) && !check.rows[0].is_creator) {
+    if (!['business_core', 'business_bundle'].includes(pt) && !check.rows[0].is_creator && !await require('../lib/holdingWorkspaces').userHasActiveHolding(pool, req.userId)) {
       return res.status(403).json({ success: false, message: 'Business onboarding is only available on the Business Core or Full Business Bundle plan.' });
     }
 
@@ -205,7 +205,7 @@ router.post('/sweep', requireAuth, async (req, res) => {
     );
     if (!uRes.rows.length) return res.status(404).json({ success: false, message: 'User not found.' });
     const user = uRes.rows[0];
-    if (!['business_core', 'business_bundle'].includes(user.pricing_tier)) {
+    if (!['business_core', 'business_bundle'].includes(user.pricing_tier) && !await require('../lib/holdingWorkspaces').userHasActiveHolding(pool, req.userId)) {
       return res.status(403).json({ success: false, message: 'Business plan required.' });
     }
 
@@ -356,7 +356,7 @@ router.post('/heartbeat', requireAuth, async (req, res) => {
       [req.userId]
     );
     if (!uRes.rows.length) return res.status(404).json({ success: false, message: 'User not found.' });
-    if (!['business_core', 'business_bundle'].includes(uRes.rows[0].pricing_tier)) {
+    if (!['business_core', 'business_bundle'].includes(uRes.rows[0].pricing_tier) && !await require('../lib/holdingWorkspaces').userHasActiveHolding(pool, req.userId)) {
       return res.status(403).json({ success: false, message: 'Business plan required.' });
     }
 

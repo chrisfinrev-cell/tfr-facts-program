@@ -190,7 +190,12 @@ router.get('/health', asyncRoute(async (req, res) => {
  * Public read — same list admins use for switching (no secrets).
  */
 router.get('/admin/tier-catalog', asyncRoute(async (req, res) => {
-  res.json({ success: true, ...buildTierCatalogPayload() });
+  let includeHolding = false;
+  if (process.env.BUSINESS_HOLDING_ENABLED === 'true') {
+    const settings = await require('../mod_official_launch/store').getSettings(getPool(), false);
+    includeHolding = settings.enabled === true;
+  }
+  res.json({ success: true, ...buildTierCatalogPayload({ includeHolding }) });
 }));
 
 /**

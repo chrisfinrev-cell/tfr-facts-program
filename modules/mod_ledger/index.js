@@ -130,6 +130,15 @@ router.post(
   asyncRoute(async (req, res) => {
     await ensureLedgerSchema(pool);
 
+    const fullWorkspace = await pool.query(
+      'SELECT * FROM workspaces WHERE id = $1 AND owner_user_id = $2',
+      [req.workspace.id, req.userId]
+    );
+    const blocked = await require('../../lib/holdingWorkspaces').subsidiaryBlock(pool, fullWorkspace.rows[0]);
+    if (blocked) {
+      return res.status(409).json({ error: blocked, code: 'SUBSIDIARY_READ_ONLY' });
+    }
+
     const validated = validateLedgerEntryPayload(req.workspace, req.body);
     if (!validated.ok) {
       return res.status(validated.status || 400).json({

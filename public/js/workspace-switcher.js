@@ -50,11 +50,39 @@
     });
   }
 
+  function esc(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  function findById(id) {
+    for (var i = 0; i < state.workspaces.length; i++) {
+      if (state.workspaces[i].id === id) return state.workspaces[i];
+    }
+    return null;
+  }
+
   function findByKind(kind) {
+    if (kind === 'BUSINESS') {
+      var active = findById(state.activeId);
+      if (active && active.kind === 'BUSINESS') return active;
+      var previous = findById(state.lastBusinessId);
+      if (previous && previous.kind === 'BUSINESS') return previous;
+      for (var j = 0; j < state.workspaces.length; j++) {
+        var w = state.workspaces[j];
+        if (w.kind === 'BUSINESS' && !w.isSubsidiary) return w;
+      }
+    }
     for (var i = 0; i < state.workspaces.length; i++) {
       if (state.workspaces[i].kind === kind) return state.workspaces[i];
     }
     return null;
+  }
+
+  function hasHierarchy() {
+    return state.workspaces.some(function (w) { return w.holdingTier || w.isSubsidiary; }) ||
+      state.workspaces.filter(function (w) { return w.kind === 'BUSINESS'; }).length > 1;
   }
 
   function activeWorkspace() {
@@ -66,7 +94,13 @@
 
   function badge(ws) {
     if (!ws) return '';
-    if (ws.kind === 'BUSINESS') return 'Business · 5-Bucket';
+    if (ws.kind === 'BUSINESS') {
+      if (ws.holdingTier) {
+        return (ws.holdingStatus === 'CANCELLED' ? 'Holding company · Cancelled' : 'Holding company') + ' · 5-Bucket';
+      }
+      if (ws.isSubsidiary) return (ws.parentWorkspaceId ? 'Subsidiary' : 'Detached subsidiary') + ' · 5-Bucket';
+      return 'Business · 5-Bucket';
+    }
     if (ws.eliteUnlocked) return 'Personal · Elite';
     if (ws.tierCode === 'INDIVIDUAL') return 'Personal · Individual · Included';
     return 'Personal · Free';
@@ -116,6 +150,7 @@
     root.hidden = false;
 
     var active = activeWorkspace();
+    if (active && active.kind === 'BUSINESS') state.lastBusinessId = active.id;
     var html = '';
 
     if (state.banner) {
@@ -130,26 +165,50 @@
 
     if (biz || personal) {
       html += '<div class="fws-bar" role="group" aria-label="Workspace switcher">';
-      html += '<div class="fws-segments">';
+      html += '<div class="fws-segments' + (hasHierarchy() ? ' fws-hierarchy' : '') + '">';
 
-      if (biz) {
-        html +=
-          '<button type="button" class="fws-seg' +
-          (active && active.id === biz.id ? ' is-active' : '') +
-          '" data-ws-id="' +
-          biz.id +
-          '">Business <span class="fws-badge">5-Bucket</span></button>';
+      if (hasHierarchy()) {
+        var renderWorkspace = function (w, depth) {
+          var status = w.status !== 'ACTIVE' ? ' · Inactive' : '';
+          return '<button type="button" class="fws-seg' + (depth ? ' fws-child' : '') +
+            (active && active.id === w.id ? ' is-active' : '') + '"' +
+            (active && active.id === w.id ? ' aria-current="true"' : '') +
+            ' data-ws-id="' + esc(w.id) + '">' +
+            (depth ? '<span aria-hidden="true">↳ </span>' : '') +
+            esc(w.name) + ' <span class="fws-badge">' + esc(badge(w) + status) + '</span></button>';
+        };
+        state.workspaces.forEach(function (w) {
+          if (w.kind !== 'BUSINESS' || (w.parentWorkspaceId && findById(w.parentWorkspaceId))) return;
+          html += renderWorkspace(w, 0);
+          state.workspaces.forEach(function (child) {
+            if (child.parentWorkspaceId === w.id) html += renderWorkspace(child, 1);
+          });
+        });
+        state.workspaces.forEach(function (w) {
+          if (w.kind === 'PERSONAL') html += renderWorkspace(w, 0);
+        });
+      } else {
+
+        if (biz) {
+          html +=
+            '<button type="button" class="fws-seg' +
+            (active && active.id === biz.id ? ' is-active' : '') +
+            '" data-ws-id="' +
+            biz.id +
+            '">Business <span class="fws-badge">5-Bucket</span></button>';
+        }
+        if (personal) {
+          html +=
+            '<button type="button" class="fws-seg' +
+            (active && active.id === personal.id ? ' is-active' : '') +
+            '" data-ws-id="' +
+            personal.id +
+            '">Personal <span class="fws-badge">' +
+            personalSegmentLabel(personal) +
+            '</span></button>';
+        }
       }
-      if (personal) {
-        html +=
-          '<button type="button" class="fws-seg' +
-          (active && active.id === personal.id ? ' is-active' : '') +
-          '" data-ws-id="' +
-          personal.id +
-          '">Personal <span class="fws-badge">' +
-          personalSegmentLabel(personal) +
-          '</span></button>';
-      }
+
       html += '</div>';
 
       html += '<div class="fws-meta">' + badge(active) + '</div>';
@@ -180,6 +239,9 @@
 
       if (state.drawOpen && biz && personal) {
         html += '<div class="fws-draw">';
+        if (hasHierarchy()) {
+          html += '<div class="fws-draw-from" id="fws-draw-from">From ' + esc(biz.name) + ' to ' + esc(personal.name) + '</div>';
+        }
         var source = state.drawSource || 'NEC';
         var sourceNames = { NEC: 'Operations', VEL: 'Taxes', RES: 'Reserves', GRO: 'Marketing', LIF: 'Innovation' };
         html += '<label>From Business bucket <select id="fws-source">' +
@@ -228,6 +290,10 @@
       'padding:0.65rem 0.85rem;background:linear-gradient(135deg,#1a2332,#0f1724);' +
       'color:#e8eef6;border:1px solid rgba(212,175,55,0.25)}' +
       '.fws-segments{display:flex;gap:0.35rem}' +
+      '.fws-hierarchy{display:flex;flex-direction:column;width:100%;min-width:0}' +
+      '.fws-hierarchy .fws-seg{text-align:left;overflow-wrap:anywhere;max-width:100%;box-sizing:border-box}' +
+      '.fws-hierarchy .fws-child{width:calc(100% - 20px);margin-left:20px}' +
+      '.fws-draw-from{width:100%;font-size:0.85rem;overflow-wrap:anywhere}' +
       '.fws-seg{appearance:none;border:1px solid rgba(255,255,255,0.18);' +
       'background:transparent;color:#d7e0ea;padding:0.45rem 0.7rem;cursor:pointer;' +
       'min-height:44px}' +
@@ -258,7 +324,7 @@
       })
       .then(function (data) {
         state.workspaces = (data && data.workspaces) || [];
-        if (!state.activeId) {
+        if (!state.activeId || !findById(state.activeId)) {
           state.activeId =
             (data && data.activeWorkspaceId) ||
             (state.workspaces[0] && state.workspaces[0].id);
@@ -282,6 +348,7 @@
       .then(function () {
         state.activeId = workspaceId;
         state.drawOpen = false;
+        state.drawBalances = null;
         render();
         dispatchWorkspaceChanged(workspaceId);
       });
@@ -338,6 +405,8 @@
     if (!biz || !window.FactsLedgerRequests) return;
     window.FactsLedgerRequests.api('/api/mod_workspaces/' + encodeURIComponent(biz.id) + '/business-ledger')
       .then(function (data) {
+        var current = findByKind('BUSINESS');
+        if (!current || current.id !== biz.id) return;
         state.drawBalances = data.balances;
         var select = document.getElementById('fws-source');
         if (!select) return;
@@ -372,6 +441,7 @@
     }
     if (action === 'owner-draw') {
       state.drawOpen = true;
+      state.drawBalances = null;
       render();
       loadDrawBalances();
       return;
