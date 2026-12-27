@@ -10616,6 +10616,12 @@ app.post('/api/subscriptions/create', async (req, res) => {
     const normalizedPlanType = plan === 'sovereign_executive' ? 'one_time'
                              : plan_type === 'annual' ? 'annual' : 'monthly';
 
+    if (!(await require('./lib/affiliateCommissionSource').tableExists(pool, 'subscriptions'))) {
+      return await require('./lib/affiliateProductionPayments').createCheckout(pool, req, res, {
+        email, plan, referral_code, balanceToApply, billingIsAnnual, stripeLink, planAmount
+      });
+    }
+
     // Create subscription record
     const result = await pool.query(
       `INSERT INTO subscriptions (email, plan, plan_type, amount_cents, status, stripe_payment_link,
@@ -10790,6 +10796,10 @@ app.post('/api/subscriptions/verify', async (req, res) => {
 
     if (!subscription_id) {
       return res.status(400).json({ error: 'subscription_id required' });
+    }
+
+    if (!(await require('./lib/affiliateCommissionSource').tableExists(pool, 'subscriptions'))) {
+      return await require('./lib/affiliateProductionPayments').verifyCheckout(pool, subscription_id, res);
     }
 
     const subResult = await pool.query(
@@ -10968,6 +10978,47 @@ const STRIPE_EXEMPT_EMAILS = ['dianes3cps@gmail.com', 'ecci2760@gmail.com', 'ecc
  */
 async function handleLegacyStripeWebhook(event, req, res) {
   try {
+    const commissionSource = require('./lib/affiliateCommissionSource');
+    if (!(await commissionSource.tableExists(pool, 'subscriptions'))) {
+      const payments = require('./lib/affiliateProductionPayments');
+      const handled = await payments.handleWebhook(event, {
+        pool,
+        processCommission,
+        exemptEmails: STRIPE_EXEMPT_EMAILS,
+        afterCheckout: async (userId, plan, stripeSubscriptionId) => {
+          convertGhostToGold(userId).catch(() => {});
+          processOrphanUpgrade(userId).catch(() => {});
+          unfreezeCommissionsAfterProUpgrade(userId).catch(() => {});
+          checkAndGrantAffiliateAccess(userId).catch(() => {});
+          try {
+            const {
+              provisionBusinessWithLinkedIndividual,
+              activatePersonalEliteForUser
+            } = require('./lib/workspaceProvisioner');
+            if (plan === 'business_bundle' || plan === 'business_core') {
+              provisionBusinessWithLinkedIndividual(userId, 'Business Workspace', stripeSubscriptionId || null)
+                .catch((err) => console.warn('[Stripe Webhook] business workspace provision:', err.message));
+            } else if (plan === 'tfr_elite') {
+              activatePersonalEliteForUser(userId, stripeSubscriptionId || null)
+                .catch((err) => console.warn('[Stripe Webhook] personal elite activate:', err.message));
+            }
+          } catch (err) {
+            console.warn('[Stripe Webhook] workspace provision skipped:', err.message);
+          }
+        }
+      });
+      if (handled) return res.json({ received: true });
+
+      if (event.type === 'customer.subscription.deleted' || event.type === 'invoice.payment_failed') {
+        const object = event.data.object;
+        if (commissionSource.isExcludedPayment(object)) return res.json({ received: true });
+        const lines = object.lines && object.lines.data;
+        if (lines && lines.length && lines.every((line) => commissionSource.lineExcluded(line))) {
+          return res.json({ received: true });
+        }
+      }
+    }
+
     switch (event.type) {
 
       // ── checkout.session.completed ──────────────────────────────────────────
@@ -11288,11 +11339,18 @@ async function handleLegacyStripeWebhook(event, req, res) {
           `UPDATE users SET subscription_status = 'cancelled', updated_at = NOW() WHERE id = $1`,
           [delUser.id]
         );
-        await pool.query(
-          `UPDATE subscriptions SET status = 'cancelled', updated_at = NOW()
-           WHERE stripe_subscription_id = $1`,
-          [delStripeSubId]
-        );
+        if (await commissionSource.tableExists(pool, 'subscriptions')) {
+          await pool.query(
+            `UPDATE subscriptions SET status = 'cancelled', updated_at = NOW()
+             WHERE stripe_subscription_id = $1`,
+            [delStripeSubId]
+          );
+        } else if (await commissionSource.tableExists(pool, 'stripe_subscriptions')) {
+          await pool.query(
+            `UPDATE stripe_subscriptions SET status = 'cancelled' WHERE stripe_subscription_id = $1`,
+            [delStripeSubId]
+          );
+        }
 
         // Business cancel → linked personal FREE unless standalone Elite paid
         try {
@@ -11355,6 +11413,13 @@ async function handleLegacyStripeWebhook(event, req, res) {
     }
   } catch (err) {
     console.error('[Stripe Webhook] Error processing event', event.type, ':', err.message, err.stack);
+    try {
+      if (event.id && !(await require('./lib/affiliateCommissionSource').tableExists(pool, 'subscriptions'))) {
+        await pool.query('DELETE FROM processed_stripe_events WHERE event_id = $1', [event.id]);
+      }
+    } catch (retryErr) {
+      console.error('[Stripe Webhook] Could not release failed event for retry:', retryErr.message);
+    }
     return res.status(500).json({ error: 'Internal webhook processing error' });
   }
 
@@ -13307,6 +13372,19 @@ function getStripe() {
 async function trackReferral(email, referralCode, subscriptionId) {
   try {
     if (!referralCode) return;
+    const commissionSource = require('./lib/affiliateCommissionSource');
+    const referralSchema = await pool.query(`
+      SELECT to_regclass('referrals') IS NOT NULL AS referrals,
+             EXISTS (
+               SELECT 1 FROM pg_attribute
+                WHERE attrelid = to_regclass('affiliates')
+                  AND attname = 'referral_code' AND NOT attisdropped
+             ) AS affiliate_code
+    `);
+    if (!referralSchema.rows[0].referrals || !referralSchema.rows[0].affiliate_code) {
+      await commissionSource.trackProductionReferral(pool, email, referralCode);
+      return;
+    }
     const affiliateResult = await pool.query(
       `SELECT * FROM affiliates WHERE referral_code = $1
         ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, id ASC`,
@@ -13614,6 +13692,20 @@ function isAffiliateQualifiedForPayout(userRow, affiliateRow) {
 }
 
 async function canEarnCommission(client, userRow, affiliateRow) {
+  if (userRow && userRow.id != null && affiliateRow) {
+    const waiver = await require('./lib/affiliateCommissionWaiver').loadCommissionWaiver(
+      client,
+      (await client.query('SELECT to_jsonb(u) AS data FROM users u WHERE u.id = $1', [userRow.id])).rows[0]?.data
+    );
+    if (waiver.beta && waiver.revoked) {
+      const paid = await client.query(
+        `SELECT 1 FROM users u
+          WHERE u.id = $1 AND (to_jsonb(u)->>'paid_until')::timestamptz > NOW()`,
+        [userRow.id]
+      );
+      if (!paid.rows.length) return false;
+    }
+  }
   if (isAffiliateQualifiedForPayout(userRow, affiliateRow)) return true;
   if (!userRow || !affiliateRow) return false;
   return require('./lib/affiliateCommissionWaiver').canWaivedAffiliateEarn(client, userRow.id, affiliateRow);
@@ -13632,7 +13724,7 @@ function companyRootNode(company) {
 }
 
 /** Build [directReferrer … companyRoot] from referred_by_user_id chain. */
-async function buildReferralUplineChain(client, startUserId, company) {
+async function buildReferralUplineChain(client, startUserId, company, productionSource = false) {
   const chain = [];
   const seenUsers = new Set();
   const affiliateByUserId = new Map();
@@ -13654,12 +13746,18 @@ async function buildReferralUplineChain(client, startUserId, company) {
               (to_jsonb(u)->>'is_admin')::boolean AS is_admin,
               (to_jsonb(u)->>'is_creator')::boolean AS is_creator,
               (to_jsonb(u)->>'income_programs_blocked')::boolean AS income_programs_blocked,
-              u.referred_by_user_id
+              to_jsonb(u)->'referred_by_user_id' AS referred_by_user_id
        FROM users u WHERE u.id = $1`,
       [currentUserId]
     );
     if (ancestorResult.rows.length === 0) break;
     const ancestor = ancestorResult.rows[0];
+    if (productionSource) {
+      const full = await client.query('SELECT to_jsonb(u) AS data FROM users u WHERE u.id = $1', [currentUserId]);
+      ancestor.referred_by_user_id = (
+        await require('./lib/affiliateCommissionSource').referrerForUser(client, full.rows[0].data)
+      ).userId;
+    }
 
     const affiliateResult = await client.query(
       `SELECT a.id,
@@ -13868,36 +13966,105 @@ async function processLegacyRenewalCommission(client, recruitAffiliate, subscrip
   });
 }
 
-async function processCommission(subscriptionId, isRenewal = false) {
+async function processCommission(subscriptionId, isRenewal = false, verifiedPayment = null) {
   try {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
 
+      const commissionSource = require('./lib/affiliateCommissionSource');
+      const hasLegacySubscriptions = await commissionSource.tableExists(client, 'subscriptions');
+      const hasLegacyReferrals = await commissionSource.tableExists(client, 'referrals');
+      const productionSource = !!verifiedPayment || !hasLegacySubscriptions;
+
       // ── Load subscription ─────────────────────────────────────────────────
-      const subResult = await client.query(
-        'SELECT * FROM subscriptions WHERE id = $1', [subscriptionId]
-      );
-      if (subResult.rows.length === 0) { await client.query('ROLLBACK'); return; }
-      const subscription = subResult.rows[0];
+      let subscription;
+      if (verifiedPayment) {
+        subscription = verifiedPayment;
+      } else if (hasLegacySubscriptions) {
+        const subResult = await client.query(
+          'SELECT * FROM subscriptions WHERE id = $1', [subscriptionId]
+        );
+        subscription = subResult.rows[0];
+      } else if (await commissionSource.tableExists(client, 'stripe_subscriptions')) {
+        const subResult = await client.query(
+          `SELECT to_jsonb(s) AS data, u.id AS user_id, u.email
+             FROM stripe_subscriptions s JOIN users u ON u.id = s.user_id
+            WHERE s.id::text = $1 OR s.stripe_subscription_id::text = $1
+            LIMIT 1`,
+          [String(subscriptionId)]
+        );
+        if (subResult.rows.length) {
+          const row = subResult.rows[0];
+          const data = row.data;
+          const plan = PLAN_TO_PRICING_TIER[data.plan] || data.plan;
+          const annual = data.plan_type === 'annual' || data.billing_interval === 'year'
+            || (data.current_period_start && data.current_period_end
+              && new Date(data.current_period_end) - new Date(data.current_period_start) > 180 * 86400000);
+          const amount = data.amount_cents != null
+            ? Number(data.amount_cents)
+            : (annual ? ANNUAL_TIER_AMOUNT_CENTS[plan] : NEW_TIER_AMOUNT_CENTS[plan]);
+          if (data.status === 'active' && amount > 0) {
+            subscription = {
+              ...data, user_id: row.user_id, email: row.email, plan, amount_cents: amount
+            };
+          }
+        }
+      }
+      if (!subscription) { await client.query('ROLLBACK'); return; }
+      if (productionSource && (
+        commissionSource.isExcludedPayment(subscription)
+        || !Number.isFinite(Number(subscription.amount_cents))
+        || Number(subscription.amount_cents) <= 0
+      )) {
+        await client.query('ROLLBACK');
+        return;
+      }
 
       // ── Find the payer user ───────────────────────────────────────────────
-      const userResult = await client.query(
-        `SELECT u.id,
-                to_jsonb(u)->'referred_by_user_id' AS referred_by_user_id,
-                to_jsonb(u)->'referred_by_affiliate_id' AS referred_by_affiliate_id
-         FROM users u WHERE LOWER(u.email) = LOWER($1)`,
-        [subscription.email]
-      );
+      const userResult = productionSource && subscription.user_id != null
+        ? await client.query(
+          'SELECT to_jsonb(u) AS data FROM users u WHERE u.id = $1 FOR UPDATE',
+          [subscription.user_id]
+        )
+        : await client.query(
+          'SELECT to_jsonb(u) AS data FROM users u WHERE LOWER(u.email) = LOWER($1)',
+          [subscription.email]
+        );
       if (userResult.rows.length === 0) { await client.query('ROLLBACK'); return; }
-      const sourceUser = userResult.rows[0];
+      const sourceUser = userResult.rows[0].data;
 
       // ── Find the referral record linked to this subscription ──────────────
-      const referralResult = await client.query(
-        'SELECT id, affiliate_id FROM referrals WHERE subscription_id = $1 LIMIT 1',
-        [subscriptionId]
-      );
-      const referralId = referralResult.rows.length > 0 ? referralResult.rows[0].id : null;
+      let referralId = null;
+      if (!productionSource && hasLegacyReferrals) {
+        const referralResult = await client.query(
+          'SELECT id, affiliate_id FROM referrals WHERE subscription_id = $1 LIMIT 1',
+          [subscriptionId]
+        );
+        referralId = referralResult.rows.length > 0 ? referralResult.rows[0].id : null;
+      }
+
+      if (productionSource) {
+        const duplicate = await client.query(
+          'SELECT 1 FROM commissions WHERE subscription_id::text = $1 LIMIT 1',
+          [String(subscriptionId)]
+        );
+        if (duplicate.rows.length) {
+          await client.query('ROLLBACK');
+          return;
+        }
+        const referrer = await commissionSource.referrerForUser(client, sourceUser);
+        sourceUser.referred_by_user_id = referrer.userId;
+        sourceUser.referred_by_affiliate_id = referrer.affiliateId;
+        if (referrer.userId != null && String(referrer.userId) === String(sourceUser.id)) {
+          sourceUser.referred_by_user_id = null;
+          sourceUser.referred_by_affiliate_id = null;
+        }
+      } else if (!hasLegacyReferrals) {
+        const referrer = await commissionSource.referrerForUser(client, sourceUser);
+        sourceUser.referred_by_user_id = referrer.userId;
+        sourceUser.referred_by_affiliate_id = referrer.affiliateId;
+      }
 
       // ── Check if recruit has a Legacy Placement ─────────────────────────────
       const recruitAffResult = await client.query(
@@ -13959,7 +14126,7 @@ async function processCommission(subscriptionId, isRenewal = false) {
           affiliateByUserId = new Map();
         } else {
           ({ chain, affiliateByUserId } = await buildReferralUplineChain(
-            client, startUserId, company
+            client, startUserId, company, productionSource
           ));
         }
 
@@ -13977,6 +14144,10 @@ async function processCommission(subscriptionId, isRenewal = false) {
         });
         allocatedPct = applied.allocatedPct;
         paidTierCount = applied.fieldTierCount;
+      }
+
+      if (!isRenewal && productionSource) {
+        await commissionSource.markPartnerReferralConverted(client, sourceUser.id);
       }
 
       // ── Mark referral as converted (initial subscriptions only) ───────────
@@ -14005,6 +14176,7 @@ async function processCommission(subscriptionId, isRenewal = false) {
     }
   } catch (err) {
     console.error('processCommission error:', err.message);
+    if (verifiedPayment) throw err;
   }
 }
 

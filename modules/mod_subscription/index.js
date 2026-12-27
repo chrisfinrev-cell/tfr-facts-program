@@ -69,6 +69,32 @@ function getStripeLink(tier, billing = 'monthly') {
   return tierLinks[billing] || tierLinks.monthly || tierLinks.one_time || null;
 }
 
+async function getUserStripeLink(userId, tier, billing = 'monthly') {
+  const link = getStripeLink(tier, billing);
+  if (!link) return link;
+  const payments = require('../../lib/affiliateProductionPayments');
+  const prices = payments.PLANS[tier];
+  if (!prices || !(process.env.STRIPE_SECRET_KEY || process.env.STRIPE_WEBHOOK_SECRET || process.env.SESSION_SECRET)) {
+    return link;
+  }
+  try {
+    if (await require('../../lib/affiliateCommissionSource').tableExists(getPool(), 'subscriptions')) return link;
+    let actualBilling = tier === 'sovereign_executive' ? 'one_time' : 'monthly';
+    if (billing === 'annual' && prices.annual
+        && link === process.env[`${prices.env}_ANNUAL_LINK`]) {
+      actualBilling = 'annual';
+    }
+    const url = new URL(link);
+    url.searchParams.set('client_reference_id', payments.encodeReference({
+      userId, plan: tier, billing: actualBilling, affiliateId: null
+    }));
+    return url.toString();
+  } catch (err) {
+    console.warn('[mod_subscription] Could not attach checkout reference:', err.message);
+    return link;
+  }
+}
+
 // ─── DB Pool (lazy-init, shared across requests) ──────────────────────────────
 let _pool = null;
 function getPool() {
@@ -177,16 +203,16 @@ router.get('/current', requireAuth, asyncRoute(async (req, res) => {
   const isActive = plan === 'paid' && paid_until && new Date(paid_until) > new Date();
   const effectiveTier = (isActive || tier === 'free' || tier === 'sovereign_executive') ? tier : 'free';
 
-  const upgrades = TIER_HIERARCHY
+  const upgrades = await Promise.all(TIER_HIERARCHY
     .filter(t => getTierRank(t) > getTierRank(effectiveTier) && t !== effectiveTier)
-    .map(t => ({
+    .map(async t => ({
       tier: t,
       display_name: TIER_DISPLAY_NAMES[t],
       monthly_cents: TIER_MONTHLY_CENTS[t],
       monthly_usd: (TIER_MONTHLY_CENTS[t] / 100).toFixed(2),
       features: TIER_FEATURES[t],
-      stripe_link: getStripeLink(t, 'monthly'),
-    }));
+      stripe_link: await getUserStripeLink(req.userId, t, 'monthly'),
+    })));
 
   res.json({
     current_tier: effectiveTier,
@@ -217,7 +243,7 @@ router.get('/tier-preview', requireAuth, asyncRoute(async (req, res) => {
   const direction = isUpgrade(currentTier, to_tier) ? 'upgrade'
     : isDowngrade(currentTier, to_tier) ? 'downgrade' : 'same';
 
-  const stripeLink = getStripeLink(to_tier, billing);
+  const stripeLink = await getUserStripeLink(req.userId, to_tier, billing);
   const billingLabel = to_tier === 'sovereign_executive' ? 'one-time' : billing;
 
   res.json({
@@ -269,7 +295,7 @@ router.post('/change-tier', requireAuth, asyncRoute(async (req, res) => {
 
   if (direction === 'upgrade') {
     // For upgrades: return Stripe link (client redirects, no in-place change yet)
-    const stripeLink = getStripeLink(to_tier, billing);
+    const stripeLink = await getUserStripeLink(req.userId, to_tier, billing);
     if (!stripeLink) {
       return res.status(503).json({
         error: `Payment link for ${to_tier} not configured`,

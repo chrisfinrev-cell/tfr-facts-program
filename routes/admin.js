@@ -2293,6 +2293,62 @@ router.post('/affiliate-tree/simulate-payment', requireAuth, async (req, res) =>
 
     const paymentAmount = amount_cents || 1499; // Default $14.99 (Individual Pro)
 
+    const commissionSource = require('../lib/affiliateCommissionSource');
+    if (!(await commissionSource.tableExists(pool, 'subscriptions'))
+        || !(await commissionSource.tableExists(pool, 'referrals'))) {
+      const found = await pool.query('SELECT to_jsonb(u) AS data FROM users u WHERE u.id = $1', [user_id]);
+      if (!found.rows.length) return res.status(404).json({ error: 'User not found' });
+      const payer = found.rows[0].data;
+      const referrer = await commissionSource.referrerForUser(pool, payer);
+      if (!referrer.userId && !referrer.affiliateId) {
+        return res.status(400).json({ error: 'User has no referrer — place them in the tree first' });
+      }
+      const amount = Number(paymentAmount);
+      if (!Number.isInteger(amount) || amount <= 0) {
+        return res.status(400).json({ error: 'amount_cents must be a positive integer' });
+      }
+      if (commissionSource.isExcludedPayment(req.body)) {
+        return res.status(400).json({ error: 'This payment type does not generate commissions' });
+      }
+
+      await commissionSource.updateUser(pool, payer.id, {
+        plan: 'paid',
+        paid_until: new Date(Date.now() + 30 * 86400000),
+        updated_at: new Date()
+      });
+      const simulatedId = `sim_${payer.id}_${require('crypto').randomUUID()}`;
+      await runtime.processCommission(simulatedId, !!is_renewal, {
+        user_id: payer.id,
+        email: payer.email,
+        plan: payer.pricing_tier || 'individual_pro',
+        amount_cents: amount
+      });
+      const generated = await pool.query(
+        `SELECT c.level, c.type, c.amount_cents, c.percentage, c.status,
+                u.email AS affiliate_email, u.name AS affiliate_name
+           FROM commissions c
+           JOIN affiliates a ON a.id = c.affiliate_id
+           LEFT JOIN users u ON u.id = a.user_id
+          WHERE c.subscription_id::text = $1
+          ORDER BY c.level ASC`,
+        [simulatedId]
+      );
+      return res.json({
+        success: true,
+        message: `Simulated ${is_renewal ? 'renewal' : 'initial'} payment of $${(amount / 100).toFixed(2)} for ${payer.email}`,
+        subscription_id: simulatedId,
+        commission_chain: generated.rows.map((c) => ({
+          level: c.level,
+          affiliate: c.affiliate_name || c.affiliate_email,
+          email: c.affiliate_email,
+          type: c.type,
+          amount: `$${(c.amount_cents / 100).toFixed(2)}`,
+          percentage: `${c.percentage}%`,
+          status: c.status
+        }))
+      });
+    }
+
     // Get user
     const userResult = await pool.query('SELECT id, email, referred_by_user_id FROM users WHERE id = $1', [user_id]);
     if (userResult.rows.length === 0) return res.status(404).json({ error: 'User not found' });

@@ -129,7 +129,11 @@ before(async () => {
     TWILIO_AUTH_TOKEN: 'local-test',
     TWILIO_VERIFY_SERVICE_ID: 'local-test',
     RESEND_API_KEY: 'local-test',
-    CRON_SECRET: SECRET
+    CRON_SECRET: SECRET,
+    STRIPE_SECRET_KEY: 'sk_test_local_affiliate',
+    STRIPE_WEBHOOK_SECRET: 'whsec_local_affiliate',
+    STRIPE_INDIVIDUAL_MONTHLY_LINK: 'https://buy.stripe.com/test_individual_monthly',
+    STRIPE_INDIVIDUAL_ANNUAL_LINK: 'https://buy.stripe.com/test_individual_annual'
   });
 
   pool = require('../db/pool').pool;
@@ -981,6 +985,325 @@ test('migrated commission tables accept newly recorded commissions and show them
   assert.strictEqual(dashboard.ok, true);
   assert.strictEqual(dashboard.payload.affiliate.approved_balance_cents, 1500);
   assert.deepStrictEqual(await balances(m), { pending: 0, approved: 1600 });
+});
+
+test('production schema: referral checkout and signed Stripe payments create commissions that are approved', async () => {
+  const crypto = require('crypto');
+  const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
+  const schema = (await pool.query(`
+    SELECT to_regclass('subscriptions') AS subscriptions,
+           to_regclass('referrals') AS referrals,
+           to_regclass('stripe_subscriptions') AS stripe_subscriptions,
+           EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('affiliates')
+                    AND attname = 'referral_code' AND NOT attisdropped) AS affiliate_referral_code
+  `)).rows[0];
+  assert.deepStrictEqual(schema, {
+    subscriptions: null, referrals: null, stripe_subscriptions: null, affiliate_referral_code: false
+  });
+
+  await pool.query(`INSERT INTO affiliates (is_master_node, status) VALUES (true, 'active')`);
+  const partnersMigration = require('../migrations/20261030150000_partners_affiliate_referrals_milestones');
+  await partnersMigration.up(pool);
+
+  async function post(url, body) {
+    const res = await fetch(base + url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const text = await res.text();
+    let data;
+    try { data = JSON.parse(text); } catch (_) { data = text; }
+    return { status: res.status, data };
+  }
+
+  async function webhook(type, object, options = {}) {
+    const event = {
+      id: options.id || `evt_${crypto.randomUUID()}`,
+      object: 'event',
+      type,
+      data: { object }
+    };
+    const payload = JSON.stringify(event);
+    const signature = options.invalid
+      ? 't=1,v1=invalid'
+      : stripe.webhooks.generateTestHeaderString({
+        payload,
+        secret: process.env.STRIPE_WEBHOOK_SECRET,
+        timestamp: Math.floor(Date.now() / 1000)
+      });
+    const res = await fetch(base + '/api/stripe-webhook', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'stripe-signature': signature },
+      body: payload
+    });
+    const text = await res.text();
+    let data;
+    try { data = JSON.parse(text); } catch (_) { data = text; }
+    return { status: res.status, data, event };
+  }
+
+  async function customer(label) {
+    const email = `${label}-${++seq}@example.test`;
+    const id = (await pool.query(
+      `INSERT INTO users (email, name, password_hash, plan) VALUES ($1, 'Customer', 'test', 'free') RETURNING id`,
+      [email]
+    )).rows[0].id;
+    return { id, email };
+  }
+
+  async function waivedJoiner(cohort, strikes) {
+    const c = await customer('waived');
+    await pool.query('UPDATE users SET cohort=$2, subscription_waived=true WHERE id=$1', [c.id, cohort]);
+    await pool.query(
+      `INSERT INTO user_governance_profiles (user_id, cohort, has_subscription_waiver, strike_count)
+       VALUES ($1, $2, true, $3)`,
+      [c.id, cohort.toLowerCase() === 'founder' ? 'forger' : 'prime_100', strikes]
+    );
+    const joined = await post('/api/affiliate/join', { email: c.email, accept_terms: true });
+    assert.strictEqual(joined.status, 200, JSON.stringify(joined.data));
+    const row = (await pool.query(
+      `SELECT a.id AS affiliate, u.referral_code FROM affiliates a JOIN users u ON u.id=a.user_id WHERE u.id=$1`,
+      [c.id]
+    )).rows[0];
+    assert.ok(row && row.referral_code);
+    return { ...c, user: c.id, affiliate: row.affiliate, code: row.referral_code };
+  }
+
+  async function checkout(c, code, extra = {}) {
+    const res = await post('/api/subscriptions/create', {
+      email: c.email, plan: 'individual_pro', plan_type: 'monthly', referral_code: code, ...extra
+    });
+    assert.strictEqual(res.status, 200, JSON.stringify(res.data));
+    const url = new URL(res.data.payment_url);
+    return { reference: url.searchParams.get('client_reference_id'), id: res.data.subscription_id };
+  }
+
+  function sessionFor(c, reference, extra = {}) {
+    const n = ++seq;
+    return {
+      id: `cs_test_${n}`,
+      object: 'checkout.session',
+      mode: 'subscription',
+      payment_status: 'paid',
+      currency: 'usd',
+      amount_total: 1499,
+      client_reference_id: reference,
+      customer: `cus_test_${n}`,
+      subscription: `sub_stripe_test_${n}`,
+      customer_details: { email: c.email },
+      metadata: {},
+      ...extra
+    };
+  }
+
+  const affiliates = [];
+  for (const cohort of ['FOUNDER', 'PRIME100']) {
+    for (const strikes of [0, 2]) affiliates.push(await waivedJoiner(cohort, strikes));
+  }
+  await pool.query("UPDATE affiliates SET status='paused' WHERE id=$1", [affiliates[3].affiliate]);
+
+  const partner = (await pool.query(
+    `INSERT INTO partners (user_id, partner_code) VALUES ($1, 'PARTNER-FOUNDER') RETURNING id`,
+    [affiliates[0].user]
+  )).rows[0].id;
+
+  const purchases = [];
+  for (const a of affiliates) {
+    const c = await customer('buyer');
+    const co = await checkout(c, a.code);
+    assert.match(co.reference, /^facts-/);
+    const linked = (await pool.query('SELECT referred_by_user_id, referred_by_affiliate_id FROM users WHERE id=$1', [c.id])).rows[0];
+    assert.deepStrictEqual(linked, { referred_by_user_id: a.user, referred_by_affiliate_id: a.affiliate });
+
+    const pendingVerify = await post('/api/subscriptions/verify', { subscription_id: co.id });
+    assert.strictEqual(pendingVerify.status, 200, JSON.stringify(pendingVerify.data));
+    assert.strictEqual(pendingVerify.data.verified, false);
+
+    const session = sessionFor(c, co.reference);
+    assert.strictEqual((await webhook('checkout.session.completed', session, { invalid: true })).status, 400);
+    assert.strictEqual((await pool.query('SELECT COUNT(*)::int AS n FROM commissions WHERE source_user_id=$1', [c.id])).rows[0].n, 0);
+
+    const paid = await webhook('checkout.session.completed', session);
+    assert.strictEqual(paid.status, 200, JSON.stringify(paid.data));
+
+    const rows = (await pool.query(
+      'SELECT id, affiliate_id, amount_cents, status, type, subscription_id FROM commissions WHERE source_user_id=$1 AND affiliate_id=$2',
+      [c.id, a.affiliate]
+    )).rows;
+    assert.strictEqual(rows.length, 1);
+    assert.strictEqual(rows[0].amount_cents, 240);
+    assert.strictEqual(rows[0].status, 'pending');
+    assert.strictEqual(rows[0].subscription_id, session.id);
+
+    // Duplicate delivery of the same event and a different event for the same payment.
+    assert.strictEqual((await webhook('checkout.session.completed', session, { id: paid.event.id })).data.duplicate, true);
+    assert.strictEqual((await webhook('checkout.session.completed', session)).status, 200);
+    assert.strictEqual((await webhook('invoice.payment_succeeded', {
+      id: `in_initial_${c.id}`, object: 'invoice', billing_reason: 'subscription_create',
+      subscription: session.subscription, amount_paid: 1499
+    })).status, 200);
+    assert.strictEqual((await pool.query(
+      'SELECT COUNT(*)::int AS n FROM commissions WHERE source_user_id=$1 AND affiliate_id=$2', [c.id, a.affiliate]
+    )).rows[0].n, 1);
+
+    const verified = await post('/api/subscriptions/verify', { subscription_id: co.id });
+    assert.deepStrictEqual(verified.data, { verified: true, status: 'completed' });
+    a.commission = rows[0].id;
+    purchases.push({ a, c, session });
+  }
+
+  const partnerReferral = (await pool.query(
+    'SELECT status FROM affiliate_referrals WHERE partner_id=$1 AND referred_user_id=$2',
+    [partner, purchases[0].c.id]
+  )).rows;
+  assert.deepStrictEqual(partnerReferral, [{ status: 'converted' }]);
+
+  // Existing attribution is preserved; self-referrals and launch codes do not create referrals.
+  const first = purchases[0];
+  await checkout(first.c, affiliates[1].code);
+  assert.strictEqual((await pool.query('SELECT referred_by_user_id FROM users WHERE id=$1', [first.c.id])).rows[0].referred_by_user_id, first.a.user);
+  const self = affiliates[1];
+  await checkout(self, self.code);
+  assert.strictEqual((await pool.query('SELECT referred_by_user_id FROM users WHERE id=$1', [self.user])).rows[0].referred_by_user_id, null);
+  const launchBuyer = await customer('launch');
+  await checkout(launchBuyer, 'FIN-REV-TEST');
+  assert.strictEqual((await pool.query('SELECT referred_by_user_id FROM users WHERE id=$1', [launchBuyer.id])).rows[0].referred_by_user_id, null);
+
+  // A customer without an account retains the referral until the paid webhook creates the account.
+  const newcomer = { email: `newcomer-${++seq}@example.test` };
+  await pool.query('UPDATE users SET referral_code=NULL, affiliate_code=$2 WHERE id=$1', [affiliates[2].user, 'ALTCODE22']);
+  const newcomerCheckout = await checkout(newcomer, 'ALTCODE22');
+  assert.strictEqual((await pool.query('SELECT 1 FROM users WHERE email=$1', [newcomer.email])).rowCount, 0);
+  const newcomerPaid = await webhook('checkout.session.completed', sessionFor(newcomer, newcomerCheckout.reference));
+  assert.strictEqual(newcomerPaid.status, 200, JSON.stringify(newcomerPaid.data));
+  const newcomerRow = (await pool.query('SELECT id, referred_by_user_id FROM users WHERE email=$1', [newcomer.email])).rows[0];
+  assert.strictEqual(newcomerRow.referred_by_user_id, affiliates[2].user);
+  assert.strictEqual((await pool.query(
+    'SELECT amount_cents FROM commissions WHERE source_user_id=$1 AND affiliate_id=$2',
+    [newcomerRow.id, affiliates[2].affiliate]
+  )).rows[0].amount_cents, 240);
+
+  // Referral stored only through partners and affiliate_referrals.
+  const partnerBuyer = await customer('partner-buyer');
+  await pool.query(
+    `INSERT INTO affiliate_referrals (partner_id, referred_user_id, status) VALUES ($1, $2, 'registered')`,
+    [partner, partnerBuyer.id]
+  );
+  const partnerCheckout = await checkout(partnerBuyer, null, { plan_type: 'annual' });
+  const partnerSession = sessionFor(partnerBuyer, partnerCheckout.reference, { amount_total: 14990 });
+  assert.strictEqual((await webhook('checkout.session.completed', partnerSession)).status, 200);
+  assert.strictEqual((await pool.query(
+    'SELECT amount_cents FROM commissions WHERE source_user_id=$1 AND affiliate_id=$2',
+    [partnerBuyer.id, affiliates[0].affiliate]
+  )).rows[0].amount_cents, 2398);
+
+  // Separate Plaid and Auto Mode payments do not activate plans or generate commissions.
+  const addonBuyer = await customer('addon');
+  await checkout(addonBuyer, affiliates[0].code);
+  const countBefore = (await pool.query('SELECT COUNT(*)::int AS n FROM commissions')).rows[0].n;
+  for (const metadata of [
+    { kind: 'auto_mode_utility', commissionable: 'false' },
+    { kind: 'plaid_addon' }
+  ]) {
+    const addon = sessionFor(addonBuyer, String(addonBuyer.id), {
+      mode: 'payment', amount_total: metadata.kind === 'plaid_addon' ? 500 : 1000, metadata
+    });
+    assert.strictEqual((await webhook('checkout.session.completed', addon)).status, 200);
+    assert.strictEqual((await webhook('invoice.payment_succeeded', {
+      id: `in_addon_${++seq}`, object: 'invoice', billing_reason: 'subscription_cycle',
+      subscription: first.session.subscription, amount_paid: addon.amount_total, metadata
+    })).status, 200);
+  }
+  assert.strictEqual((await pool.query('SELECT COUNT(*)::int AS n FROM commissions')).rows[0].n, countBefore);
+  assert.strictEqual((await pool.query('SELECT paid_until FROM users WHERE id=$1', [addonBuyer.id])).rows[0].paid_until, null);
+
+  // Unpaid and tampered checkouts do not create commissions.
+  const unpaidCheckout = await checkout(addonBuyer, null);
+  assert.strictEqual((await webhook('checkout.session.completed',
+    sessionFor(addonBuyer, unpaidCheckout.reference, { payment_status: 'unpaid' }))).status, 200);
+  const tampered = unpaidCheckout.reference.replace('-m-individual_pro-', '-a-individual_pro-');
+  assert.strictEqual((await webhook('checkout.session.completed',
+    sessionFor(addonBuyer, tampered, { amount_total: 14990 }))).status, 200);
+  assert.strictEqual((await pool.query('SELECT COUNT(*)::int AS n FROM commissions')).rows[0].n, countBefore);
+
+  // A renewal creates one commission on the core subscription only.
+  const renewal = {
+    id: `in_renewal_${++seq}`, object: 'invoice', billing_reason: 'subscription_cycle',
+    subscription: first.session.subscription, amount_paid: 2999, currency: 'usd',
+    lines: { data: [
+      { amount: 1499, description: 'Individual Pro', price: { recurring: { interval: 'month' } } },
+      { amount: 1000, description: 'Auto Mode utility fee' },
+      { amount: 500, description: 'Plaid add-on' }
+    ] }
+  };
+  assert.strictEqual((await webhook('invoice.payment_succeeded', renewal)).status, 200);
+  assert.strictEqual((await webhook('invoice.payment_succeeded', renewal)).status, 200);
+  const renewalRows = (await pool.query(
+    `SELECT amount_cents, type FROM commissions WHERE subscription_id=$1 AND affiliate_id=$2`,
+    [renewal.id, first.a.affiliate]
+  )).rows;
+  assert.deepStrictEqual(renewalRows, [{ amount_cents: 240, type: 'renewal' }]);
+
+  // Three lifetime strikes prevent new free commissions.
+  const struck = [];
+  for (const cohort of ['FOUNDER', 'PRIME100']) {
+    const m = await member({ heartbeats: false });
+    await waive(m, cohort, 3);
+    await pool.query('UPDATE users SET referral_code=$2 WHERE id=$1', [m.user, `STRUCK${m.user}`]);
+    const c = await customer('struck-buyer');
+    await pool.query('UPDATE users SET referred_by_user_id=$2 WHERE id=$1', [c.id, m.user]);
+    const co = await checkout(c, null);
+    assert.strictEqual((await webhook('checkout.session.completed', sessionFor(c, co.reference))).status, 200);
+    assert.strictEqual((await pool.query(
+      'SELECT COUNT(*)::int AS n FROM commissions WHERE affiliate_id=$1', [m.affiliate]
+    )).rows[0].n, 0);
+    struck.push(m);
+  }
+
+  // A member who reaches three strikes during vesting is held at approval.
+  const laterStruck = affiliates[1];
+  await pool.query('UPDATE user_governance_profiles SET strike_count=3 WHERE user_id=$1', [laterStruck.user]);
+
+  const beforeDryRun = await snapshot();
+  assert.strictEqual((await request('GET', ENDPOINT, null)).status, 401);
+  const dry = await request();
+  assert.strictEqual(dry.status, 200, JSON.stringify(dry.data));
+  assert.strictEqual(dry.data.mode, 'dry-run');
+  assert.deepStrictEqual(await snapshot(), beforeDryRun);
+
+  await pool.query('UPDATE commissions SET earned_at=$1', [ago(30)]);
+  const vestedDry = await request();
+  assert.strictEqual(vestedDry.data.mode, 'dry-run');
+  assert.ok(vestedDry.data.wouldApprove >= 3, JSON.stringify(vestedDry.data));
+  for (const a of affiliates) assert.strictEqual(await status(a.commission), 'pending');
+
+  enableLive();
+  const approved = await request();
+  assert.strictEqual(approved.status, 200, JSON.stringify(approved.data));
+  for (const a of affiliates) {
+    assert.strictEqual(await status(a.commission), a === laterStruck ? 'pending' : 'approved');
+    const u = (await pool.query('SELECT paid_until, subscription_waived FROM users WHERE id=$1', [a.user])).rows[0];
+    assert.deepStrictEqual(u, { paid_until: null, subscription_waived: true });
+  }
+
+  const { buildAffiliateDashboardPayload } = require('../lib/affiliateWorkspace');
+  const dashboard = await buildAffiliateDashboardPayload(pool, affiliates[0].email, 'http://127.0.0.1');
+  assert.strictEqual(dashboard.ok, true);
+  assert.ok(dashboard.payload.affiliate.approved_balance_cents > 0, JSON.stringify(dashboard.payload));
+  assert.ok(dashboard.payload.approved_commissions.some((c) => c.id === affiliates[0].commission));
+
+  // Cancellation updates the user without requiring the legacy subscriptions table.
+  const cancelled = await webhook('customer.subscription.deleted', {
+    id: first.session.subscription, object: 'subscription', metadata: {}
+  });
+  assert.strictEqual(cancelled.status, 200, JSON.stringify(cancelled.data));
+  assert.strictEqual((await pool.query('SELECT subscription_status FROM users WHERE id=$1', [first.c.id])).rows[0].subscription_status, 'cancelled');
+
+  assert.deepStrictEqual((await pool.query(
+    `SELECT to_regclass('subscriptions') AS subscriptions, to_regclass('referrals') AS referrals`
+  )).rows[0], { subscriptions: null, referrals: null });
+  await pool.query('DELETE FROM affiliate_referrals; DELETE FROM partners;');
 });
 
 test('waived members retain free access, join the affiliate program, and generate commissions', async () => {

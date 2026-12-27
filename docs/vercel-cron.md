@@ -116,6 +116,8 @@ Vercel calls `GET /api/admin/cron/affiliate-commissions` daily at 11:00 UTC. The
 
 The job shares the `financial-jobs` lease and uses the existing `mod_cron` tables. Production requires the additive migration `migrations/20261227073000_affiliate_commission_approval.js`, which creates `commissions` and `vesting_entries` and adds the missing affiliate columns. Apply only that migration after separate approval, confirming the production target and taking a backup first. The migration can be run repeatedly and does not change existing balances or create commissions.
 
+When the legacy `subscriptions` or `referrals` tables are absent, checkout and signed Stripe webhooks record subscriptions on `users`. Referral codes are read from `users.referral_code` and `users.affiliate_code`, and referral relationships come from `users`, `affiliates`, and, when present, `affiliate_referrals` and `partners`. Each paid checkout or renewal creates commissions once. Plaid add-ons and the separate $10 Auto Mode fee do not generate commissions. The verification endpoint only reports payment status on this schema.
+
 If the required affiliate, commission, vesting, heartbeat, or cron tables are missing, the endpoint fails without approving commissions. Existing manual affiliate jobs use the same approval function and deduplication records.
 
 ```sh
