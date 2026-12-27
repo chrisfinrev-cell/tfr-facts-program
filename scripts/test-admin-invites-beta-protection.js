@@ -144,7 +144,7 @@ async function packet(code, cohort, email, status = 'PENDING', sender = adminId)
 function renderPrimeRows(codes) {
   const vm = require('vm');
   const html = fs.readFileSync(path.join(root, 'public', 'admin.html'), 'utf8');
-  const start = html.indexOf('    function prime100UsedByHtml(c) {');
+  const start = html.indexOf('    function inviteHasRecipient(invite) {');
   const end = html.indexOf('    async function recallPrime100Code(code, sentTo) {');
   assert.ok(start >= 0 && end > start);
   const body = { innerHTML: '' };

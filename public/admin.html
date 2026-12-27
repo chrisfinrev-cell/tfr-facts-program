@@ -231,6 +231,26 @@
     .badge-yellow { background: #422006; color: #fcd34d; }
     .badge-gray { background: #27272a; color: #a1a1aa; }
     .badge-red { background: #450a0a; color: #fca5a5; }
+    .invite-status-badge { display: inline-block; max-width: 100%; white-space: normal; }
+    .invite-status-detail { display: block; margin-top: 4px; color: #a1a1aa; overflow-wrap: anywhere; }
+
+    #betaLetters, #benefitLetters {
+      grid-template-columns: minmax(0, 1fr);
+      min-width: 0;
+      max-width: 100%;
+    }
+    #betaLetters article, #benefitLetters article,
+    #betaLetters article *, #benefitLetters article * {
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
+      overflow-wrap: anywhere;
+      word-break: normal;
+    }
+    #betaLetters pre, #benefitLetters pre,
+    #betaLetters textarea {
+      white-space: pre-wrap;
+    }
 
     .toggle-btn { font-size: 12px; color: #71717a; cursor: pointer; background: none; border: none; padding: 2px 6px; }
     .toggle-btn:hover { color: #10b981; }
@@ -278,6 +298,15 @@
     @media (max-width: 768px) {
       .stats-row { grid-template-columns: 1fr 1fr; }
       .form-row { flex-direction: column; }
+      #panel-beta-invites .form-row { align-items: stretch; }
+      #panel-beta-invites .form-row .form-group,
+      #panel-beta-invites .form-row input,
+      #panel-beta-invites .form-row select,
+      #panel-beta-invites .form-row button {
+        min-width: 0;
+        max-width: 100%;
+        width: 100%;
+      }
       .node-card { min-width: 200px; }
     }
   </style>
@@ -2669,7 +2698,6 @@
       }
     }
 
-    const POOL_STATUS_LABELS = { ACTIVE: 'Available', USED: 'Used', REVOKED: 'Revoked', available: 'Available', assigned: 'Assigned', signed_up: 'Used', revoked: 'Revoked' };
     window.__ACTIVE_INVITE_CODES__ = [];
 
     let cohortPacketInvites = [];
@@ -2681,13 +2709,6 @@
       if (!body || !cohortPacketLoaded) return;
       const cohort = document.getElementById('cohortPacketCohort').value;
       const status = document.getElementById('cohortPacketStatus').value;
-      const labels = {
-        PENDING: ['Pending', 'badge-gray'],
-        CLAIMED: ['Claimed — awaiting signature', 'badge-yellow'],
-        SIGNED: ['Signed', 'badge-green'],
-        EXPIRED: ['Expired', 'badge-gray'],
-        REVOKED: ['Revoked', 'badge-red']
-      };
       const rows = cohortPacketInvites.filter(function (invite) {
         return (!cohort || invite.cohort === cohort) && (!status || invite.status === status);
       });
@@ -2742,9 +2763,9 @@
         code.textContent = invite.code || '—';
         cell().appendChild(code);
         cell(invite.cohort === 'FOUNDER' ? 'Founder Beta' : 'Prime 100 Beta');
-        const label = labels[invite.status] || [invite.status || 'Unknown', 'badge-gray'];
+        const label = inviteDisplayStatus(invite, true);
         const badge = document.createElement('span');
-        badge.className = 'badge ' + label[1];
+        badge.className = 'badge invite-status-badge ' + label[1];
         badge.style.whiteSpace = 'normal';
         badge.textContent = label[0];
         cell().appendChild(badge);
@@ -2807,6 +2828,76 @@
     document.getElementById('cohortPacketCohort').addEventListener('change', renderCohortPacketInvites);
     document.getElementById('cohortPacketStatus').addEventListener('change', renderCohortPacketInvites);
 
+    function inviteHasRecipient(invite) {
+      return Boolean(invite && [invite.assignedEmail, invite.sent_to_email, invite.assignedName, invite.sent_to_name]
+        .some(function (value) { return value != null && String(value).trim() !== ''; }));
+    }
+
+    // Display only. Stored statuses continue to control filters and actions.
+    function inviteDisplayStatus(invite, cohort) {
+      const i = invite || {};
+      const statuses = [i.inviteStatus, i.status].filter(Boolean).map(function (s) { return String(s).toUpperCase(); });
+      let metadata = i.recipient_metadata;
+      if (typeof metadata === 'string') {
+        try { metadata = JSON.parse(metadata); } catch (_) { metadata = null; }
+      }
+      if (metadata && typeof metadata === 'object' && metadata.status) {
+        statuses.push(String(metadata.status).toUpperCase());
+      }
+      const has = function (values) { return statuses.some(function (s) { return values.indexOf(s) !== -1; }); };
+      const present = function (value) { return value != null && String(value).trim() !== ''; };
+      if (has(['REVOKED'])) return ['Revoked', 'badge-red'];
+      if (cohort) {
+        if (has(['SIGNED'])) return ['Signed', 'badge-green'];
+        if (has(['EXPIRED'])) return ['Expired', 'badge-gray'];
+        if (has(['CLAIMED'])) return ['Claimed — awaiting signature', 'badge-yellow'];
+        if (has(['PENDING'])) {
+          return present(i.invitedName) || present(i.invitedEmail)
+            ? ['Assigned', 'badge-blue'] : ['Available', 'badge-gray'];
+        }
+        return [i.status || 'Unknown', 'badge-gray'];
+      }
+      const exhausted = i.max_uses != null && i.uses_count != null
+        && Number(i.uses_count) >= Number(i.max_uses);
+      if (has(['USED', 'SIGNED_UP', 'CLAIMED']) || present(i.claimed_by_user_id)
+          || present(i.claimed_at) || present(i.usedAt) || present(i.used_at)
+          || present(i.usedBy) || exhausted) {
+        return ['Used', 'badge-green'];
+      }
+      if (has(['EXPIRED'])) return ['Expired', 'badge-gray'];
+      if (inviteHasRecipient(i) || has(['ASSIGNED'])) return ['Assigned', 'badge-blue'];
+      return ['Available', 'badge-gray'];
+    }
+
+    function inviteDisplayTime(value) {
+      if (!value) return '';
+      const d = new Date(value);
+      return Number.isNaN(d.getTime()) ? '' : d.toLocaleString();
+    }
+
+    function inviteDisplayBadge(invite) {
+      const i = invite || {};
+      const label = inviteDisplayStatus(i, false);
+      let html = '<span class="badge invite-status-badge ' + label[1] + '">' + escHtml(label[0]) + '</span>';
+      if (label[0] === 'Used') {
+        const details = [];
+        const name = i.used_by_name || i.claimed_by_name || '';
+        const id = i.claimed_by_user_id != null && i.claimed_by_user_id !== ''
+          ? i.claimed_by_user_id
+          : (i.usedBy && /^\d+$/.test(String(i.usedBy).trim()) ? i.usedBy : '');
+        const email = i.used_by_email || i.claimed_by_email || '';
+        if (name) details.push(String(name));
+        else if (email) details.push(String(email));
+        if (id !== '' && id != null) details.push('User #' + id);
+        const time = inviteDisplayTime(i.claimed_at || i.usedAt || i.used_at);
+        if (time) details.push(time);
+        if (details.length) {
+          html += '<small class="invite-status-detail">' + details.map(escHtml).join('<br>') + '</small>';
+        }
+      }
+      return html;
+    }
+
     function prime100UsedByHtml(c) {
       const clean = function (v) { return v == null ? '' : String(v).trim(); };
       const emailOf = function (v) {
@@ -2847,15 +2938,16 @@
         const activeCodes = Array.isArray(data.activeCodes)
           ? data.activeCodes.filter(isPrimeBetaCode)
           : codes.filter(function (c) { return c && (c.inviteStatus === 'ACTIVE' || c.status === 'ACTIVE' || c.status === 'available' || c.status === 'assigned'); });
-        const poolHasAssignment = function (c) {
-          return Boolean(c && (c.assignedEmail || c.sent_to_email));
-        };
-        const availableCount = data.available != null ? data.available : codes.filter(function (c) {
-          return c && ((c.status === 'available' && !poolHasAssignment(c)) || ((c.status === 'ACTIVE' || c.inviteStatus === 'ACTIVE') && !poolHasAssignment(c)));
+        const poolHasAssignment = inviteHasRecipient;
+        const fallbackActive = codes.filter(function (c) {
+          if (!c) return false;
+          if (c.inviteStatus) return c.inviteStatus === 'ACTIVE';
+          return ['ACTIVE', 'available', 'assigned'].indexOf(c.status) !== -1;
+        });
+        const availableCount = data.available != null ? data.available : fallbackActive.filter(function (c) {
+          return !poolHasAssignment(c);
         }).length;
-        const assignedCount = data.assigned != null ? data.assigned : codes.filter(function (c) {
-          return c && (c.status === 'assigned' || ((c.status === 'ACTIVE' || c.inviteStatus === 'ACTIVE') && poolHasAssignment(c)));
-        }).length;
+        const assignedCount = data.assigned != null ? data.assigned : fallbackActive.filter(poolHasAssignment).length;
         const activeEl = document.getElementById('pool-available');
         const assignedEl = document.getElementById('pool-assigned');
         const usedEl = document.getElementById('pool-signed-up');
@@ -2893,7 +2985,7 @@
                 : '')
             : '<button class="btn btn-secondary btn-sm" onclick="copyToClipboard(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'))">Copy</button>') +
             (upgradeBtns ? ' ' + upgradeBtns : '');
-          return '<tr><td><code>' + escHtml(c.code) + '</code></td><td>' + escHtml((unused && sentEmail && (status === 'ACTIVE' || status === 'available')) ? 'Assigned' : (POOL_STATUS_LABELS[status] || status)) +
+          return '<tr><td><code>' + escHtml(c.code) + '</code></td><td>' + inviteDisplayBadge(c) +
             '</td><td>' + sentTo + '</td><td>' + usedBy +
             '</td><td>' + accountType +
             '</td><td style="white-space:nowrap;">' + actions + '</td></tr>';
@@ -3203,7 +3295,7 @@
               usedEmail
             );
             const accountType = formatCodeAccountType(code.account_type, code.is_beta_tester);
-            return '<tr><td><strong>' + escHtml(code.code) + '</strong></td><td>' + escHtml(code.status || '') +
+            return '<tr><td><strong>' + escHtml(code.code) + '</strong></td><td>' + inviteDisplayBadge(code) +
               '</td><td>' + escHtml(usedEmail) + '</td><td>' + accountType +
               '</td><td style="white-space:nowrap;">' +
               (unused
@@ -3239,11 +3331,7 @@
             <td>${escHtml(i.sent_to_name || '—')}</td>
             <td>${escHtml(i.sent_to_email || '—')}</td>
             <td><code style="font-size:0.75rem;">${escHtml(typeof i.recipient_metadata === 'object' ? JSON.stringify(i.recipient_metadata) : (i.recipient_metadata || '{}'))}</code></td>
-            <td>${(i.claimed_by_user_id || Number(i.uses_count) >= Number(i.max_uses))
-              ? (i.claimed_by_user_id
-                ? `<span class="badge badge-green">User #${i.claimed_by_user_id}</span><br><small>${i.claimed_at ? new Date(i.claimed_at).toLocaleString() : ''}</small>`
-                : `<span class="badge badge-green">Used</span><br><small>${i.claimed_at ? new Date(i.claimed_at).toLocaleString() : ''}</small>`)
-              : '<span class="badge badge-yellow">Unclaimed</span>'}</td>
+            <td>${inviteDisplayBadge(i)}</td>
             <td>${i.last_emailed_at
               ? escHtml(new Date(i.last_emailed_at).toLocaleString())
               : (i.last_email_error ? '<span class="badge badge-yellow">Failed</span>' : 'Not sent')}</td>
