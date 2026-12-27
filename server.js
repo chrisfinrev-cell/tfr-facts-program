@@ -10986,7 +10986,8 @@ async function handleLegacyStripeWebhook(event, req, res) {
         processCommission,
         exemptEmails: STRIPE_EXEMPT_EMAILS,
         afterCheckout: async (userId, plan, stripeSubscriptionId) => {
-          convertGhostToGold(userId).catch(() => {});
+          // Finish activation before the serverless webhook returns.
+          await convertGhostToGold(userId);
           processOrphanUpgrade(userId).catch(() => {});
           unfreezeCommissionsAfterProUpgrade(userId).catch(() => {});
           checkAndGrantAffiliateAccess(userId).catch(() => {});
@@ -11907,6 +11908,24 @@ async function processOrphanUpgrade(userId) {
       return;
     }
 
+    // Preserve referrals and the company/orphan split recorded at registration.
+    const assignments = await client.query("SELECT to_regclass('orphan_assignment_events') IS NOT NULL AS present");
+    if (assignments.rows[0].present) {
+      const assigned = await client.query(
+        'SELECT destination FROM orphan_assignment_events WHERE new_user_id = $1',
+        [userId]
+      );
+      if (assigned.rows[0] && assigned.rows[0].destination !== 'orphan_pool') {
+        await client.query('ROLLBACK');
+        return;
+      }
+      if (assigned.rows[0] && assigned.rows[0].destination === 'orphan_pool') {
+        await require('./modules/mod_affiliate/orphan-router').upgradePooledOrphan(client, userId);
+        await client.query('COMMIT');
+        return;
+      }
+    }
+
     // Mark as upgraded (ready to place)
     await client.query(
       `UPDATE orphan_pool SET status = 'ready_to_place', upgraded_at = NOW() WHERE user_id = $1`,
@@ -12044,35 +12063,17 @@ async function createGhostSlotForReferral(userId, referrerId) {
 
     // Find referrer's affiliate record
     const referrerAff = await pool.query(
-      `SELECT id, affiliate_level FROM affiliates WHERE user_id = $1 AND status != 'revoked'`,
+      `SELECT id, affiliate_level FROM affiliates WHERE user_id = $1 AND status IS DISTINCT FROM 'revoked'`,
       [referrerId]
     );
     if (referrerAff.rows.length === 0) {
-      // Referrer isn't an affiliate — add to orphan pool instead
-      await pool.query(
-        `INSERT INTO orphan_pool (user_id, status, created_at) VALUES ($1, 'waiting_upgrade', NOW()) ON CONFLICT (user_id) DO NOTHING`,
-        [userId]
-      );
+      // The shared registration router creates the referrer's affiliate profile.
+      await require('./modules/mod_affiliate/orphan-router').routeOrphanUser(pool, { newUserId: userId });
       return;
     }
 
     const referrerAffiliate = referrerAff.rows[0];
     const ghostLevel = (referrerAffiliate.affiliate_level || 1) + 1;
-
-    // Check if referrer is at 4x5 phase capacity — ghost slots count toward width
-    const referrerPhase = referrerAffiliate.current_phase || 1;
-    const referrerMaxWidth = referrerPhase * 4;
-    const referrerCurrentWidth = await getAffiliateFrontLineWidth(referrerAffiliate.id);
-
-    if (referrerCurrentWidth >= referrerMaxWidth) {
-      // Referrer at capacity — ghost goes to orphan pool instead
-      await pool.query(
-        `INSERT INTO orphan_pool (user_id, status, created_at) VALUES ($1, 'waiting_upgrade', NOW()) ON CONFLICT (user_id) DO NOTHING`,
-        [userId]
-      );
-      console.log(`[Ghost] Referrer ${referrerAffiliate.id} at capacity (${referrerCurrentWidth}/${referrerMaxWidth}) → orphan pool`);
-      return;
-    }
 
     const userResult = await pool.query('SELECT email FROM users WHERE id = $1', [userId]);
     if (userResult.rows.length === 0) return;
@@ -12378,7 +12379,11 @@ app.post('/api/affiliate/join', async (req, res) => {
 
     // Prefer lean ensure when fat affiliate columns are absent
     const affCols = await getTableColumns(pool, 'affiliates');
-    const leanOnly = !affCols.has('email') || !affCols.has('referral_code');
+    const leanOnly = [
+      'email', 'referral_code', 'parent_affiliate_id', 'affiliate_level', 'placement_method',
+      'enrollment_type', 'enroller_id', 'is_legacy_placement', 'leg_position', 'enrolled_at',
+      'beta_invites_remaining', 'personal_recruit_count'
+    ].some((column) => !affCols.has(column));
     if (leanOnly) {
       const lean = await ensureLeanAffiliate(pool, {
         id: user.id,
@@ -13759,6 +13764,13 @@ async function buildReferralUplineChain(client, startUserId, company, production
       ).userId;
     }
 
+    if (productionSource && !isAdminIncomeBlockedUser(ancestor)) {
+      const existingAffiliate = await client.query('SELECT 1 FROM affiliates WHERE user_id = $1 LIMIT 1', [ancestor.id]);
+      if (!existingAffiliate.rows.length) {
+        await require('./modules/mod_affiliate/orphan-router').affiliateForReferrer(client, ancestor.id);
+      }
+    }
+
     const affiliateResult = await client.query(
       `SELECT a.id,
               (to_jsonb(a)->>'is_ghost_slot')::boolean AS is_ghost_slot,
@@ -14109,10 +14121,11 @@ async function processCommission(subscriptionId, isRenewal = false, verifiedPaym
           startUserId = startAff.rows[0]?.user_id || null;
         }
 
+        // A saved member referral takes precedence over an earlier company tree placement.
         const isCompanyOrigin =
           (!referredByUserId && !referredByAffiliateId) ||
           (company.userId != null && referredByUserId === company.userId) ||
-          (company.affiliateId != null && referredByAffiliateId === company.affiliateId) ||
+          (!referredByUserId && company.affiliateId != null && referredByAffiliateId === company.affiliateId) ||
           !startUserId;
 
         let chain;

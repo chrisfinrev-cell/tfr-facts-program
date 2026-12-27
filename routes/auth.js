@@ -1025,54 +1025,50 @@ router.post('/signup', async (req, res) => {
       const adminBetaSeat = !!(
         pendingInviteCode ||
         founderCode ||
+        primeHundredCode ||
         claimedMeta.pool === 'admin' ||
         claimedMeta.pool === 'founder'
       );
       if (effectiveRefCode && effectiveRefCode.trim() && !isCreatorEmail && !adminBetaSeat) {
+        await client.query('SAVEPOINT signup_referral');
         try {
           const refOwner = await client.query(
-            'SELECT id, email, is_admin, is_creator FROM users WHERE referral_code = $1',
+            `SELECT id, email, is_admin, is_creator FROM users u
+              WHERE UPPER(referral_code) = $1 OR UPPER(to_jsonb(u)->>'affiliate_code') = $1
+              ORDER BY CASE WHEN UPPER(referral_code) = $1 THEN 0 ELSE 1 END, id
+              LIMIT 1`,
             [effectiveRefCode.trim().toUpperCase()]
           );
           if (refOwner.rows.length > 0 && !isAdminIncomeBlockedUser(refOwner.rows[0])) {
             signupReferrerId = refOwner.rows[0].id;
             if (signupReferrerId !== userId) {
-              // ── Beta Phase Invite Taper ──────────────────────────────────────
-              // Check the referrer's affiliate invite quota (5-4-3-2-1 by tier).
-              // If they've used all their invites (beta_invites_remaining = 0),
-              // the new user goes to the orphan pool instead of being linked.
-              // NULL = unlimited (Company / Tier 0 / master node).
+              // Link every permitted referral and update the referrer's invite counter.
+              await client.query('SAVEPOINT signup_referral_quota');
               try {
                 const refAff = await client.query(
-                  `SELECT id, beta_invites_remaining
-                   FROM affiliates
-                   WHERE user_id = $1 AND status != 'revoked'
-                   LIMIT 1`,
+                  `SELECT a.id, (to_jsonb(a)->>'beta_invites_remaining')::integer AS beta_invites_remaining
+                   FROM affiliates a
+                   WHERE a.user_id = $1 AND a.status IS DISTINCT FROM 'revoked'
+                   LIMIT 1
+                   FOR UPDATE`,
                   [signupReferrerId]
                 );
                 if (refAff.rows.length > 0) {
                   const { id: affId, beta_invites_remaining } = refAff.rows[0];
-                  if (beta_invites_remaining !== null && beta_invites_remaining <= 0) {
-                    // Quota exhausted — decouple from this referrer; user goes to orphan pool
-                    console.log(`[InviteTaper] Referrer affiliate #${affId} has no invites left — orphan-pooling new user ${userId}`);
-                    signupReferrerId = null;
-                  } else {
-                    // Quota OK — link and decrement
+                  // Every referral remains linked to the member whose link was used.
+                  await client.query(
+                    `UPDATE users SET referred_by_user_id = $1, updated_at = NOW()
+                     WHERE id = $2 AND referred_by_user_id IS NULL`,
+                    [signupReferrerId, userId]
+                  );
+                  if (beta_invites_remaining !== null) {
                     await client.query(
-                      `UPDATE users SET referred_by_user_id = $1, updated_at = NOW()
-                       WHERE id = $2 AND referred_by_user_id IS NULL`,
-                      [signupReferrerId, userId]
+                      `UPDATE affiliates
+                       SET beta_invites_remaining = GREATEST(0, beta_invites_remaining - 1),
+                           updated_at = NOW()
+                       WHERE id = $1`,
+                      [affId]
                     );
-                    if (beta_invites_remaining !== null) {
-                      // Decrement (NULL = unlimited, skip decrement)
-                      await client.query(
-                        `UPDATE affiliates
-                         SET beta_invites_remaining = GREATEST(0, beta_invites_remaining - 1),
-                             updated_at = NOW()
-                         WHERE id = $1`,
-                        [affId]
-                      );
-                    }
                   }
                 } else {
                   // Referrer is not an affiliate — still link the user (no quota to check)
@@ -1082,7 +1078,9 @@ router.post('/signup', async (req, res) => {
                     [signupReferrerId, userId]
                   );
                 }
+                await client.query('RELEASE SAVEPOINT signup_referral_quota');
               } catch (taperErr) {
+                await client.query('ROLLBACK TO SAVEPOINT signup_referral_quota');
                 console.error('[InviteTaper] quota check error (non-fatal):', taperErr.message);
                 // Fall through — still link the user if quota check fails
                 await client.query(
@@ -1090,10 +1088,15 @@ router.post('/signup', async (req, res) => {
                    WHERE id = $2 AND referred_by_user_id IS NULL`,
                   [signupReferrerId, userId]
                 );
+                await client.query('RELEASE SAVEPOINT signup_referral_quota');
               }
             }
           }
+          await client.query('RELEASE SAVEPOINT signup_referral');
         } catch (refErr) {
+          await client.query('ROLLBACK TO SAVEPOINT signup_referral');
+          await client.query('RELEASE SAVEPOINT signup_referral');
+          signupReferrerId = null;
           console.error('[Signup] Failed to set referred_by_user_id:', refErr.message);
           // Non-fatal
         }
@@ -1122,7 +1125,10 @@ router.post('/signup', async (req, res) => {
         }
       }
 
-      await client.query('COMMIT');
+      const committed = await client.query('COMMIT');
+      if (committed && committed.command === 'ROLLBACK') {
+        throw new Error('Signup transaction was rolled back');
+      }
 
       // ─── Ghost Slot / Orphan Pool ─────────────────────────────────────────
       // After signup: place free users in tree or holding tank (non-fatal, async)

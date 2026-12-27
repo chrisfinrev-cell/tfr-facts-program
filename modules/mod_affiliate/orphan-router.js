@@ -1,9 +1,10 @@
 /**
  * 10-Tier Orphan User Split Engine
  *
- * When a new FACTS user registers with an affiliate ref, this decides whether
- * the placement stays with the affiliate or routes to COMPANY_ROOT based on
- * how many orphans that affiliate has already been assigned.
+ * Every referred user stays with the member whose affiliate link they used.
+ * Users who register without an affiliate link share one organic sequence:
+ * the company receives the first 50, then splits organic users with the orphan pool.
+ * Company personal invites always go to the company.
  *
  * Split is company:field. Cycle size = company slots + field slots.
  * Within a cycle, the last slot (pos % cycleSize === 0) goes to company.
@@ -77,31 +78,141 @@ async function resolveAffiliateId(client, { affiliateId, refCode }) {
   }
   if (!refCode) return null;
   const code = String(refCode).trim();
-  if (!code) return null;
+  if (!code || /^FIN-REV-/i.test(code)) return null;
 
   const byAffCode = await client.query(
-    `SELECT id FROM affiliates WHERE referral_code = $1 LIMIT 1`,
+    `SELECT id FROM affiliates WHERE UPPER(referral_code) = UPPER($1) LIMIT 1`,
     [code]
-  ).catch(() => ({ rows: [] }));
+  );
   if (byAffCode.rows[0]) return byAffCode.rows[0].id;
 
-  const byUserCode = await client.query(
-    `SELECT a.id
-       FROM affiliates a
-       JOIN users u ON u.id = a.user_id
-      WHERE u.referral_code = $1
-      LIMIT 1`,
-    [code]
-  ).catch(() => ({ rows: [] }));
-  return byUserCode.rows[0] ? byUserCode.rows[0].id : null;
+  const user = await findUserByCode(client, code);
+  if (user) {
+    const affiliate = await affiliateForReferrer(client, user.id);
+    return affiliate ? affiliate.id : null;
+  }
+  return null;
 }
 
-/**
- * Registration handler. Never throws to the caller — logs and returns null on failure.
- *
- * @param {import('pg').Pool|import('pg').PoolClient} pool
- * @param {{ newUserId: number, affiliateId?: number, refCode?: string }} args
- */
+async function findUserByCode(client, code) {
+  if (!code || /^FIN-REV-/i.test(String(code).trim())) return null;
+  const result = await client.query(
+    `SELECT id FROM users u
+      WHERE UPPER(to_jsonb(u)->>'referral_code') = UPPER($1)
+         OR UPPER(to_jsonb(u)->>'affiliate_code') = UPPER($1)
+      ORDER BY CASE WHEN UPPER(to_jsonb(u)->>'referral_code') = UPPER($1) THEN 0 ELSE 1 END, id
+      LIMIT 1`,
+    [String(code).trim()]
+  );
+  return result.rows[0] || null;
+}
+
+// Every eligible member keeps referrals made through their own link, including
+// members who have not opened the affiliate dashboard and created a profile yet.
+async function affiliateForReferrer(client, userId) {
+  await client.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [userId]);
+  const existing = await client.query(
+    `SELECT * FROM affiliates WHERE user_id = $1
+      ORDER BY CASE WHEN status IS DISTINCT FROM 'revoked' THEN 0 ELSE 1 END, id LIMIT 1`,
+    [userId]
+  );
+  if (existing.rows[0]) {
+    return existing.rows[0].status === 'revoked' ? null : existing.rows[0];
+  }
+  const user = (await client.query('SELECT to_jsonb(u) AS data FROM users u WHERE id = $1', [userId])).rows[0]?.data;
+  if (!user) return null;
+  const { isAdminIncomeBlockedUser } = require('../../config/adminIncomePolicy');
+  if (isAdminIncomeBlockedUser(user)) return null;
+  return require('../../lib/affiliateWorkspace').ensureLeanAffiliate(client, user);
+}
+
+function isCompanyInvite(user) {
+  const meta = require('../../lib/disclosureBadges').readMeta(user.invite_metadata);
+  return meta.pool === 'founder' || meta.pool === 'admin'
+    || !!(meta.reactAffiliatePlacement && meta.reactAffiliatePlacement.adminBetaSeat);
+}
+
+async function findOrphanRecipient(client, newUserId, companyRootId) {
+  // Existing merit gate: active, certified affiliates with an open gift slot,
+  // receiving at most three company gifts.
+  const result = await client.query(
+    `SELECT to_jsonb(a) AS a, to_jsonb(u) AS u
+       FROM affiliates a
+       JOIN users u ON u.id = a.user_id
+      WHERE a.id <> $1 AND a.user_id <> $2
+        AND a.status = 'active'
+        AND COALESCE(a.is_master_node, false) = false
+        AND COALESCE((to_jsonb(a)->>'is_ghost_slot')::boolean, false) = false
+      ORDER BY a.id`,
+    [companyRootId, newUserId]
+  );
+  const { isAdminIncomeBlockedUser } = require('../../config/adminIncomePolicy');
+  const candidates = result.rows.filter(({ a, u }) =>
+    a.orphan_placement_eligible === true
+    && (u.is_facts_certified === true || a.is_facts_certified === true)
+    && a.next_orphan_slot != null
+    && a.orphan_waiting_since != null
+    && Number(a.company_gifts_received || 0) < 3
+    && (Number(a.next_orphan_slot) !== 5 || Number(a.personal_recruit_count || 0) >= 3)
+    && !isAdminIncomeBlockedUser(u)
+  );
+  candidates.sort((x, y) => new Date(x.a.orphan_waiting_since) - new Date(y.a.orphan_waiting_since));
+  if (candidates.length) return candidates[0].a;
+
+  // Production uses the registration split engine and may not have the legacy
+  // merit-queue columns. Distribute pooled users among active affiliates there.
+  const legacyQueue = await client.query(
+    `SELECT 1 FROM pg_attribute
+      WHERE attrelid = to_regclass('affiliates')
+        AND attname = 'next_orphan_slot' AND NOT attisdropped`
+  );
+  if (legacyQueue.rows.length) return null;
+
+  const received = await client.query(
+    `SELECT assigned_to_id, COUNT(*)::int AS count
+       FROM orphan_assignment_events
+      WHERE destination = 'orphan_pool' AND assigned_to_id <> affiliate_id
+      GROUP BY assigned_to_id`
+  );
+  const counts = new Map(received.rows.map((r) => [String(r.assigned_to_id), r.count]));
+  const eligible = [];
+  for (const { a, u } of result.rows) {
+    if (a.orphan_placement_eligible === false || isAdminIncomeBlockedUser(u)) continue;
+    if (a.heartbeat_status === 'forfeited') continue;
+    if ((counts.get(String(a.id)) || 0) >= 3) continue;
+    eligible.push(a);
+  }
+  eligible.sort((x, y) =>
+    (counts.get(String(x.id)) || 0) - (counts.get(String(y.id)) || 0) || Number(x.id) - Number(y.id)
+  );
+  return eligible[0] || null;
+}
+
+async function setOrphanPool(client, userId, status, recipientId = null) {
+  const present = await client.query("SELECT to_regclass('orphan_pool') IS NOT NULL AS present");
+  if (!present.rows[0].present) return;
+  await client.query(
+    `INSERT INTO orphan_pool (user_id, status, created_at)
+     VALUES ($1, $2, NOW())
+     ON CONFLICT (user_id) DO UPDATE SET status = EXCLUDED.status`,
+    [userId, status]
+  );
+  if (recipientId != null) {
+    const cols = await client.query(
+      `SELECT attname FROM pg_attribute
+        WHERE attrelid = to_regclass('orphan_pool') AND attnum > 0 AND NOT attisdropped`
+    );
+    const names = new Set(cols.rows.map((r) => r.attname));
+    if (names.has('placement_affiliate_id') && names.has('placed_at')) {
+      await client.query(
+        `UPDATE orphan_pool SET placement_affiliate_id = $2, placed_at = NOW() WHERE user_id = $1`,
+        [userId, recipientId]
+      );
+    }
+  }
+}
+
+// Registration handler. Never throws to the caller — logs and returns null on failure.
 async function routeOrphanUser(pool, args) {
   const newUserId = parseInt(args && args.newUserId, 10);
   if (!Number.isInteger(newUserId) || newUserId <= 0) {
@@ -112,7 +223,12 @@ async function routeOrphanUser(pool, args) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await client.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [newUserId]);
+    const userResult = await client.query('SELECT to_jsonb(u) AS data FROM users u WHERE id = $1 FOR UPDATE', [newUserId]);
+    const user = userResult.rows[0] && userResult.rows[0].data;
+    if (!user) {
+      await client.query('ROLLBACK');
+      return null;
+    }
 
     const prior = await client.query(
       `SELECT affiliate_id, new_user_id, assigned_to_id, tier_level, destination, split_label, next_index
@@ -121,7 +237,7 @@ async function routeOrphanUser(pool, args) {
         ORDER BY id ASC
         LIMIT 1`,
       [newUserId]
-    ).catch(() => ({ rows: [] }));
+    );
     if (prior.rows[0]) {
       await client.query('ROLLBACK');
       const row = prior.rows[0];
@@ -144,69 +260,150 @@ async function routeOrphanUser(pool, args) {
       return null;
     }
 
-    const affiliateId = await resolveAffiliateId(client, {
-      affiliateId: args.affiliateId,
-      refCode: args.refCode
-    });
+    const { isAdminIncomeBlockedUser } = require('../../config/adminIncomePolicy');
+    const meta = require('../../lib/disclosureBadges').readMeta(user.invite_metadata);
+    const companyInvite = isCompanyInvite(user);
+    let affiliateId = null;
+    let companyOwned = companyInvite;
 
-    // No referring affiliate → 100% company (treat as tier-1 company keep)
-    if (!affiliateId || affiliateId === companyRootId) {
-      const event = {
+    const savedReferrer = user.referred_by_user_id || user.referrer_id || null;
+    if (!companyInvite && savedReferrer && String(savedReferrer) !== String(newUserId)) {
+      const referrer = (await client.query(
+        'SELECT to_jsonb(u) AS data FROM users u WHERE id = $1', [savedReferrer]
+      )).rows[0]?.data;
+      if (referrer && isAdminIncomeBlockedUser(referrer)) {
+        companyOwned = true;
+      } else if (referrer) {
+        const affiliate = await affiliateForReferrer(client, referrer.id);
+        affiliateId = affiliate ? affiliate.id : null;
+      }
+    } else if (!companyInvite && !meta.reactAffiliatePlacement) {
+      affiliateId = await resolveAffiliateId(client, {
+        affiliateId: args.affiliateId,
+        refCode: args.refCode
+      });
+      if (affiliateId) {
+        const owner = (await client.query(
+          `SELECT a.id, to_jsonb(u) AS data
+             FROM affiliates a LEFT JOIN users u ON u.id = a.user_id
+            WHERE a.id = $1`,
+          [affiliateId]
+        )).rows[0];
+        if (owner && owner.data) {
+          if (String(owner.data.id) === String(newUserId)) {
+            affiliateId = null;
+          } else if (isAdminIncomeBlockedUser(owner.data)) {
+            companyOwned = true;
+            affiliateId = null;
+          } else {
+            // Persist attribution for registration flows that only pass the link.
+            await client.query(
+              `UPDATE users SET referred_by_user_id = COALESCE(referred_by_user_id, $2) WHERE id = $1`,
+              [newUserId, owner.data.id]
+            );
+          }
+        }
+      }
+    }
+
+    let event;
+    if (!companyOwned && affiliateId && String(affiliateId) !== String(companyRootId)) {
+      const locked = await client.query(
+        `SELECT id, COALESCE(orphans_assigned_count, 0)::INTEGER AS orphans_assigned_count
+           FROM affiliates WHERE id = $1 FOR UPDATE`,
+        [affiliateId]
+      );
+      if (!locked.rows[0]) {
+        await client.query('ROLLBACK');
+        return null;
+      }
+      const nextIndex = locked.rows[0].orphans_assigned_count + 1;
+      await client.query(
+        `UPDATE affiliates SET orphans_assigned_count = $1, updated_at = NOW() WHERE id = $2`,
+        [affiliateId, nextIndex]
+      );
+      event = {
+        affiliateId,
+        newUserId,
+        assignedToId: affiliateId,
+        tierLevel: 1,
+        destination: 'affiliate',
+        nextIndex,
+        splitLabel: '0:1'
+      };
+      await persistAssignment(client, event);
+      const poolTable = await client.query("SELECT to_regclass('orphan_pool') IS NOT NULL AS present");
+      if (poolTable.rows[0].present) {
+        await client.query(
+          `DELETE FROM orphan_pool WHERE user_id = $1 AND status = 'waiting_upgrade'`,
+          [newUserId]
+        );
+      }
+    } else if (companyOwned || (affiliateId && String(affiliateId) === String(companyRootId))) {
+      event = {
         affiliateId: companyRootId,
         newUserId,
         assignedToId: companyRootId,
         tierLevel: 1,
         destination: 'company',
         nextIndex: null,
-        splitLabel: '1:0'
+        splitLabel: 'company'
       };
-      await persistAssignment(client, event, { incrementAffiliate: false });
-      await client.query('COMMIT');
-      console.log('[routeOrphanUser]', JSON.stringify({ ...event, timestamp: new Date().toISOString() }));
-      return event;
+      await persistAssignment(client, event);
+      await setOrphanPool(client, newUserId, 'corp_placed');
+    } else {
+      // One shared sequence for all non-affiliated signups.
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('facts-organic-affiliate-placement'))");
+      const count = await client.query(
+        `SELECT COALESCE(MAX(next_index), 0)::int AS count
+           FROM orphan_assignment_events
+          WHERE affiliate_id = $1
+            AND destination IN ('company', 'orphan_pool')
+            AND next_index IS NOT NULL`,
+        [companyRootId]
+      );
+      const nextIndex = count.rows[0].count + 1;
+      const placement = decidePlacement(nextIndex, null, companyRootId);
+      if (nextIndex <= 50 || placement.destination === 'company') {
+        event = {
+          affiliateId: companyRootId,
+          newUserId,
+          assignedToId: companyRootId,
+          tierLevel: placement.tierLevel,
+          destination: 'company',
+          nextIndex,
+          splitLabel: placement.splitLabel
+        };
+        await persistAssignment(client, event);
+        await setOrphanPool(client, newUserId, 'corp_placed');
+      } else {
+        const recipient = await findOrphanRecipient(client, newUserId, companyRootId);
+        event = {
+          affiliateId: companyRootId,
+          newUserId,
+          assignedToId: recipient ? recipient.id : companyRootId,
+          tierLevel: placement.tierLevel,
+          destination: 'orphan_pool',
+          nextIndex,
+          splitLabel: placement.splitLabel
+        };
+        await persistAssignment(client, event);
+        await setOrphanPool(
+          client, newUserId,
+          recipient ? 'placed' : 'waiting_upgrade',
+          recipient ? recipient.id : null
+        );
+        if (recipient) {
+          await client.query(
+            `UPDATE users SET referred_by_user_id = COALESCE(referred_by_user_id, $2) WHERE id = $1`,
+            [newUserId, recipient.user_id]
+          );
+        }
+      }
     }
 
-    const locked = await client.query(
-      `SELECT id, COALESCE(orphans_assigned_count, 0)::INTEGER AS orphans_assigned_count
-         FROM affiliates
-        WHERE id = $1
-        FOR UPDATE`,
-      [affiliateId]
-    );
-    if (!locked.rows[0]) {
-      await client.query('ROLLBACK');
-      return null;
-    }
-
-    const nextIndex = locked.rows[0].orphans_assigned_count + 1;
-    const placement = decidePlacement(nextIndex, affiliateId, companyRootId);
-
-    await client.query(
-      `UPDATE affiliates
-          SET orphans_assigned_count = $1,
-              updated_at = NOW()
-        WHERE id = $2`,
-      [nextIndex, affiliateId]
-    );
-
-    const event = {
-      affiliateId,
-      newUserId,
-      assignedToId: placement.assignedToId,
-      tierLevel: placement.tierLevel,
-      destination: placement.destination,
-      nextIndex,
-      splitLabel: placement.splitLabel
-    };
-
-    await persistAssignment(client, event, { incrementAffiliate: false });
     await client.query('COMMIT');
-
-    console.log('[routeOrphanUser]', JSON.stringify({
-      ...event,
-      cycleSize: placement.cycleSize,
-      timestamp: new Date().toISOString()
-    }));
+    console.log('[routeOrphanUser]', JSON.stringify({ ...event, timestamp: new Date().toISOString() }));
     return event;
   } catch (err) {
     try { await client.query('ROLLBACK'); } catch (_) { /* ignore */ }
@@ -233,37 +430,42 @@ async function persistAssignment(client, event, _opts) {
     ]
   );
 
+  const waiting = event.destination === 'orphan_pool'
+    && String(event.assignedToId) === String(event.affiliateId);
   await client.query(
     `UPDATE users SET referred_by_affiliate_id = $1 WHERE id = $2`,
-    [event.assignedToId, event.newUserId]
-  ).catch(() => {});
+    [waiting ? null : event.assignedToId, event.newUserId]
+  );
 
-  await placeAffiliateChild(client, event);
+  await placeAffiliateChild(client, { ...event, waiting });
 }
 
 async function placeAffiliateChild(client, event) {
   const user = await client.query(
     `SELECT id, email, referral_code FROM users WHERE id = $1`,
     [event.newUserId]
-  ).catch(() => ({ rows: [] }));
+  );
   const email = user.rows[0] && user.rows[0].email;
   if (!email) return;
 
+  const parentId = event.waiting ? null : event.assignedToId;
+  const method = event.destination === 'affiliate' ? 'ghost'
+    : event.destination === 'orphan_pool' ? 'orphan' : 'orphan_split';
   const existing = await client.query(
     `SELECT id FROM affiliates WHERE user_id = $1 LIMIT 1`,
     [event.newUserId]
-  ).catch(() => ({ rows: [] }));
+  );
 
   if (existing.rows[0]) {
     await client.query(
       `UPDATE affiliates
           SET parent_affiliate_id = $1,
-              placement_method = 'orphan_split',
+              placement_method = $3,
               updated_at = NOW()
         WHERE user_id = $2
-          AND (parent_affiliate_id IS NULL OR parent_affiliate_id <> $1)`,
-      [event.assignedToId, event.newUserId]
-    ).catch(() => {});
+          AND parent_affiliate_id IS DISTINCT FROM $1`,
+      [parentId, event.newUserId, method]
+    );
     return;
   }
 
@@ -271,18 +473,49 @@ async function placeAffiliateChild(client, event) {
     `INSERT INTO affiliates
        (user_id, email, referral_code, status, parent_affiliate_id, affiliate_level,
         placement_method, is_ghost_slot, created_at, updated_at)
-     VALUES ($1, $2, $3, 'active', $4, 1, 'orphan_split', false, NOW(), NOW())`,
-    [event.newUserId, email, user.rows[0].referral_code || null, event.assignedToId]
-  ).catch((err) => {
-    console.warn('[routeOrphanUser] affiliate insert skipped:', err.message);
-  });
+     VALUES ($1, $2, $3, 'active', $4, 1, $5, $6, NOW(), NOW())`,
+    [event.newUserId, email, user.rows[0].referral_code || null, parentId, method, false]
+  );
+}
+
+async function upgradePooledOrphan(client, userId) {
+  const companyRootId = await resolveCompanyRootId(client);
+  const recipient = companyRootId ? await findOrphanRecipient(client, userId, companyRootId) : null;
+  if (!recipient) {
+    await client.query(
+      `UPDATE orphan_pool SET status = 'ready_to_place', upgraded_at = NOW() WHERE user_id = $1`,
+      [userId]
+    );
+    return;
+  }
+  await client.query(
+    `UPDATE affiliates
+        SET parent_affiliate_id = $2, placement_method = 'orphan', updated_at = NOW()
+      WHERE user_id = $1`,
+    [userId, recipient.id]
+  );
+  await client.query(
+    `UPDATE users
+        SET referred_by_user_id = COALESCE(referred_by_user_id, $2),
+            referred_by_affiliate_id = $3
+      WHERE id = $1`,
+    [userId, recipient.user_id, recipient.id]
+  );
+  await client.query(
+    `UPDATE orphan_assignment_events SET assigned_to_id = $2 WHERE new_user_id = $1`,
+    [userId, recipient.id]
+  );
+  await setOrphanPool(client, userId, 'placed', recipient.id);
+  await client.query('UPDATE orphan_pool SET upgraded_at = NOW() WHERE user_id = $1', [userId]);
 }
 
 module.exports = {
+  upgradePooledOrphan,
   ORPHAN_TIERS,
   getTierForCount,
   assignsToCompany,
   decidePlacement,
   resolveCompanyRootId,
+  affiliateForReferrer,
   routeOrphanUser
 };
