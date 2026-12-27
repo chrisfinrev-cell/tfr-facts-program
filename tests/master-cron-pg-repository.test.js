@@ -138,13 +138,27 @@ describe('createMasterCronPgRepository', () => {
   });
 
   describe('recordStrikeAndForfeitCommissions', () => {
-    it('permanently revokes subscription waiver at strike 3 and forfeits clearing commissions', async () => {
-      const { pool, client } = createMockPool(() => ({
-        rowCount: 1,
-        rows: []
-      }));
-      const repo = createMasterCronPgRepository(pool, dispatcher);
+    function strikePool(currentStrikes, duplicate = false) {
+      return createMockPool((sql) => {
+        if (sql.includes('SELECT strike_count, has_subscription_waiver')) {
+          return {
+            rowCount: 1,
+            rows: [{ strike_count: currentStrikes, has_subscription_waiver: true }]
+          };
+        }
+        if (sql.includes('INSERT INTO user_strike_logs')) {
+          return duplicate
+            ? { rowCount: 0, rows: [] }
+            : { rowCount: 1, rows: [{ id: 'strike-1' }] };
+        }
+        return { rowCount: 1, rows: [] };
+      });
+    }
 
+    it('permanently revokes subscription waiver at strike 3 and forfeits clearing commissions', async () => {
+      const { pool, client } = strikePool(2);
+
+      const repo = createMasterCronPgRepository(pool, dispatcher);
       await repo.recordStrikeAndForfeitCommissions({
         userId: '303',
         collectionMonth: '2026-11',
@@ -155,11 +169,15 @@ describe('createMasterCronPgRepository', () => {
       expect(client.query).toHaveBeenCalledWith('BEGIN');
       expect(client.query).toHaveBeenCalledWith(
         expect.stringContaining('INSERT INTO user_strike_logs'),
-        ['303', '2026-11', 3, true]
+        ['303', '2026-11', 3, true, 'MISSED_7TH_AUDIT_DEADLINE']
       );
       expect(client.query).toHaveBeenCalledWith(
         expect.stringContaining('waiver_revoked_permanently = CASE'),
         ['303', 3, true]
+      );
+      expect(client.query).toHaveBeenCalledWith(
+        expect.stringContaining('UPDATE users SET subscription_waived = FALSE'),
+        ['303']
       );
       expect(client.query).toHaveBeenCalledWith(
         expect.stringContaining("status = 'FORFEITED'"),
@@ -169,11 +187,8 @@ describe('createMasterCronPgRepository', () => {
       expect(client.release).toHaveBeenCalledTimes(1);
     });
 
-    it('records strike 2 without permanently revoking waiver when revokeWaiverPermanently is false', async () => {
-      const { pool, client } = createMockPool(() => ({
-        rowCount: 1,
-        rows: []
-      }));
+    it('records strike 2 without permanently revoking waiver', async () => {
+      const { pool, client } = strikePool(1);
       const repo = createMasterCronPgRepository(pool, dispatcher);
 
       await repo.recordStrikeAndForfeitCommissions({
@@ -185,13 +200,43 @@ describe('createMasterCronPgRepository', () => {
 
       expect(client.query).toHaveBeenCalledWith(
         expect.stringContaining('INSERT INTO user_strike_logs'),
-        ['304', '2026-11', 2, false]
+        ['304', '2026-11', 2, false, 'MISSED_7TH_AUDIT_DEADLINE']
       );
       expect(client.query).toHaveBeenCalledWith(
         expect.stringContaining('waiver_revoked_permanently = CASE'),
         ['304', 2, false]
       );
       expect(client.query).toHaveBeenCalledWith('COMMIT');
+    });
+
+    it('stops without changing governance or commissions when the strike already exists', async () => {
+      const { pool, client } = strikePool(2, true);
+      const repo = createMasterCronPgRepository(pool, dispatcher);
+      const result = await repo.recordStrikeAndForfeitCommissions({
+        userId: '305',
+        collectionMonth: '2026-11',
+        newStrikeCount: 3,
+        revokeWaiverPermanently: true
+      });
+      expect(result).toEqual({ recorded: false });
+      expect(client.query.mock.calls.some(([sql]) => /^\s*UPDATE/.test(sql))).toBe(false);
+      expect(client.query).toHaveBeenCalledWith('COMMIT');
+    });
+
+    it('recomputes the strike count from the locked governance profile', async () => {
+      const { pool } = strikePool(2);
+      const repo = createMasterCronPgRepository(pool, dispatcher);
+      const result = await repo.recordStrikeAndForfeitCommissions({
+        userId: '306',
+        collectionMonth: '2026-11',
+        newStrikeCount: 1,
+        revokeWaiverPermanently: false
+      });
+      expect(result).toEqual({
+        recorded: true,
+        newStrikeCount: 3,
+        revokeWaiverPermanently: true
+      });
     });
   });
 });

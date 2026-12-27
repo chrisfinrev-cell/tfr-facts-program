@@ -8,6 +8,52 @@
 
 const AUTO_MODE_UTILITY_FEE_CENTS = 1000; // $10.00
 
+// The caller must hold a row lock on the user's governance profile.
+async function insertStrike(client, governance, { userId, collectionMonth, reason }) {
+  const newStrikeCount = (Number(governance.strike_count) || 0) + 1;
+  const revokeWaiverPermanently = newStrikeCount >= 3 && !!governance.has_subscription_waiver;
+  const inserted = await client.query(
+    `
+    INSERT INTO user_strike_logs (
+      user_id,
+      collection_month,
+      strike_number,
+      reason,
+      revoked_waiver_permanently
+    )
+    VALUES ($1, $2, $3, $5, $4)
+    ON CONFLICT (user_id, collection_month) DO NOTHING
+    RETURNING id
+    `,
+    [userId, collectionMonth, newStrikeCount, revokeWaiverPermanently, reason]
+  );
+  if (!inserted.rows.length) return { recorded: false };
+
+  await client.query(
+    `
+    UPDATE user_governance_profiles
+    SET
+      strike_count = $2,
+      has_subscription_waiver = CASE WHEN $3 THEN FALSE ELSE has_subscription_waiver END,
+      waiver_revoked_permanently = CASE WHEN $3 THEN TRUE ELSE waiver_revoked_permanently END,
+      waiver_revoked_at_utc = CASE
+        WHEN $3 AND waiver_revoked_at_utc IS NULL THEN NOW()
+        ELSE waiver_revoked_at_utc
+      END,
+      updated_at_utc = NOW()
+    WHERE user_id = $1
+    `,
+    [userId, newStrikeCount, revokeWaiverPermanently]
+  );
+  if (revokeWaiverPermanently) {
+    await client.query(
+      `UPDATE users SET subscription_waived = FALSE WHERE id = $1`,
+      [userId]
+    );
+  }
+  return { recorded: true, newStrikeCount, revokeWaiverPermanently };
+}
+
 /**
  * @param {import('pg').Pool} pool
  * @param {import('./payout-batch-dispatcher').PayoutBatchDispatcher} dispatcher
@@ -30,6 +76,8 @@ function createMasterCronPgRepository(pool, dispatcher) {
   }
 
   return {
+    monthly: require('./master-cron-monthly-repository').createMonthlyRepository(insertStrike),
+
     /**
      * Enforces the hard 1st-of-next-month backlog cutoff for users who took a 30-day hiatus.
      */
@@ -63,10 +111,16 @@ function createMasterCronPgRepository(pool, dispatcher) {
             [row.hiatus_id]
           );
 
-          const nextStrikes = Number(row.strike_count) + 1;
-          const revokeWaiver = !!row.has_subscription_waiver && nextStrikes >= 3;
+          const governance = (await client.query(
+            `SELECT strike_count, has_subscription_waiver
+               FROM user_governance_profiles WHERE user_id = $1 FOR UPDATE`,
+            [row.user_id]
+          )).rows[0];
+          if (!governance) continue;
+          const nextStrikes = (Number(governance.strike_count) || 0) + 1;
+          const revokeWaiver = !!governance.has_subscription_waiver && nextStrikes >= 3;
 
-          await client.query(
+          const inserted = await client.query(
             `
             INSERT INTO user_strike_logs (
               user_id,
@@ -77,9 +131,11 @@ function createMasterCronPgRepository(pool, dispatcher) {
             )
             VALUES ($1, $2, $3, 'MISSED_HIATUS_1ST_BACKLOG_CUTOFF', $4)
             ON CONFLICT (user_id, collection_month) DO NOTHING
+            RETURNING id
             `,
-            [row.user_id, row.target_audit_month, nextStrikes, revokeWaiver]
+            [row.user_id, require('./master-cron-monthly-repository').shiftMonth(row.target_audit_month, -1), nextStrikes, revokeWaiver]
           );
+          if (!inserted.rows.length) continue;
 
           const governanceUpdate = await client.query(
             `
@@ -113,9 +169,11 @@ function createMasterCronPgRepository(pool, dispatcher) {
               forfeited_at_utc = NOW(),
               updated_at_utc = NOW()
             WHERE recipient_user_id = $1
+              AND collection_month = $2
+              AND is_company_recipient = FALSE
               AND status IN ('CLEARING', 'PENDING_HIATUS_RECONCILIATION')
             `,
-            [row.user_id]
+            [row.user_id, require('./master-cron-monthly-repository').shiftMonth(row.target_audit_month, -1)]
           );
 
           defaultedUsers++;
@@ -232,6 +290,10 @@ function createMasterCronPgRepository(pool, dispatcher) {
               WHERE ah.user_id = am.recipient_user_id
                 AND ah.month_year = am.audit_month
                 AND ah.completed_at IS NOT NULL
+                AND ah.signature_confirmed = TRUE
+                AND ah.completed_at < (
+                  (to_date(am.audit_month || '-08', 'YYYY-MM-DD')::timestamp AT TIME ZONE 'UTC')
+                )
             )
           ) AS reconciled_by_deadline,
           COALESCE(h.status = 'ACTIVE', FALSE) AS has_valid_hiatus,
@@ -289,56 +351,19 @@ function createMasterCronPgRepository(pool, dispatcher) {
     },
 
     async recordStrikeAndForfeitCommissions(params) {
-      await withTransaction(async (client) => {
-        await client.query(
-          `
-          INSERT INTO user_strike_logs (
-            user_id,
-            collection_month,
-            strike_number,
-            reason,
-            revoked_waiver_permanently
-          )
-          VALUES ($1, $2, $3, 'MISSED_7TH_AUDIT_DEADLINE', $4)
-          ON CONFLICT (user_id, collection_month) DO NOTHING
-          `,
-          [
-            params.userId,
-            params.collectionMonth,
-            params.newStrikeCount,
-            params.revokeWaiverPermanently
-          ]
-        );
-
-        const governanceUpdate = await client.query(
-          `
-          UPDATE user_governance_profiles
-          SET
-            strike_count = GREATEST(strike_count, $2),
-            has_subscription_waiver = CASE
-              WHEN $3 THEN FALSE
-              ELSE has_subscription_waiver
-            END,
-            waiver_revoked_permanently = CASE
-              WHEN $3 THEN TRUE
-              ELSE waiver_revoked_permanently
-            END,
-            waiver_revoked_at_utc = CASE
-              WHEN $3 AND waiver_revoked_at_utc IS NULL THEN NOW()
-              ELSE waiver_revoked_at_utc
-            END,
-            updated_at_utc = NOW()
-          WHERE user_id = $1
-          `,
-          [params.userId, params.newStrikeCount, params.revokeWaiverPermanently]
-        );
-
-        if (params.revokeWaiverPermanently && governanceUpdate.rowCount > 0) {
-          await client.query(
-            `UPDATE users SET subscription_waived = FALSE WHERE id = $1`,
-            [params.userId]
-          );
-        }
+      return withTransaction(async (client) => {
+        const governance = (await client.query(
+          `SELECT strike_count, has_subscription_waiver
+             FROM user_governance_profiles WHERE user_id = $1 FOR UPDATE`,
+          [params.userId]
+        )).rows[0];
+        if (!governance) throw new Error('Governance profile not found');
+        const result = await insertStrike(client, governance, {
+          userId: params.userId,
+          collectionMonth: params.collectionMonth,
+          reason: 'MISSED_7TH_AUDIT_DEADLINE'
+        });
+        if (!result.recorded) return result;
 
         await client.query(
           `
@@ -353,6 +378,7 @@ function createMasterCronPgRepository(pool, dispatcher) {
           `,
           [params.userId, params.collectionMonth]
         );
+        return result;
       });
     },
 

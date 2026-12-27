@@ -19,7 +19,12 @@ function createRouter(options = {}) {
     if (!isAuthorized(req)) {
       return res.status(401).json({ success: false, error: 'Unauthorized' });
     }
-    if (req.path !== '/send-reminders' && req.path !== '/daily-backup') {
+    const jobs = {
+      '/send-reminders': 'send-reminders',
+      '/daily-backup': 'daily-backup',
+      '/monthly-reconciliation': 'monthly-reconciliation'
+    };
+    if (!Object.prototype.hasOwnProperty.call(jobs, req.path)) {
       return res.status(404).json({ success: false, error: 'Not found' });
     }
     if (req.method !== 'GET') {
@@ -27,13 +32,15 @@ function createRouter(options = {}) {
       return res.status(405).json({ success: false, error: 'Method not allowed' });
     }
 
-    const job = req.path === '/daily-backup' ? 'daily-backup' : 'send-reminders';
+    const job = jobs[req.path];
     try {
       const dryRun = req.query && Object.prototype.hasOwnProperty.call(req.query, 'dryRun')
         && req.query.dryRun !== 'false';
       const run = job === 'daily-backup'
         ? require('./backup').runBackup
-        : require('./reminders').runReminders;
+        : job === 'monthly-reconciliation'
+          ? require('./monthly').runMonthly
+          : require('./reminders').runReminders;
       const result = await run(getDb(req), {
         dryRun,
         ...(options.now ? { now: options.now } : {})
@@ -83,7 +90,8 @@ module.exports = {
         version: '1.0.0',
         lastMigration: migrated ? 'cron_runs' : null,
         remindersMode: runtime.isLive('CRON_REMINDERS_MODE') ? 'live' : 'dry-run',
-        backupMode: runtime.isLive('CRON_BACKUP_MODE') ? 'live' : 'dry-run'
+        backupMode: runtime.isLive('CRON_BACKUP_MODE') ? 'live' : 'dry-run',
+        monthlyMode: runtime.isLive('CRON_MONTHLY_MODE') ? 'live' : 'dry-run'
       };
     } catch (err) {
       return { module: 'mod_cron', status: 'error', version: '1.0.0', error: runtime.errorCode(err) };

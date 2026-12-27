@@ -64,6 +64,27 @@ To restore, an authorized operator can use the Backup & restore page in the Neon
 
 Run `node --test --test-force-exit scripts/test-cron-backup.js` to test this endpoint with a mocked Neon API.
 
+## Monthly reconciliation and strikes
+
+Vercel calls `GET /api/admin/cron/monthly-reconciliation` daily at 05:00 UTC. The endpoint requires `Authorization: Bearer <CRON_SECRET>` and accepts only GET requests. It defaults to dry-run mode. Only `CRON_MONTHLY_MODE=live` together with `VERCEL_ENV=production` applies changes. `?dryRun=true` and `DRY_RUN=true` force a dry run, and `CRON_JOBS_DISABLED=true` stops the job.
+
+- Enforcement starts with the January 2027 reconciliation window. Earlier months are not processed.
+- Starting on UTC day 1, the job checks overdue hiatus cutoffs. A hiatus for an earlier audit has its own cutoff on the first day of the following month.
+- Starting on UTC day 8, the job audits the previous collection month. Later days in the same month catch up if an earlier run was missed or incomplete. The job does not apply monthly audit strikes during UTC days 1–7.
+- Candidates include users with clearing commissions and signed Founder and Prime 100 members with an active governance waiver, including members without commissions or affiliate records.
+- A reconciliation is complete when `affiliate_heartbeats` contains a signed completion before the deadline, or the user reconciled a hiatus before its deadline. A valid active hiatus defers the audit.
+- Unsigned beta users, admin and personal accounts, deleted accounts, and members who signed or joined after the start of the relevant window are excluded.
+- Each user receives at most one governance strike per collection month. The third strike permanently revokes both `user_governance_profiles.has_subscription_waiver` and `users.subscription_waived`.
+- Strike notices are stored in the email outbox in the same transaction as the strike. Failed notices are retried without repeating the strike. Opening reconciliation emails come only from the reminder endpoint.
+
+The job uses the existing `mod_cron` tables and requires no new migration. It shares the `financial-jobs` lease with other financial cron jobs. It approves or defers reconciliation-dependent commissions and forfeits commissions for a new strike. It does not run billing, deliver payouts, dispatch Auto Mode transfers, or run the separate heartbeat escrow and forfeiture job.
+
+Before the audit deadline, a dry run includes `upcomingAuditPreview`, which estimates the upcoming audit from current data. Members can still complete their reconciliation before the deadline.
+
+```sh
+node --test --test-force-exit scripts/test-cron-monthly.js
+```
+
 ## Tests
 
 ```sh

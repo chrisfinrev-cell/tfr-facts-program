@@ -4,7 +4,8 @@ const crypto = require('crypto');
 
 const KNOWN_PATHS = new Set([
   '/api/admin/cron/send-reminders',
-  '/api/admin/cron/daily-backup'
+  '/api/admin/cron/daily-backup',
+  '/api/admin/cron/monthly-reconciliation'
 ]);
 
 function isAuthorized(req) {

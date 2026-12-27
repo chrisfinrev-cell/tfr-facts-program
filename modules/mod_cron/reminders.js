@@ -619,4 +619,4 @@ async function runLegacy(pool, scope, options = {}) {
   };
 }
 
-module.exports = { runReminders, runLegacy, schedule };
+module.exports = { runReminders, runLegacy, schedule, deliver };

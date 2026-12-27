@@ -418,6 +418,7 @@ test('backup verification is scheduled three hours after the existing Neon snaps
   const config = JSON.parse(fs.readFileSync(path.join(root, 'vercel.json'), 'utf8'));
   assert.deepStrictEqual(config.crons, [
     { path: '/api/admin/cron/send-reminders', schedule: '0 9 * * *' },
-    { path: ENDPOINT, schedule: '0 3 * * *' }
+    { path: ENDPOINT, schedule: '0 3 * * *' },
+    { path: '/api/admin/cron/monthly-reconciliation', schedule: '0 5 * * *' }
   ]);
 });

@@ -196,17 +196,20 @@ async function runSeventhOfMonthAuditLockJob(deps, nowUtc = new Date()) {
     const revokeWaiverPermanently =
       newStrikeCount >= 3 && !!user.hasSubscriptionWaiver;
 
-    await deps.recordStrikeAndForfeitCommissions({
+    const recorded = await deps.recordStrikeAndForfeitCommissions({
       userId: user.userId,
       collectionMonth: priorCollectionMonth,
       newStrikeCount,
       revokeWaiverPermanently
     });
+    if (recorded && recorded.recorded === false) continue;
     strikeEvents.push({
       userId: user.userId,
       collectionMonth: priorCollectionMonth,
-      newStrikeCount,
-      revokedWaiverPermanently: revokeWaiverPermanently
+      newStrikeCount: recorded && recorded.recorded ? recorded.newStrikeCount : newStrikeCount,
+      revokedWaiverPermanently: recorded && recorded.recorded
+        ? recorded.revokeWaiverPermanently
+        : revokeWaiverPermanently
     });
     forfeited++;
   }
@@ -222,6 +225,136 @@ async function runSeventhOfMonthAuditLockJob(deps, nowUtc = new Date()) {
     forfeited,
     strikeEvents
   };
+}
+
+/**
+ * Governance-only monthly reconciliation for Vercel Cron.
+ * Never runs billing, payout delivery, Auto Mode transfers, or heartbeat escrow.
+ */
+function monthlyReconciliationSchedule(nowUtc = new Date()) {
+  const { FIRST_AUDIT_MONTH, windowFor } = require('./master-cron-monthly-repository');
+  const currentMonth = getShiftedYearMonth(nowUtc, 0);
+  const auditOpen = currentMonth >= FIRST_AUDIT_MONTH && nowUtc.getUTCDate() >= 8;
+  return {
+    currentMonth,
+    date: nowUtc.toISOString().slice(0, 10),
+    enabled: currentMonth >= FIRST_AUDIT_MONTH,
+    audit: auditOpen ? windowFor(currentMonth) : null
+  };
+}
+
+async function runMonthlyReconciliationJob(monthly, db, nowUtc, options = {}) {
+  const schedule = monthlyReconciliationSchedule(nowUtc);
+  const summary = {
+    month: schedule.currentMonth,
+    auditMonth: schedule.audit ? schedule.audit.auditMonth : null,
+    collectionMonth: schedule.audit ? schedule.audit.collectionMonth : null,
+    auditPending: !schedule.audit,
+    reconciled: 0,
+    hiatusDeferred: 0,
+    strikes: 0,
+    hiatusStrikes: 0,
+    waiversRevoked: 0,
+    excluded: 0,
+    excludedByReason: {},
+    duplicates: 0,
+    failed: 0,
+    remaining: 0,
+    failedUserIds: []
+  };
+  if (!schedule.enabled) return summary;
+  await monthly.checkSchema(db);
+
+  const live = options.execute === true;
+  const limit = options.limit || 500;
+  let processed = 0;
+  let stopped = false;
+
+  function count(item, result) {
+    switch (result.action) {
+      case 'reconciled':
+        summary.reconciled++;
+        break;
+      case 'hiatus':
+        summary.hiatusDeferred++;
+        break;
+      case 'strike':
+        if (item.type === 'hiatus') summary.hiatusStrikes++;
+        else summary.strikes++;
+        if (live ? result.strike.revokeWaiverPermanently : result.revokeWaiver) {
+          summary.waiversRevoked++;
+        }
+        break;
+      case 'excluded':
+        summary.excluded++;
+        summary.excludedByReason[result.excluded] = (summary.excludedByReason[result.excluded] || 0) + 1;
+        break;
+      case 'duplicate':
+      case 'already_processed':
+        summary.duplicates++;
+        break;
+      default:
+        throw new Error('Unknown reconciliation result');
+    }
+  }
+
+  async function processItems(items) {
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (live && (stopped || processed >= limit || (options.shouldStop && options.shouldStop()))) {
+        stopped = true;
+        summary.remaining += items.length - i;
+        return;
+      }
+      try {
+        let result;
+        if (live) {
+          processed++;
+          result = await options.fenced(async (client) => {
+            const current = options.clock ? options.clock() : nowUtc;
+            if (options.shouldStop && options.shouldStop()) {
+              const err = new Error('Monthly reconciliation stopped');
+              err.code = 'monthly_job_stopped';
+              throw err;
+            }
+            const context = { now: current, runId: options.runId };
+            return item.type === 'hiatus'
+              ? monthly.applyHiatus(client, item.row, context)
+              : monthly.applyAudit(client, item.userId, item.auditMonth, context);
+          });
+        } else if (item.type === 'hiatus') {
+          result = await monthly.evaluateHiatus(db, item.row.id, item.userId, nowUtc, false);
+        } else {
+          result = await monthly.evaluateAudit(db, item.userId, item.auditMonth, false);
+        }
+        count(item, result);
+      } catch (err) {
+        if (err && ['lease_lost', 'monthly_job_stopped'].includes(err.code)) {
+          if (err.code === 'lease_lost') throw err;
+          stopped = true;
+          summary.remaining += items.length - i;
+          return;
+        }
+        summary.failed++;
+        if (summary.failedUserIds.length < 50) summary.failedUserIds.push(Number(item.userId));
+        if (!live) throw err;
+        const code = err && typeof err.code === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(err.code)
+          ? err.code : 'cron_error';
+        console.error(`[MasterCron] Monthly reconciliation failed for user ${item.userId}: ${code}`);
+      }
+    }
+  }
+
+  const hiatus = (await monthly.listOverdueHiatus(db, nowUtc))
+    .map((row) => ({ type: 'hiatus', row, userId: String(row.user_id) }));
+  await processItems(hiatus);
+
+  if (schedule.audit) {
+    const audit = (await monthly.listAuditCandidates(db, schedule.audit.auditMonth))
+      .map((userId) => ({ type: 'audit', userId, auditMonth: schedule.audit.auditMonth }));
+    await processItems(audit);
+  }
+  return summary;
 }
 
 /**
@@ -399,6 +532,8 @@ function createNoticeAwareCronRunners(deps, noticeDeps) {
 
 module.exports = {
   getShiftedYearMonth,
+  monthlyReconciliationSchedule,
+  runMonthlyReconciliationJob,
   isUserScheduledToday,
   runFirstOfMonthJob,
   runSeventhOfMonthAuditLockJob,

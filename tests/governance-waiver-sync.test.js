@@ -338,6 +338,7 @@ describeDb('governance waiver synchronization', () => {
   test('a failed user update rolls back revocation', async () => {
     const member = await createMember('PRIME100');
     expect((await sign(member)).status).toBe(200);
+    await pool.query('UPDATE user_governance_profiles SET strike_count = 2 WHERE user_id = $1', [member.id]);
     await failUserWaiverUpdates(false);
     try {
       await expect(strike(member.id, 3)).rejects.toThrow('simulated waiver sync failure');
@@ -346,7 +347,7 @@ describeDb('governance waiver synchronization', () => {
     }
     const current = await state(member.id);
     expect(current.governance.has_subscription_waiver).toBe(true);
-    expect(current.governance.strike_count).toBe(0);
+    expect(current.governance.strike_count).toBe(2);
     expect(current.user.subscription_waived).toBe(true);
   });
 
