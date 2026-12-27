@@ -65,7 +65,9 @@ async function linkReferral(db, userId) {
         found = await client.query('SELECT * FROM users WHERE id = $1', [user.referrer_id]);
       } else if (state.refCode && !isLaunchInviteCode(state.refCode)) {
         found = await client.query(
-          'SELECT * FROM users WHERE UPPER(referral_code) = $1 LIMIT 1',
+          `SELECT * FROM users u
+            WHERE UPPER(referral_code) = $1 OR UPPER(to_jsonb(u)->>'affiliate_code') = $1
+            ORDER BY CASE WHEN UPPER(referral_code) = $1 THEN 0 ELSE 1 END, id LIMIT 1`,
           [state.refCode]
         );
       }
@@ -86,10 +88,8 @@ async function linkReferral(db, userId) {
         [referrer.id]
       );
       referrerAffiliate = aff.rows[0] || null;
-      if (referrerAffiliate && referrerAffiliate.beta_invites_remaining != null
-          && referrerAffiliate.beta_invites_remaining <= 0) {
-        referrer = null;
-        referrerAffiliate = null;
+      if (!referrerAffiliate) {
+        referrerAffiliate = await require('./orphan-router').affiliateForReferrer(client, referrer.id);
       }
     }
 
@@ -124,28 +124,24 @@ async function linkReferral(db, userId) {
               WHERE parent_affiliate_id = $1 AND status IS DISTINCT FROM 'revoked'`,
             [referrerAffiliate.id]
           );
-          const maxWidth = (referrerAffiliate.current_phase || 1) * 4;
-          if (width.rows[0].count >= maxWidth) {
-            await addOrphan(client, user.id);
-          } else {
-            await client.query(
-              `INSERT INTO affiliates
-                 (user_id, email, referral_code, status, parent_affiliate_id, affiliate_level,
-                  placement_method, is_ghost_slot, leg_position, created_at)
-               VALUES ($1, $2, $3, 'active', $4, $5, 'ghost', true, $6, NOW())
-               ON CONFLICT DO NOTHING`,
-              [
-                user.id, user.email, user.referral_code || null, referrerAffiliate.id,
-                (referrerAffiliate.affiliate_level || 1) + 1, width.rows[0].next_position
-              ]
-            );
-            await client.query(
-              `UPDATE affiliates
-                  SET personal_recruit_count = COALESCE(personal_recruit_count, 0) + 1
-                WHERE id = $1`,
-              [referrerAffiliate.id]
-            );
-          }
+          // Every referral belongs to the member whose affiliate link was used.
+          await client.query(
+            `INSERT INTO affiliates
+               (user_id, email, referral_code, status, parent_affiliate_id, affiliate_level,
+                placement_method, is_ghost_slot, leg_position, created_at)
+             VALUES ($1, $2, $3, 'active', $4, $5, 'ghost', true, $6, NOW())
+             ON CONFLICT DO NOTHING`,
+            [
+              user.id, user.email, user.referral_code || null, referrerAffiliate.id,
+              (referrerAffiliate.affiliate_level || 1) + 1, width.rows[0].next_position
+            ]
+          );
+          await client.query(
+            `UPDATE affiliates
+                SET personal_recruit_count = COALESCE(personal_recruit_count, 0) + 1
+              WHERE id = $1`,
+            [referrerAffiliate.id]
+          );
         }
       }
     } else {
@@ -163,7 +159,7 @@ async function linkReferral(db, userId) {
       ...state,
       linked: true,
       referrerId: referrer ? referrer.id : null,
-      placementRefCode: referrer && referrerAffiliate ? referrer.referral_code : null,
+      placementRefCode: referrer && referrerAffiliate ? (referrer.referral_code || referrer.affiliate_code || null) : null,
       placementAffiliateId: referrer && referrerAffiliate ? referrerAffiliate.id : null
     };
     await saveState(client, user.id, next);

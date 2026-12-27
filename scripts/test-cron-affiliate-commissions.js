@@ -241,6 +241,11 @@ beforeEach(async () => {
     TRUNCATE vesting_entries, commissions;
     TRUNCATE user_strike_logs, user_hiatus_periods, user_governance_profiles CASCADE;
     DELETE FROM affiliate_heartbeats;
+    DO $$ BEGIN
+      IF to_regclass('orphan_pool') IS NOT NULL THEN
+        DELETE FROM orphan_pool;
+      END IF;
+    END $$;
     DELETE FROM affiliates;
     DELETE FROM users WHERE email LIKE '%@example.test';
   `);
@@ -1373,8 +1378,6 @@ test('production schema: paid referred affiliates activate and earn standard com
 
   async function referred(label, referrer) {
     const p = await person(label);
-    // Use a field placement under the existing company/field split.
-    await pool.query('UPDATE affiliates SET orphans_assigned_count=50, current_phase=10 WHERE id=$1', [referrer.affiliate]);
     await pool.query('UPDATE users SET invite_metadata=$2 WHERE id=$1', [
       p.id, JSON.stringify({ reactAffiliatePlacement: { status: 'pending', refCode: referrer.code, adminBetaSeat: false } })
     ]);
@@ -1485,6 +1488,78 @@ test('production schema: paid referred affiliates activate and earn standard com
   assert.strictEqual((await affiliateOf(afterPayment)).is_ghost_slot, false);
   assert.ok((await affiliateOf(afterPayment)).ghost_upgraded_at);
   assert.strictEqual((await affiliateOf(payer)).pending_balance_cents, 240);
+
+  const companyId = (await pool.query('SELECT id FROM affiliates WHERE is_master_node = true')).rows[0].id;
+
+  // Every cohort earns from its own referrals, including referrals previously
+  // placed under the company by the old split.
+  for (const cohort of ['FOUNDER', 'PRIME100', 'STANDARD']) {
+    const owner = await member();
+    owner.id = owner.user;
+    owner.code = `OWNER${owner.user}`;
+    await pool.query('UPDATE users SET referral_code=$2, cohort=$3 WHERE id=$1', [owner.user, owner.code, cohort]);
+    if (cohort !== 'STANDARD') await waive(owner, cohort, 0);
+
+    const first = await referred(`${cohort} First`, owner);
+    assert.strictEqual((await affiliateOf(first)).parent_affiliate_id, owner.affiliate);
+    await pay(first, owner);
+    assert.strictEqual((await earned(owner, first))[0]?.amount_cents, 240, cohort);
+
+    const previous = await referred(`${cohort} Previous`, owner);
+    await pool.query('UPDATE users SET referred_by_affiliate_id=$2 WHERE id=$1', [previous.id, companyId]);
+    await pool.query('UPDATE affiliates SET parent_affiliate_id=$2 WHERE user_id=$1', [previous.id, companyId]);
+    await pay(previous, owner);
+    assert.strictEqual((await earned(owner, previous))[0]?.amount_cents, 240, cohort);
+  }
+
+  // Organic signups and company personal invites pay the company.
+  for (const companyInvite of [false, true]) {
+    const buyer = await person(companyInvite ? 'Company Invite' : 'Organic');
+    if (companyInvite) {
+      await pool.query(`UPDATE users SET invite_metadata='{"pool":"founder"}' WHERE id=$1`, [buyer.id]);
+    }
+    const placed = await affiliateModule.handleNewRegistration({ newUserId: buyer.id });
+    assert.strictEqual(placed.destination, 'company');
+    await pay(buyer, { code: null });
+    const rows = (await pool.query(
+      'SELECT affiliate_id, amount_cents FROM commissions WHERE source_user_id=$1', [buyer.id]
+    )).rows;
+    assert.ok(rows.length > 0);
+    assert.ok(rows.every((r) => r.affiliate_id === companyId), JSON.stringify(rows));
+  }
+
+  // After 50 organic users, pooled users generate commissions for the receiving affiliate.
+  await pool.query(
+    `UPDATE orphan_assignment_events SET next_index=50
+      WHERE affiliate_id=$1 AND destination='company' AND next_index IS NOT NULL`,
+    [companyId]
+  );
+  const pooled = await person('Pooled Organic');
+  const pooledPlacement = await affiliateModule.handleNewRegistration({ newUserId: pooled.id });
+  assert.strictEqual(pooledPlacement.nextIndex, 51);
+  assert.strictEqual(pooledPlacement.destination, 'orphan_pool');
+  assert.notStrictEqual(pooledPlacement.assignedToId, companyId);
+  const unrelated = await member();
+  await pool.query('UPDATE users SET referral_code=$2 WHERE id=$1', [unrelated.user, `OTHER${unrelated.user}`]);
+  await pay(pooled, { code: `OTHER${unrelated.user}` });
+  const pooledCommissions = (await pool.query(
+    'SELECT affiliate_id, amount_cents FROM commissions WHERE source_user_id=$1', [pooled.id]
+  )).rows;
+  assert.ok(pooledCommissions.some((r) =>
+    r.affiliate_id === pooledPlacement.assignedToId && r.amount_cents === 240
+  ), JSON.stringify(pooledCommissions));
+  assert.ok(!pooledCommissions.some((r) => r.affiliate_id === unrelated.affiliate));
+
+  const nextOrganic = await person('Next Organic');
+  const nextPlacement = await affiliateModule.handleNewRegistration({ newUserId: nextOrganic.id });
+  assert.strictEqual(nextPlacement.nextIndex, 52);
+  assert.strictEqual(nextPlacement.destination, 'company');
+  await pay(nextOrganic, { code: `OTHER${unrelated.user}` });
+  const companyCommissions = (await pool.query(
+    'SELECT affiliate_id FROM commissions WHERE source_user_id=$1', [nextOrganic.id]
+  )).rows;
+  assert.ok(companyCommissions.length > 0);
+  assert.ok(companyCommissions.every((r) => r.affiliate_id === companyId));
 
   const tree = await request('GET', `/api/affiliate/tier-tree?email=${encodeURIComponent(root.email)}`, null);
   assert.strictEqual(tree.status, 200, JSON.stringify(tree.data));
