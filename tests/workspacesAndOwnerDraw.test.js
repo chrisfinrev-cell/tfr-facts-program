@@ -38,6 +38,35 @@ async function handleQuery(sql, params) {
   const q = String(sql).replace(/\s+/g, ' ').trim();
   const p = params || [];
 
+  if (/information_schema.columns/.test(q) && /idempotency_key/.test(q)) {
+    return { rows: [{ columns: 3, key_index: true, reversal_index: true }], rowCount: 1 };
+  }
+  if (/pg_advisory_xact_lock/.test(q)) return { rows: [], rowCount: 1 };
+  if (/SELECT \* FROM workspaces WHERE id = ANY/.test(q)) {
+    const rows = p[0].map((id) => store.workspaces.get(String(id)))
+      .filter((ws) => ws && Number(ws.owner_user_id) === Number(p[1]));
+    return { rows: rows.map(clone), rowCount: rows.length };
+  }
+  if (/FROM ledger_transactions WHERE workspace_id = \$1 AND status = 'COMPLETED'/.test(q)) {
+    const rows = [...store.transactions.values()].filter((t) => t.workspace_id === p[0] && p[1].includes(t.transaction_type));
+    return { rows: rows.map(clone), rowCount: rows.length };
+  }
+  if (/INSERT INTO ledger_transactions/.test(q) && /idempotency_key/.test(q)) {
+    const id = uuid();
+    const row = {
+      transaction_id: id,
+      user_id: Number(p[0]),
+      amount: p[1],
+      allocation_bucket: p[2],
+      transaction_type: p[3],
+      status: 'COMPLETED',
+      metadata: JSON.parse(p[4]),
+      workspace_id: p[5]
+    };
+    store.transactions.set(id, row);
+    return { rows: [clone(row)], rowCount: 1 };
+  }
+
   if (/^BEGIN$/i.test(q) || /^COMMIT$/i.test(q) || /^ROLLBACK$/i.test(q)) {
     return { rows: [], rowCount: 0 };
   }
@@ -408,6 +437,17 @@ describe('GET /api/workspaces & POST /api/workspaces/owner-draw', () => {
   it('executes an Owner Draw debit on Business and 6-bucket split on Personal', async () => {
     const token = makeAuthToken(testUserId);
     const drawCents = 25000; // $250.00 → NEC 12500, VEL/RES/GRO/LIF/LEG 2500 each
+    const openingId = uuid();
+    store.transactions.set(openingId, {
+      transaction_id: openingId,
+      user_id: testUserId,
+      amount: '250.00',
+      allocation_bucket: 'NEC',
+      transaction_type: 'BUSINESS_OPENING_BALANCE',
+      status: 'COMPLETED',
+      metadata: { allocations: { NEC: 0, VEL: 0, RES: 0, GRO: 0, LIF: 25000, LEG: 0 } },
+      workspace_id: bizWorkspaceId
+    });
 
     const res = await fetch(`${baseUrl}/api/workspaces/owner-draw`, {
       method: 'POST',
@@ -420,7 +460,8 @@ describe('GET /api/workspaces & POST /api/workspaces/owner-draw', () => {
         personalWorkspaceId,
         amountCents: drawCents,
         sourceBusinessBucket: 'LIF',
-        memo: 'Monthly Owner Draw'
+        memo: 'Monthly Owner Draw',
+        idempotencyKey: 'mock-owner-draw-1'
       })
     });
 
