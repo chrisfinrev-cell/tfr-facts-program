@@ -895,7 +895,13 @@ familyInviteRouter.post('/:token/accept', requireAuth, async (req, res) => {
 
       // Set referred_by_user_id to owner if not already set
       // This makes them a permanent leg under the owner's affiliate tree
-      if (!memberExcluded && ownerExcluded && memberData && !memberData.referred_by_user_id) {
+      const owner = ownerExcluded
+        ? (await client.query('SELECT to_jsonb(u) AS data FROM users u WHERE u.id = $1', [invite.owner_id])).rows[0]?.data
+        : null;
+      if (!memberExcluded && ownerExcluded && familyPlacement.isExcludedPersonalAccount(owner)
+          && memberData && !memberData.referred_by_user_id) {
+        // An excluded personal household owner's invitation uses the organic split.
+      } else if (!memberExcluded && ownerExcluded && memberData && !memberData.referred_by_user_id) {
         await client.query(
           `UPDATE users u
               SET invite_metadata = COALESCE(u.invite_metadata, '{}'::jsonb) || '{"companyInvite":true}'::jsonb

@@ -1050,8 +1050,10 @@ router.post('/signup', async (req, res) => {
           const referralOwner = refOwner.rows.length > 0
             ? (await client.query('SELECT to_jsonb(u) AS data FROM users u WHERE u.id = $1', [refOwner.rows[0].id])).rows[0]?.data
             : null;
-          if (referralOwner && require('../modules/mod_affiliate/legacy-placement').isExcludedAccount(referralOwner)) {
-            // A company or excluded personal account's invitation belongs to the company.
+          if (referralOwner && require('../modules/mod_affiliate/legacy-placement').isExcludedPersonalAccount(referralOwner)) {
+            // Excluded personal accounts' referrals enter the organic split after commit.
+          } else if (referralOwner && require('../modules/mod_affiliate/legacy-placement').isExcludedAccount(referralOwner)) {
+            // A company invitation belongs to the company.
             await client.query(
               `UPDATE users
                   SET invite_metadata = COALESCE(invite_metadata, '{}'::jsonb) || '{"companyInvite":true}'::jsonb,

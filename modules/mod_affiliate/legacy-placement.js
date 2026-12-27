@@ -24,6 +24,24 @@ function isExcludedAccount(user) {
     || !isAffiliateEligible(normalized);
 }
 
+// Explicit personal exclusions take precedence over admin status.
+// income_programs_blocked also excludes non-admin accounts; admins are already
+// blocked from income programs, so that flag alone does not change admin referrals.
+function isExcludedPersonalAccount(user) {
+  if (!user) return false;
+  if (require('../../lib/relationshipTags').isAffiliateExcluded({
+    ...user,
+    is_affiliate_disabled: truthy(user.is_affiliate_disabled)
+  })) return true;
+  if (!truthy(user.income_programs_blocked)) return false;
+  const { isFounderAdmin } = require('../../config/adminIncomePolicy');
+  return !(isFounderAdmin({
+    ...user,
+    is_admin: truthy(user.is_admin),
+    is_creator: truthy(user.is_creator)
+  }) || userIsAdminAccount({ ...user, is_admin: truthy(user.is_admin) }));
+}
+
 async function loadUser(db, userId) {
   const result = await db.query('SELECT to_jsonb(u) AS data FROM users u WHERE u.id = $1', [userId]);
   return result.rows[0] ? result.rows[0].data : null;
@@ -186,6 +204,7 @@ async function enroll(db, userId, { referralCode = null, goodStanding = false } 
 
 module.exports = {
   isExcludedAccount,
+  isExcludedPersonalAccount,
   accountExcluded,
   assertEligible,
   place,

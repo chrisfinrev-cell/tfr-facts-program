@@ -1524,7 +1524,12 @@ router.post('/legacy-placement', requireAuth, async (req, res) => {
     try {
       await client.query('BEGIN');
       await client.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [recruit_user_id]);
-      if (await legacy.accountExcluded(client, enroller_user_id)) {
+      const enroller = (await client.query(
+        'SELECT to_jsonb(u) AS data FROM users u WHERE u.id = $1', [enroller_user_id]
+      )).rows[0]?.data;
+      if (legacy.isExcludedPersonalAccount(enroller)) {
+        // Keep any existing saved attribution; the shared router places this recruit organically.
+      } else if (await legacy.accountExcluded(client, enroller_user_id)) {
         await client.query(
           `UPDATE users SET invite_metadata = COALESCE(invite_metadata, '{}'::jsonb) || '{"companyInvite":true}'::jsonb
             WHERE id = $1`,

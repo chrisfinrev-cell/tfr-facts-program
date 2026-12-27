@@ -327,6 +327,35 @@ test('legacy signup assigns member referrals, company invitations, and organic u
   assert.strictEqual(organic.event.next_index, 1);
 });
 
+async function organicCount() {
+  return (await pool.query(
+    `SELECT COALESCE(MAX(next_index), 0)::int AS n FROM orphan_assignment_events
+      WHERE affiliate_id = $1 AND destination IN ('company','orphan_pool') AND next_index IS NOT NULL`,
+    [company]
+  )).rows[0].n;
+}
+
+async function assertOrganic(id, expectedIndex, excludedId) {
+  const p = await placement(id);
+  assert.strictEqual(p.events.length, 1);
+  assert.strictEqual(p.event.next_index, expectedIndex);
+  assert.strictEqual(p.event.destination, expectedIndex <= 50 || (expectedIndex - 51) % 2 === 1 ? 'company' : 'orphan_pool');
+  const u = (await pool.query('SELECT referred_by_user_id, referrer_id, invite_metadata FROM users WHERE id = $1', [id])).rows[0];
+  assert.notStrictEqual(u.referred_by_user_id, excludedId);
+  assert.notStrictEqual(u.referrer_id, excludedId);
+  assert.notStrictEqual((u.invite_metadata || {}).companyInvite, true);
+  return p;
+}
+
+test('excluded personal referrals before the first 50 count as organic users', async () => {
+  const personal = await user({ personal: true });
+  const before = await organicCount();
+  const signed = await signup({ ref_code: personal.referral_code });
+  const p = await assertOrganic(signed.id, before + 1, personal.id);
+  assert.strictEqual(p.affiliate.parent_affiliate_id, company);
+  assert.strictEqual((await placement(personal.id)).affiliates.length, 0);
+});
+
 test('legacy flows share the first-50 organic sequence and then split with the orphan pool', async () => {
   const current = (await pool.query(
     `SELECT COALESCE(MAX(next_index), 0)::int AS n FROM orphan_assignment_events
@@ -464,4 +493,95 @@ test('legacy upgrades and admin placement preserve shared referral rules', async
     placement_parent_id: other.affiliate
   }, cookie);
   assert.strictEqual(denied.status, 409, JSON.stringify(denied.data));
+});
+
+test('excluded personal referrals after 50 split with the orphan pool while admin referrals stay with the company', async () => {
+  const router = require('../modules/mod_affiliate/orphan-router');
+  const personal = await user({ personal: true });
+  const admin = await user({ admin: true });
+
+  let count = await organicCount();
+  const signed = await signup({ ref_code: personal.referral_code });
+  await assertOrganic(signed.id, ++count, personal.id);
+
+  const adminSignup = await signup({ ref_code: admin.referral_code });
+  assert.strictEqual(adminSignup.event.destination, 'company');
+  assert.strictEqual(adminSignup.event.next_index, null);
+  assert.strictEqual(adminSignup.affiliate.parent_affiliate_id, company);
+
+  const savedAdmin = await user({ referrer: admin.id });
+  await router.routeOrphanUser(pool, { newUserId: savedAdmin.id });
+  assert.strictEqual((await placement(savedAdmin.id)).event.destination, 'company');
+  assert.strictEqual((await placement(savedAdmin.id)).event.next_index, null);
+
+  const allowlisted = await user({ email: 'admin@factsmoney.com' });
+  const allowlistedSignup = await user({ referrer: allowlisted.id });
+  await router.routeOrphanUser(pool, { newUserId: allowlistedSignup.id });
+  assert.strictEqual((await placement(allowlistedSignup.id)).event.next_index, null);
+  assert.strictEqual((await placement(allowlistedSignup.id)).event.destination, 'company');
+  assert.strictEqual(await organicCount(), count);
+
+  const variants = [
+    { sql: "UPDATE users SET is_affiliate_disabled = TRUE WHERE id = $1" },
+    { sql: "UPDATE users SET affiliate_tier = 'EXCLUDED' WHERE id = $1" },
+    { sql: "UPDATE users SET income_programs_blocked = TRUE WHERE id = $1" },
+    { sql: "UPDATE users SET is_admin = TRUE, is_affiliate_disabled = TRUE WHERE id = $1" },
+    { sql: "UPDATE users SET is_admin = TRUE, affiliate_tier = 'EXCLUDED' WHERE id = $1" }
+  ];
+  const destinations = new Set([signed.event.destination]);
+  for (const variant of variants) {
+    const referrer = await user({ affiliate: true });
+    await pool.query(variant.sql, [referrer.id]);
+    const byCode = await user();
+    await require('../modules/mod_affiliate/legacy-placement').place(pool, byCode.id, { refCode: referrer.referral_code });
+    destinations.add((await assertOrganic(byCode.id, ++count, referrer.id)).event.destination);
+
+    const saved = await user({ referrer: referrer.id });
+    await pool.query('UPDATE users SET referrer_id = $1 WHERE id = $2', [referrer.id, saved.id]);
+    await router.routeOrphanUser(pool, { newUserId: saved.id });
+    destinations.add((await assertOrganic(saved.id, ++count, referrer.id)).event.destination);
+  }
+  assert.deepStrictEqual([...destinations].sort(), ['company', 'orphan_pool']);
+
+  // An admin blocked only from income programs remains an admin referrer.
+  const blockedAdmin = await user({ admin: true });
+  await pool.query('UPDATE users SET income_programs_blocked = TRUE WHERE id = $1', [blockedAdmin.id]);
+  const blockedAdminChild = await user({ referrer: blockedAdmin.id });
+  await router.routeOrphanUser(pool, { newUserId: blockedAdminChild.id });
+  assert.strictEqual((await placement(blockedAdminChild.id)).event.next_index, null);
+  assert.strictEqual((await placement(blockedAdminChild.id)).event.destination, 'company');
+
+  // A company-issued seat remains a company invitation.
+  const seat = await user({ metadata: { pool: 'founder' } });
+  await router.routeOrphanUser(pool, { newUserId: seat.id, refCode: personal.referral_code });
+  assert.strictEqual((await placement(seat.id)).event.destination, 'company');
+  assert.strictEqual((await placement(seat.id)).event.next_index, null);
+
+  // React registration also uses the organic split.
+  const react = await user({ metadata: { reactAffiliatePlacement: { status: 'pending', refCode: personal.referral_code } } });
+  const result = await require('../modules/mod_affiliate/react-registration').completeReactPlacement(
+    pool, react.id, (args) => router.routeOrphanUser(pool, args)
+  );
+  // This fixture has no default allocation categories; verify the placement itself.
+  assert.strictEqual(result.referredByCode, null);
+  await assertOrganic(react.id, ++count, personal.id);
+
+  // Existing assignments are preserved.
+  const previous = await user();
+  await pool.query(
+    `INSERT INTO orphan_assignment_events
+       (affiliate_id, new_user_id, assigned_to_id, tier_level, destination, split_label, next_index, created_at)
+     VALUES ($1, $2, $1, 1, 'company', 'company', NULL, NOW())`,
+    [company, previous.id]
+  );
+  await pool.query('UPDATE users SET referred_by_user_id = $1 WHERE id = $2', [personal.id, previous.id]);
+  await router.routeOrphanUser(pool, { newUserId: previous.id });
+  assert.strictEqual((await placement(previous.id)).event.next_index, null);
+  assert.strictEqual(
+    (await pool.query('SELECT referred_by_user_id FROM users WHERE id = $1', [previous.id])).rows[0].referred_by_user_id,
+    personal.id
+  );
+
+  assert.strictEqual(await organicCount(), count);
+  assert.strictEqual((await placement(personal.id)).affiliates.length, 0);
 });

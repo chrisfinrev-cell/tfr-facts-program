@@ -275,7 +275,18 @@ async function routeOrphanUser(pool, args) {
       const referrer = (await client.query(
         'SELECT to_jsonb(u) AS data FROM users u WHERE id = $1', [savedReferrer]
       )).rows[0]?.data;
-      if (referrer && require('./legacy-placement').isExcludedAccount(referrer)) {
+      if (referrer && require('./legacy-placement').isExcludedPersonalAccount(referrer)) {
+        // Referrals from excluded personal accounts enter the organic split.
+        // Remove the excluded attribution so the new user is not credited to them.
+        await client.query(
+          `UPDATE users SET referred_by_user_id = NULL
+            WHERE id = $1 AND referred_by_user_id = $2`,
+          [newUserId, referrer.id]
+        );
+        if (user.referrer_id != null && String(user.referrer_id) === String(referrer.id)) {
+          await client.query('UPDATE users SET referrer_id = NULL WHERE id = $1', [newUserId]);
+        }
+      } else if (referrer && require('./legacy-placement').isExcludedAccount(referrer)) {
         companyOwned = true;
       } else if (referrer) {
         const affiliate = await affiliateForReferrer(client, referrer.id);
@@ -295,6 +306,10 @@ async function routeOrphanUser(pool, args) {
         )).rows[0];
         if (owner && owner.data) {
           if (String(owner.data.id) === String(newUserId)) {
+            affiliateId = null;
+          } else if (require('./legacy-placement').isExcludedPersonalAccount(owner.data)
+              && String(affiliateId) !== String(companyRootId)) {
+            companyOwned = false;
             affiliateId = null;
           } else if (require('./legacy-placement').isExcludedAccount(owner.data)) {
             companyOwned = true;
