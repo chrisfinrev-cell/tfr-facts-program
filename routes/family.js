@@ -641,8 +641,8 @@ householdsRouter.post('/:id/invite', requireAuth, async (req, res) => {
 
     const result = await pool.query(`
       INSERT INTO household_invites
-        (household_id, invite_code, created_by_user_id, invited_by, email, role, token, expires_at, status, max_uses, uses_count)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', 1, 0)
+        (household_id, code, invite_code, created_by_user_id, invited_by, email, role, token, expires_at, status, max_uses, uses_count)
+      VALUES ($1, $2, $2, $3, $4, $5, $6, $7, $8, 'pending', 1, 0)
       RETURNING *
     `, [id, crypto.randomBytes(8).toString('hex'), req.userId, req.userId, email.toLowerCase(), role, token, expires_at]);
 
@@ -942,13 +942,21 @@ familyInviteRouter.post('/:token/accept', requireAuth, async (req, res) => {
           [req.userId, invite.household_id]
         );
       } else {
-        // Minor: flag as minor, no affiliate code
-        await client.query(
-          `INSERT INTO affiliates (user_id, email, referral_code, status, is_minor, family_household_id)
-           VALUES ($1, $2, 'MINOR-' || $1, 'paused', true, $3)
-           ON CONFLICT (user_id) DO UPDATE SET is_minor = true, family_household_id = $3, updated_at = NOW()`,
-          [req.userId, memberData?.email || '', invite.household_id]
+        // Minor: flag as minor, no affiliate code.
+        // affiliates.user_id does not necessarily have a unique constraint.
+        await client.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [req.userId]);
+        const updatedMinor = await client.query(
+          `UPDATE affiliates SET is_minor = true, family_household_id = $2, updated_at = NOW()
+            WHERE user_id = $1 RETURNING id`,
+          [req.userId, invite.household_id]
         );
+        if (!updatedMinor.rows.length) {
+          await client.query(
+            `INSERT INTO affiliates (user_id, email, referral_code, status, is_minor, family_household_id)
+             VALUES ($1, $2, 'MINOR-' || $1::integer::text, 'paused', true, $3)`,
+            [req.userId, memberData?.email || '', invite.household_id]
+          );
+        }
       }
     } catch (affiliateErr) {
       // Non-fatal: affiliate setup failure doesn't block invite acceptance
@@ -1742,8 +1750,8 @@ householdsRouter.post('/:id/invite-sub-account', requireAuth, async (req, res) =
 
     await pool.query(
       `INSERT INTO household_invites
-         (household_id, invite_code, created_by_user_id, invited_by, email, role, token, expires_at, status, max_uses, uses_count)
-       VALUES ($1, $2, $3, $3, $4, 'adult', $5, $6, 'pending', 1, 0)`,
+         (household_id, code, invite_code, created_by_user_id, invited_by, email, role, token, expires_at, status, max_uses, uses_count)
+       VALUES ($1, $2, $2, $3, $3, $4, 'adult', $5, $6, 'pending', 1, 0)`,
       [householdId, token.substring(0, 20), req.userId, email, token, expiresAt]
     );
 

@@ -197,6 +197,7 @@ test('Prime 100 Used By resolves the redeeming user and preserves stored IDs and
     );
   }
 
+  await require('../lib/inviteCodes').ensureSharedInvitePool(pool, 'admin');
   const response = await request('GET', '/api/admin/invite-codes', undefined, adminId);
   assert.strictEqual(response.status, 200);
   const byCode = Object.fromEntries(response.data.codes.map((c) => [c.code, c]));
