@@ -2875,7 +2875,7 @@
         return ['Used', 'badge-green'];
       }
       if (has(['EXPIRED'])) return ['Expired', 'badge-gray'];
-      const known = ['ACTIVE', 'AVAILABLE', 'ASSIGNED'];
+      const known = ['ACTIVE', 'AVAILABLE', 'ASSIGNED', 'INVITED_UNCLAIMED', 'VERIFIED_UNCLAIMED'];
       if (statuses.some(function (s) { return known.indexOf(s) === -1; })) {
         return ['Unknown', 'badge-gray'];
       }

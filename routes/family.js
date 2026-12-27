@@ -641,8 +641,8 @@ householdsRouter.post('/:id/invite', requireAuth, async (req, res) => {
 
     const result = await pool.query(`
       INSERT INTO household_invites
-        (household_id, invite_code, created_by_user_id, invited_by, email, role, token, expires_at, status, max_uses, uses_count)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', 1, 0)
+        (household_id, code, invite_code, created_by_user_id, invited_by, email, role, token, expires_at, status, max_uses, uses_count)
+      VALUES ($1, $2, $2, $3, $4, $5, $6, $7, $8, 'pending', 1, 0)
       RETURNING *
     `, [id, crypto.randomBytes(8).toString('hex'), req.userId, req.userId, email.toLowerCase(), role, token, expires_at]);
 
@@ -1750,8 +1750,8 @@ householdsRouter.post('/:id/invite-sub-account', requireAuth, async (req, res) =
 
     await pool.query(
       `INSERT INTO household_invites
-         (household_id, invite_code, created_by_user_id, invited_by, email, role, token, expires_at, status, max_uses, uses_count)
-       VALUES ($1, $2, $3, $3, $4, 'adult', $5, $6, 'pending', 1, 0)`,
+         (household_id, code, invite_code, created_by_user_id, invited_by, email, role, token, expires_at, status, max_uses, uses_count)
+       VALUES ($1, $2, $2, $3, $3, $4, 'adult', $5, $6, 'pending', 1, 0)`,
       [householdId, token.substring(0, 20), req.userId, email, token, expiresAt]
     );
 

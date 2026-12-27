@@ -518,3 +518,153 @@ test('unrecognized and partially used invitations are not displayed as available
   assert.strictEqual(status({ status: 'ACTIVE' }), 'Available');
   assert.strictEqual(status({ status: 'available' }), 'Available');
 });
+
+test('existing unclaimed Founder and targeted invitations remain assigned and actionable', async () => {
+  await pool.query('DELETE FROM beta_invites');
+  const insert = async (code, status, founder) => {
+    const metadata = founder
+      ? { pool: 'founder', letter: 'founder', cohort: 'founder', status }
+      : { status };
+    await pool.query(`
+      INSERT INTO beta_invites (code, sent_to_name, sent_to_email, max_uses, uses_count, recipient_metadata)
+      VALUES ($1, 'Existing Recipient', $2, 1, 0, $3::jsonb)`,
+    [code, `${code.toLowerCase()}@example.test`, JSON.stringify(metadata)]);
+  };
+  for (let i = 1; i <= 10; i++) await insert(`FOUNDER-EXISTING-${i}`, 'invited_unclaimed', true);
+  for (let i = 1; i <= 5; i++) await insert(`TARGET-EXISTING-${i}`, 'invited_unclaimed', false);
+  await insert('TARGET-EXISTING-6', 'verified_unclaimed', false);
+
+  const tracking = (await request('GET', '/api/admin/tracking', undefined, adminId)).data;
+  assert.strictEqual(tracking.founderCodes.length, 10);
+  assert.strictEqual(tracking.targetedInvites.length, 6);
+  assert.ok(tracking.founderCodes.every((code) => code.status === 'assigned'));
+
+  const ui = frontend({ tracking });
+  await ui.context.loadBetaInviteTracking();
+  const labels = (html) => [...html.matchAll(/invite-status-badge [^"]+">([^<]+)</g)].map((m) => m[1]);
+  assert.deepStrictEqual(labels(ui.elements.founderCodesBody.innerHTML), Array(10).fill('Assigned'));
+  assert.deepStrictEqual(labels(ui.elements.targetedInvitesBody.innerHTML), Array(6).fill('Assigned'));
+  for (const row of ui.elements.founderCodesBody.innerHTML.split('</tr>').filter((r) => r.includes('<tr>'))) {
+    assert.ok(row.includes('>Email</button>'), row);
+    assert.ok(row.includes('>Recall</button>'), row);
+  }
+
+  for (const [code, status] of [
+    ['FOUNDER-EXISTING-1', 'invited_unclaimed'],
+    ['FOUNDER-EXISTING-2', 'verified_unclaimed']
+  ]) {
+    await pool.query(
+      `UPDATE beta_invites SET recipient_metadata = recipient_metadata || $2::jsonb WHERE code = $1`,
+      [code, JSON.stringify({ status })]);
+    const send = await request('POST', '/api/admin/send-beta-invite', {
+      letter: 'founder', code, email: 'resent@example.test'
+    }, adminId);
+    assert.strictEqual(send.status, 200, JSON.stringify(send.data));
+    const recall = await request('POST', '/api/admin/invite-codes/recall', { code, pool: 'founder' }, adminId);
+    assert.strictEqual(recall.status, 200, JSON.stringify(recall.data));
+
+    const recalled = (await request('GET', '/api/admin/tracking', undefined, adminId)).data
+      .founderCodes.find((item) => item.code === code);
+    assert.strictEqual(recalled.status, 'available');
+    assert.strictEqual(ui.context.inviteDisplayStatus(recalled, false)[0], 'Available');
+
+    await pool.query('UPDATE beta_invites SET claimed_at = NOW(), sent_to_name = $2 WHERE code = $1',
+      [code, 'Claimed Recipient']);
+    const claimed = (await request('GET', '/api/admin/tracking', undefined, adminId)).data
+      .founderCodes.find((item) => item.code === code);
+    assert.strictEqual(claimed.status, 'signed_up');
+    assert.strictEqual(ui.context.inviteDisplayStatus(claimed, false)[0], 'Used');
+    assert.strictEqual((await request('POST', '/api/admin/send-beta-invite', {
+      letter: 'founder', code, email: 'other@example.test'
+    }, adminId)).status, 409);
+    assert.strictEqual((await request('POST', '/api/admin/invite-codes/recall', {
+      code, pool: 'founder'
+    }, adminId)).status, 409);
+  }
+  assert.strictEqual(ui.context.inviteDisplayStatus({
+    sent_to_name: 'Recipient', recipient_metadata: { status: 'unexpected_unclaimed' }
+  }, false)[0], 'Unknown');
+});
+
+test('both family invitation creation routes fill the required code column', async () => {
+  const owner = await createUser('family-owner');
+  const household = (await pool.query(
+    `INSERT INTO households (name, owner_id, is_incubator) VALUES ('Invitation family', $1, TRUE) RETURNING id`,
+    [owner.id])).rows[0];
+  await pool.query('ALTER TABLE household_invites ALTER COLUMN code SET NOT NULL');
+
+  const source = fs.readFileSync(path.join(root, 'routes', 'family.js'), 'utf8');
+  const handlers = {};
+  const sent = [];
+  const errors = [];
+  const context = {
+    householdsRouter: {
+      post(route, auth, handler) { handlers[route] = handler; }
+    },
+    requireAuth() {},
+    pool,
+    crypto: require('crypto'),
+    require,
+    process,
+    HOUSEHOLD_MAX_MEMBERS: 6,
+    INCUBATOR_MAX_SUB_ACCOUNTS: 5,
+    hasProAccess: async () => true,
+    sendHouseholdInviteEmail: async (email) => { sent.push(email); },
+    console: { log() {}, error(...args) { errors.push(args); } }
+  };
+  vm.createContext(context);
+  for (const startMarker of [
+    "householdsRouter.post('/:id/invite',",
+    "householdsRouter.post('/:id/invite-sub-account',"
+  ]) {
+    const start = source.indexOf(startMarker);
+    assert.ok(start >= 0, startMarker);
+    const end = source.indexOf('\n});', start);
+    assert.ok(end > start, startMarker);
+    vm.runInContext(source.slice(start, end + 4), context);
+  }
+
+  async function invoke(route, userId, body) {
+    let status = 200;
+    let data;
+    const res = {
+      status(value) { status = value; return this; },
+      json(value) { data = value; return this; }
+    };
+    await handlers[route]({ params: { id: String(household.id) }, userId, body }, res);
+    return { status, data };
+  }
+
+  try {
+    for (const [route, email] of [
+      ['/:id/invite', 'family-adult@example.test'],
+      ['/:id/invite-sub-account', 'family-sub@example.test']
+    ]) {
+      const denied = await invoke(route, memberId, { email });
+      assert.strictEqual(denied.status, 403, JSON.stringify(errors));
+      const created = await invoke(route, owner.id, { email });
+      assert.strictEqual(created.status, 200, JSON.stringify({ created, errors }));
+      assert.strictEqual(created.data.success, true);
+      const saved = (await pool.query(
+        'SELECT * FROM household_invites WHERE household_id = $1 AND email = $2 AND status = $3',
+        [household.id, email, 'pending'])).rows;
+      assert.strictEqual(saved.length, 1);
+      assert.ok(saved[0].code);
+      assert.strictEqual(saved[0].code, saved[0].invite_code);
+      assert.ok(created.data.invite_url.includes(saved[0].token));
+    }
+    assert.strictEqual(sent.length, 2);
+
+    const replacement = await invoke('/:id/invite', owner.id, { email: 'family-adult@example.test' });
+    assert.strictEqual(replacement.status, 200);
+    const rows = (await pool.query(
+      `SELECT code, status FROM household_invites
+        WHERE household_id = $1 AND email = 'family-adult@example.test' ORDER BY id`,
+      [household.id])).rows;
+    assert.deepStrictEqual(rows.map((r) => r.status), ['cancelled', 'pending']);
+    assert.notStrictEqual(rows[0].code, rows[1].code);
+  } finally {
+    await pool.query('DELETE FROM households WHERE id = $1', [household.id]);
+    await pool.query('ALTER TABLE household_invites ALTER COLUMN code DROP NOT NULL');
+  }
+});
