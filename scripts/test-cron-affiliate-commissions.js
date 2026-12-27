@@ -168,6 +168,7 @@ before(async () => {
       DROP COLUMN IF EXISTS referral_code,
       DROP COLUMN IF EXISTS placement_method,
       DROP COLUMN IF EXISTS is_ghost_slot,
+      DROP COLUMN IF EXISTS ghost_upgraded_at,
       DROP COLUMN IF EXISTS leg_position,
       DROP COLUMN IF EXISTS current_phase,
       DROP COLUMN IF EXISTS personal_recruit_count,
@@ -1312,6 +1313,207 @@ test('production schema: referral checkout and signed Stripe payments create com
     `SELECT to_regclass('subscriptions') AS subscriptions, to_regclass('referrals') AS referrals`
   )).rows[0], { subscriptions: null, referrals: null });
   await pool.query('DELETE FROM affiliate_referrals; DELETE FROM partners;');
+});
+
+test('production schema: paid referred affiliates activate and earn standard commissions from their referrals', async () => {
+  const crypto = require('crypto');
+  const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
+  const migration = require('../migrations/20261227143000_affiliate_registration_placement');
+  const placement = require('../modules/mod_affiliate/react-registration');
+  const affiliateModule = require('../modules/mod_affiliate');
+  assert.strictEqual((await pool.query("SELECT to_regclass('subscriptions') AS t")).rows[0].t, null);
+
+  await pool.query(`
+    ALTER TABLE users
+      ADD COLUMN IF NOT EXISTS referrer_id INT REFERENCES users(id),
+      ADD COLUMN IF NOT EXISTS referred_by_code VARCHAR(64);
+    INSERT INTO affiliates (is_master_node, status) VALUES (true, 'active');
+  `);
+
+  async function applyMigration() {
+    const client = await pool.connect();
+    try { await migration.up(client); } finally { client.release(); }
+    require('../lib/affiliateWorkspace').clearAffiliateWorkspaceCache();
+  }
+
+  async function post(url, body) {
+    const res = await fetch(base + url, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
+    });
+    return { status: res.status, data: await res.json() };
+  }
+
+  async function webhook(object, options = {}) {
+    const payload = JSON.stringify({
+      id: `evt_${crypto.randomUUID()}`, object: 'event',
+      type: 'checkout.session.completed', data: { object }
+    });
+    const signature = options.invalid ? 't=1,v1=invalid' : stripe.webhooks.generateTestHeaderString({
+      payload, secret: process.env.STRIPE_WEBHOOK_SECRET, timestamp: Math.floor(Date.now() / 1000)
+    });
+    const res = await fetch(base + '/api/stripe-webhook', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'stripe-signature': signature },
+      body: payload
+    });
+    return { status: res.status, data: await res.json() };
+  }
+
+  async function person(label) {
+    const n = ++seq;
+    const email = `${label.toLowerCase().replace(/\s+/g, '-')}-${n}@example.test`;
+    const code = `GHOST${n}`;
+    const id = (await pool.query(
+      `INSERT INTO users (email, name, password_hash, plan, referral_code, monthly_invites_remaining)
+       VALUES ($1, $2, 'test', 'free', $3, 5) RETURNING id`,
+      [email, label, code]
+    )).rows[0].id;
+    return { id, email, code };
+  }
+
+  async function referred(label, referrer) {
+    const p = await person(label);
+    // Use a field placement under the existing company/field split.
+    await pool.query('UPDATE affiliates SET orphans_assigned_count=50, current_phase=10 WHERE id=$1', [referrer.affiliate]);
+    await pool.query('UPDATE users SET invite_metadata=$2 WHERE id=$1', [
+      p.id, JSON.stringify({ reactAffiliatePlacement: { status: 'pending', refCode: referrer.code, adminBetaSeat: false } })
+    ]);
+    const result = await placement.completeReactPlacement(pool, p.id, affiliateModule.handleNewRegistration);
+    assert.strictEqual(result.status, 'completed', JSON.stringify(result));
+    p.affiliate = (await affiliateOf(p)).id;
+    return p;
+  }
+
+  async function affiliateOf(p) {
+    return (await pool.query('SELECT * FROM affiliates WHERE user_id=$1', [p.id])).rows[0];
+  }
+
+  async function sessionFor(p, referrer, extra = {}) {
+    const checkout = await post('/api/subscriptions/create', {
+      email: p.email, plan: 'individual_pro', plan_type: 'monthly', referral_code: referrer.code
+    });
+    assert.strictEqual(checkout.status, 200, JSON.stringify(checkout.data));
+    const n = ++seq;
+    return {
+      id: `cs_ghost_${n}`, object: 'checkout.session', mode: 'subscription',
+      payment_status: 'paid', currency: 'usd', amount_total: 1499,
+      client_reference_id: new URL(checkout.data.payment_url).searchParams.get('client_reference_id'),
+      customer: `cus_ghost_${n}`, subscription: `sub_ghost_${n}`,
+      customer_details: { email: p.email }, metadata: {}, ...extra
+    };
+  }
+
+  async function pay(p, referrer) {
+    const session = await sessionFor(p, referrer);
+    const result = await webhook(session);
+    assert.strictEqual(result.status, 200, JSON.stringify(result.data));
+    return session;
+  }
+
+  async function earned(p, buyer) {
+    return (await pool.query(
+      'SELECT id, amount_cents, status, type FROM commissions WHERE affiliate_id=$1 AND source_user_id=$2 ORDER BY id',
+      [p.affiliate, buyer.id]
+    )).rows;
+  }
+
+  const root = await member();
+  root.code = `ROOT${root.user}`;
+  await pool.query('UPDATE users SET referral_code=$2 WHERE id=$1', [root.user, root.code]);
+
+  // Reproduce the previous PR migration, which lacked ghost_upgraded_at.
+  await applyMigration();
+  await pool.query('ALTER TABLE affiliates DROP COLUMN ghost_upgraded_at');
+  await pool.query('UPDATE affiliates SET affiliate_level=1 WHERE id=$1', [root.affiliate]);
+
+  const early = await referred('Early Payer', root);
+  assert.strictEqual((await affiliateOf(early)).is_ghost_slot, true);
+  await pay(early, root);
+  assert.strictEqual((await affiliateOf(early)).is_ghost_slot, true);
+  assert.strictEqual((await earned(root, early)).length, 1);
+
+  await applyMigration();
+  assert.strictEqual((await affiliateOf(early)).ghost_upgraded_at, null);
+
+  const payer = await referred('Paying Member', root);
+  const initial = await affiliateOf(payer);
+  assert.strictEqual(initial.is_ghost_slot, true);
+  assert.strictEqual(initial.ghost_upgraded_at, null);
+
+  // Before paying, a standard referred member earns no commission.
+  const beforePayment = await referred('Before Payment', payer);
+  await pay(beforePayment, payer);
+  assert.deepStrictEqual(await earned(payer, beforePayment), []);
+
+  const unpaid = await sessionFor(payer, root, { payment_status: 'unpaid' });
+  assert.strictEqual((await webhook(unpaid)).status, 200);
+  const pending = await sessionFor(payer, root);
+  assert.strictEqual((await webhook(pending, { invalid: true })).status, 400);
+  for (const kind of ['plaid_addon', 'auto_mode_utility']) {
+    const addon = {
+      ...pending, id: `cs_addon_${++seq}`, mode: 'payment', client_reference_id: String(payer.id),
+      amount_total: 1000, metadata: { kind }
+    };
+    assert.strictEqual((await webhook(addon)).status, 200);
+  }
+  assert.strictEqual((await affiliateOf(payer)).is_ghost_slot, true);
+  assert.strictEqual((await affiliateOf(payer)).ghost_upgraded_at, null);
+
+  const paid = await webhook(pending);
+  assert.strictEqual(paid.status, 200, JSON.stringify(paid.data));
+  const activated = await affiliateOf(payer);
+  assert.strictEqual(activated.is_ghost_slot, false);
+  assert.strictEqual(activated.status, 'active');
+  assert.ok(activated.ghost_upgraded_at);
+  assert.ok(activated.good_standing_started_at);
+  assert.strictEqual((await earned(root, payer)).length, 1);
+  assert.strictEqual((await earned(root, payer))[0].amount_cents, 240);
+
+  // Duplicate payments and rerunning the migration preserve the activation time.
+  assert.strictEqual((await webhook(pending)).status, 200);
+  await applyMigration();
+  assert.deepStrictEqual((await affiliateOf(payer)).ghost_upgraded_at, activated.ghost_upgraded_at);
+  assert.strictEqual((await earned(root, payer)).length, 1);
+
+  const afterPayment = await referred('After Payment', payer);
+  await pay(afterPayment, payer);
+  const commissions = await earned(payer, afterPayment);
+  assert.strictEqual(commissions.length, 1, JSON.stringify(commissions));
+  assert.strictEqual(commissions[0].amount_cents, 240);
+  assert.strictEqual(commissions[0].type, 'initial');
+  assert.strictEqual(commissions[0].status, 'pending');
+  assert.strictEqual((await affiliateOf(afterPayment)).is_ghost_slot, false);
+  assert.ok((await affiliateOf(afterPayment)).ghost_upgraded_at);
+  assert.strictEqual((await affiliateOf(payer)).pending_balance_cents, 240);
+
+  const tree = await request('GET', `/api/affiliate/tier-tree?email=${encodeURIComponent(root.email)}`, null);
+  assert.strictEqual(tree.status, 200, JSON.stringify(tree.data));
+  const node = tree.data.tree.find((n) => n.id === payer.id);
+  assert.ok(node, JSON.stringify(tree.data));
+  assert.strictEqual(node.slot_status, 'gold');
+  assert.ok(node.ghost_upgraded_at);
+
+  await pool.query(
+    `UPDATE affiliates SET good_standing_started_at=$2, good_standing_achieved_at=$3, heartbeat_status='active'
+      WHERE id=$1`,
+    [payer.affiliate, ago(60), ago(30)]
+  );
+  await pool.query('UPDATE users SET paid_until=$2 WHERE id=$1', [payer.id, new Date(fakeNow + 30 * DAY)]);
+  for (const month of ['2026-11', '2026-12', '2027-01']) {
+    await pool.query(
+      `INSERT INTO affiliate_heartbeats (user_id, month_year, completed_at, signature_confirmed)
+       VALUES ($1, $2, $3, true)`,
+      [payer.id, month, ago(5)]
+    );
+  }
+  await pool.query('UPDATE commissions SET earned_at=$1 WHERE id=$2', [ago(30), commissions[0].id]);
+  const dry = await request();
+  assert.strictEqual(dry.status, 200, JSON.stringify(dry.data));
+  assert.strictEqual(dry.data.mode, 'dry-run');
+  assert.strictEqual(await status(commissions[0].id), 'pending');
+  enableLive();
+  ok(await run());
+  assert.strictEqual(await status(commissions[0].id), 'approved');
 });
 
 test('waived members retain free access, join the affiliate program, and generate commissions', async () => {

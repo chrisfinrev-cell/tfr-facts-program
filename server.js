@@ -10986,7 +10986,8 @@ async function handleLegacyStripeWebhook(event, req, res) {
         processCommission,
         exemptEmails: STRIPE_EXEMPT_EMAILS,
         afterCheckout: async (userId, plan, stripeSubscriptionId) => {
-          convertGhostToGold(userId).catch(() => {});
+          // Finish activation before the serverless webhook returns.
+          await convertGhostToGold(userId);
           processOrphanUpgrade(userId).catch(() => {});
           unfreezeCommissionsAfterProUpgrade(userId).catch(() => {});
           checkAndGrantAffiliateAccess(userId).catch(() => {});

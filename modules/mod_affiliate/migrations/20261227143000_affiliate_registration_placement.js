@@ -19,6 +19,7 @@ BEGIN
       ADD COLUMN IF NOT EXISTS affiliate_level INTEGER,
       ADD COLUMN IF NOT EXISTS placement_method VARCHAR(32),
       ADD COLUMN IF NOT EXISTS is_ghost_slot BOOLEAN DEFAULT FALSE,
+      ADD COLUMN IF NOT EXISTS ghost_upgraded_at TIMESTAMPTZ,
       ADD COLUMN IF NOT EXISTS leg_position INTEGER,
       ADD COLUMN IF NOT EXISTS current_phase INTEGER DEFAULT 1,
       ADD COLUMN IF NOT EXISTS personal_recruit_count INTEGER DEFAULT 0,
