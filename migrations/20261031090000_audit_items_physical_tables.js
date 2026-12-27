@@ -10,8 +10,21 @@ module.exports = {
   up: async (client) => {
     await client.query('BEGIN');
     try {
-      await client.query(`DROP VIEW IF EXISTS generated_dispute_letters CASCADE`);
-      await client.query(`DROP VIEW IF EXISTS audit_items CASCADE`);
+      // Replace legacy views only; keep existing physical tables and their data.
+      let existingAuditTable = false;
+      for (const name of ['generated_dispute_letters', 'audit_items']) {
+        const relation = await client.query(
+          `SELECT relkind FROM pg_class WHERE oid = to_regclass($1)`,
+          [name]
+        );
+        const kind = relation.rows[0] && relation.rows[0].relkind;
+        if (name === 'audit_items' && (kind === 'r' || kind === 'p')) {
+          existingAuditTable = true;
+        }
+        if (kind === 'v') {
+          await client.query(`DROP VIEW IF EXISTS ${name} CASCADE`);
+        }
+      }
 
       await client.query(`
         CREATE TABLE IF NOT EXISTS audit_items (
@@ -103,13 +116,37 @@ module.exports = {
           FROM credit_audit_items
           ON CONFLICT (id) DO NOTHING
         `);
-        await client.query(`
-          SELECT setval(
-            pg_get_serial_sequence('audit_items', 'id'),
-            GREATEST((SELECT COALESCE(MAX(id), 1) FROM audit_items), 1),
-            true
-          )
-        `);
+        if (existingAuditTable) {
+          // Do not reuse IDs previously issued by an existing table's sequence.
+          const seq = await client.query(`
+            SELECT pg_get_serial_sequence('audit_items', 'id') AS seq,
+                   (SELECT COALESCE(MAX(id), 0) FROM audit_items) AS max_id
+          `);
+          const { seq: sequence, max_id: maxId } = seq.rows[0];
+          if (sequence) {
+            const parts = await client.query(`
+              SELECT format('%I.%I', n.nspname, c.relname) AS name
+              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE c.oid = $1::regclass
+            `, [sequence]);
+            const state = (await client.query(
+              `SELECT last_value, is_called FROM ${parts.rows[0].name}`
+            )).rows[0];
+            const current = BigInt(state.last_value);
+            const maximum = BigInt(maxId);
+            if (maximum > current || (maximum === current && maximum > 0n && !state.is_called)) {
+              await client.query('SELECT setval($1::regclass, $2::bigint, true)', [sequence, String(maximum)]);
+            }
+          }
+        } else {
+          await client.query(`
+            SELECT setval(
+              pg_get_serial_sequence('audit_items', 'id'),
+              GREATEST((SELECT COALESCE(MAX(id), 1) FROM audit_items), 1),
+              true
+            )
+          `);
+        }
       }
 
       const legacyLetters = await client.query(`

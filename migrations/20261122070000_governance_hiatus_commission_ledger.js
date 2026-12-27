@@ -62,6 +62,13 @@ module.exports = {
       )
     `);
 
+    // Runtime-created governance tables may predate these columns.
+    await client.query(`
+      ALTER TABLE user_governance_profiles
+        ADD COLUMN IF NOT EXISTS auto_mode_billing_method auto_mode_billing_method NOT NULL DEFAULT 'system_auto',
+        ADD COLUMN IF NOT EXISTS auto_mode_active_cycle_month CHAR(7)
+    `);
+
     await client.query(`
       CREATE INDEX IF NOT EXISTS idx_user_gov_cohort
         ON user_governance_profiles (cohort)
