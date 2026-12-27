@@ -66,16 +66,15 @@ describe('franchisor gross-anchored carve-out', () => {
     assert.equal(sumAlloc(split.allocations), 100000);
   });
 
-  it('rejects carve-outs that equal the fee', () => {
-    assert.throws(
-      () => computeFranchisorDepositSplit({
-        depositCents: 100000,
-        franchiseFeePct: 6,
-        grossMarketingPct: 4,
-        grossInnovationPct: 2
-      }),
-      /below franchise_fee_pct/
-    );
+  it('allows legacy carve-outs that equal the fee, leaving no royalty', () => {
+    const split = computeFranchisorDepositSplit({
+      depositCents: 100000,
+      franchiseFeePct: 6,
+      grossMarketingPct: 4,
+      grossInnovationPct: 2
+    });
+    assert.equal(split.components.royalty_pct, 0);
+    assert.equal(sumAlloc(split.allocations), 100000);
   });
 
   it('rejects carve-outs that exceed the fee', () => {
@@ -86,8 +85,100 @@ describe('franchisor gross-anchored carve-out', () => {
         grossMarketingPct: 2,
         grossInnovationPct: 2
       }),
-      /below franchise_fee_pct/
+      /must not exceed franchise_fee_pct/
     );
+  });
+});
+
+describe('configurable franchise components', () => {
+  const components = { royalty_pct: 6, marketing_pct: 1, innovation_pct: 1 };
+
+  it('defaults to 6% royalty plus 1% combined Marketing and Innovation', () => {
+    const expected = { NEC: 300000, VEL: 225000, RES: 75000, GRO: 50000, LIF: 50000, LEG: 0 };
+    for (const config of [{}, { royalty_pct: 6, marketing_innovation_pct: 1 }, { royalty_pct: 6, marketing_pct: 0.5, innovation_pct: 0.5 }]) {
+      const p = previewPresetSplit('franchisor', config, undefined, { grossCents: 10000000 });
+      assert.deepEqual(p.config, { royalty_pct: 6, marketing_pct: 0.5, innovation_pct: 0.5, total_franchise_fee_pct: 7 });
+      assert.equal(p.depositCents, 700000);
+      assert.deepEqual(p.allocations, expected);
+      assert.equal(p.audit.marketing_innovation_pct, 1);
+      assert.equal(p.audit.rounding.adjustment_cents, 0);
+    }
+    const deposit = previewPresetSplit('franchisor', {}, 700000);
+    assert.deepEqual(deposit.allocations, expected);
+  });
+
+  it('splits a custom combined percentage evenly and allows uneven components', () => {
+    const even = previewPresetSplit('franchisor', { royalty_pct: 6, marketing_innovation_pct: 1.01 }, undefined, { grossCents: 10000000 });
+    assert.equal(even.config.marketing_pct, 0.505);
+    assert.equal(even.config.innovation_pct, 0.505);
+    assert.equal(even.config.total_franchise_fee_pct, 7.01);
+    assert.equal(even.allocations.GRO, 50500);
+    assert.equal(even.allocations.LIF, 50500);
+
+    const uneven = previewPresetSplit('franchisor', { royalty_pct: 6, marketing_pct: 0.7, innovation_pct: 0.3, marketing_innovation_pct: 1 }, undefined, { grossCents: 10000000 });
+    assert.equal(uneven.allocations.GRO, 70000);
+    assert.equal(uneven.allocations.LIF, 30000);
+    assert.throws(() => previewPresetSplit('franchisor', { royalty_pct: 6, marketing_pct: 1, innovation_pct: 1, marketing_innovation_pct: 1 }));
+    assert.throws(() => previewPresetSplit('franchisor', { royalty_pct: 6, marketing_pct: 1, marketing_innovation_pct: 1 }));
+  });
+
+  it('adds explicit gross components and allocates gross sales', () => {
+    const p = previewPresetSplit('franchisor', components, undefined, { grossCents: 10000000 });
+    assert.deepEqual(p.config, { ...components, total_franchise_fee_pct: 8 });
+    assert.equal(p.depositCents, 800000);
+    assert.deepEqual(p.allocations, { NEC: 300000, VEL: 225000, RES: 75000, GRO: 100000, LIF: 100000, LEG: 0 });
+    assert.deepEqual(p.audit.components, p.config);
+    assert.equal(p.audit.rounding.adjustment_cents, 0);
+  });
+
+  it('keeps Marketing and Innovation independent when royalty changes', () => {
+    const a = previewPresetSplit('franchisor', components, undefined, { grossCents: 10000000 });
+    const b = previewPresetSplit('franchisor', { ...components, royalty_pct: 7.25 }, undefined, { grossCents: 10000000 });
+    assert.equal(b.config.total_franchise_fee_pct, 9.25);
+    assert.equal(a.allocations.GRO, b.allocations.GRO);
+    assert.equal(a.allocations.LIF, b.allocations.LIF);
+  });
+
+  it('routes every leftover cent to Operations and records the adjustment', () => {
+    for (const amount of [1, 2, 3, 7, 99, 101, 1001, 99999, 100003]) {
+      for (const code of ['standard_business', 'franchisor', 'health_insurance', 'private_foundation', 'telecom', 'utilities', 'gaming', 'cannabis']) {
+        const p = previewPresetSplit(code, {}, amount);
+        const r = p.audit.rounding;
+        assert.equal(sumAlloc(p.allocations), amount);
+        assert.equal(p.allocations.NEC, r.floored_cents.NEC + r.adjustment_cents);
+        for (const key of ['VEL', 'RES', 'GRO', 'LIF', 'LEG']) assert.equal(p.allocations[key], r.floored_cents[key]);
+        assert.equal(r.adjustment_bucket, 'NEC');
+        assert.ok(r.adjustment_cents >= 0);
+        const pct = Object.values(p.buckets).reduce((sum, v) => sum + Math.round(v * 100), 0);
+        assert.equal(pct, 10000);
+      }
+      const g = previewPresetSplit('franchisor', components, undefined, { grossCents: amount * 100 });
+      assert.equal(sumAlloc(g.allocations), g.depositCents);
+      assert.equal(g.allocations.NEC, g.audit.rounding.floored_cents.NEC + g.audit.rounding.adjustment_cents);
+    }
+  });
+
+  it('converts legacy configurations without changing their meaning', () => {
+    const p = previewPresetSplit('franchisor', { franchise_fee_pct: 6, gross_marketing_pct: 1, gross_innovation_pct: 0 });
+    assert.deepEqual(p.config, { royalty_pct: 5, marketing_pct: 1, innovation_pct: 0, total_franchise_fee_pct: 6 });
+  });
+
+  it('rejects invalid components and inconsistent totals', () => {
+    const invalid = [
+      { royalty_pct: 0, marketing_pct: 0, innovation_pct: 0 },
+      { royalty_pct: -1, marketing_pct: 1, innovation_pct: 1 },
+      { royalty_pct: 99, marketing_pct: 1, innovation_pct: 1 },
+      { royalty_pct: 6, marketing_pct: 'abc', innovation_pct: 1 },
+      { royalty_pct: 6, marketing_pct: null, innovation_pct: 1 },
+      { royalty_pct: 6, marketing_pct: 1.0001, innovation_pct: 1 },
+      { royalty_pct: 6.001, marketing_pct: 0.5, innovation_pct: 0.5 },
+      { royalty_pct: 6, marketing_pct: 1 },
+      { ...components, total_franchise_fee_pct: 7 },
+      { ...components, franchise_fee_pct: 6 }
+    ];
+    for (const config of invalid) {
+      assert.throws(() => previewPresetSplit('franchisor', config), JSON.stringify(config));
+    }
   });
 });
 
@@ -185,15 +276,15 @@ describe('deposit cent totals', () => {
     }
   });
 
-  it('gives leftover cents to the largest configured percentage, then canonical order', () => {
+  it('gives leftover cents to Operations even when another bucket is larger', () => {
     const preview = previewPresetSplit('standard_business', {}, 1);
     assert.equal(preview.allocations.NEC, 1);
     assert.equal(sumAlloc(preview.allocations), 1);
 
-    const tied = previewPresetSplit('standard_business', {}, 7);
-    assert.equal(sumAlloc(tied.allocations), 7);
-    // 7 cents at 40/30/10/10/10 floors to 2/2/0/0/0; the 3 leftover cents go to Operations.
-    assert.equal(tied.allocations.NEC, 5);
+    const split = previewPresetSplit('franchisor', { royalty_pct: 1, marketing_pct: 3, innovation_pct: 3 }, 7);
+    assert.deepEqual(split.audit.rounding.floored_cents, { NEC: 0, VEL: 0, RES: 0, GRO: 3, LIF: 3, LEG: 0 });
+    assert.equal(split.allocations.NEC, 1);
+    assert.equal(split.audit.rounding.adjustment_cents, 1);
   });
 });
 
@@ -213,7 +304,7 @@ describe('migration and UI wiring', () => {
     const ui = fs.readFileSync(path.join(__dirname, '../public/js/business-industry-presets.js'), 'utf8');
     assert.match(dash, /facts-industry-preset-root/);
     assert.match(onboard, /facts-industry-preset-root/);
-    assert.match(ui, /Franchise Fee %/);
+    assert.match(ui, /Gross Royalty %/);
     assert.match(ui, /Gross Marketing %/);
     assert.match(ui, /Gross Innovation %/);
     assert.match(ui, /min-height: 44px/);
