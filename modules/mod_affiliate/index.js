@@ -253,6 +253,20 @@ router.post('/register', asyncRoute(async function (req, res) {
     return res.status(403).json({ error: 'userId mismatch' });
   }
 
+  const partnerAccount = (await pool.query(
+    'SELECT to_jsonb(u) AS data FROM users u WHERE u.id = $1',
+    [userId]
+  )).rows[0]?.data;
+  if (!partnerAccount) {
+    return res.status(404).json({ error: 'user not found' });
+  }
+  if (require('./legacy-placement').isExcludedAccount(partnerAccount)) {
+    return res.status(403).json({
+      error: 'This account is not eligible for income-generating programs.',
+      code: 'ADMIN_INCOME_BLOCKED'
+    });
+  }
+
   // 1-code-per-user: return existing partner node (idempotent)
   const existing = await pool.query(
     `SELECT * FROM partners WHERE user_id = $1 ORDER BY id ASC LIMIT 1`,

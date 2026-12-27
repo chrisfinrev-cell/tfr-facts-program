@@ -68,7 +68,7 @@ Run `node --test --test-force-exit scripts/test-cron-backup.js` to test this end
 
 Vercel calls `GET /api/admin/cron/monthly-reconciliation` daily at 05:00 UTC. The endpoint requires `Authorization: Bearer <CRON_SECRET>` and accepts only GET requests. It defaults to dry-run mode. Only `CRON_MONTHLY_MODE=live` together with `VERCEL_ENV=production` applies changes. `?dryRun=true` and `DRY_RUN=true` force a dry run, and `CRON_JOBS_DISABLED=true` stops the job.
 
-- Enforcement starts with the January 2027 reconciliation window. Earlier months are not processed.
+- The job can process reconciliation windows from January 2027 onward. Strikes, commission forfeitures, and strike notices begin with the first full 1st–7th UTC reconciliation window after the owner enables Official Launch. For example, if Official Launch is enabled on March 3, 2027, the first counted window is April 1–7, 2027. If Official Launch is disabled later, new strikes pause until it is enabled again. Pre-launch windows are never counted retroactively. Completed reconciliations continue to approve commissions.
 - Starting on UTC day 1, the job checks overdue hiatus cutoffs. A hiatus for an earlier audit has its own cutoff on the first day of the following month.
 - Starting on UTC day 8, the job audits the previous collection month. Later days in the same month catch up if an earlier run was missed or incomplete. The job does not apply monthly audit strikes during UTC days 1–7.
 - Candidates include users with clearing commissions and signed Founder and Prime 100 members with an active governance waiver, including members without commissions or affiliate records.

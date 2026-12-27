@@ -1029,6 +1029,14 @@ router.post('/signup', async (req, res) => {
         claimedMeta.pool === 'admin' ||
         claimedMeta.pool === 'founder'
       );
+      if (adminBetaSeat) {
+        await client.query(
+          `UPDATE users
+              SET invite_metadata = COALESCE(invite_metadata, '{}'::jsonb) || '{"companyInvite":true}'::jsonb
+            WHERE id = $1`,
+          [userId]
+        );
+      }
       if (effectiveRefCode && effectiveRefCode.trim() && !isCreatorEmail && !adminBetaSeat) {
         await client.query('SAVEPOINT signup_referral');
         try {
@@ -1039,7 +1047,21 @@ router.post('/signup', async (req, res) => {
               LIMIT 1`,
             [effectiveRefCode.trim().toUpperCase()]
           );
-          if (refOwner.rows.length > 0 && !isAdminIncomeBlockedUser(refOwner.rows[0])) {
+          const referralOwner = refOwner.rows.length > 0
+            ? (await client.query('SELECT to_jsonb(u) AS data FROM users u WHERE u.id = $1', [refOwner.rows[0].id])).rows[0]?.data
+            : null;
+          if (referralOwner && require('../modules/mod_affiliate/legacy-placement').isExcludedPersonalAccount(referralOwner)) {
+            // Excluded personal accounts' referrals enter the organic split after commit.
+          } else if (referralOwner && require('../modules/mod_affiliate/legacy-placement').isExcludedAccount(referralOwner)) {
+            // A company invitation belongs to the company.
+            await client.query(
+              `UPDATE users
+                  SET invite_metadata = COALESCE(invite_metadata, '{}'::jsonb) || '{"companyInvite":true}'::jsonb,
+                      updated_at = NOW()
+                WHERE id = $1`,
+              [userId]
+            );
+          } else if (refOwner.rows.length > 0 && !isAdminIncomeBlockedUser(refOwner.rows[0])) {
             signupReferrerId = refOwner.rows[0].id;
             if (signupReferrerId !== userId) {
               // Link every permitted referral and update the referrer's invite counter.
@@ -1131,25 +1153,31 @@ router.post('/signup', async (req, res) => {
       }
 
       // ─── Ghost Slot / Orphan Pool ─────────────────────────────────────────
-      // After signup: place free users in tree or holding tank (non-fatal, async)
-      if (signupReferrerId && signupReferrerId !== userId) {
-        // User came via referral link → ghost slot in referrer's tree
-        if (typeof runtime.createGhostSlotForReferral === 'function') {
-          runtime.createGhostSlotForReferral(userId, signupReferrerId).catch(() => {});
-        }
-      } else if (!isCreatorEmail) {
-        // No referral → add to Holding Tank (orphan pool)
-        if (typeof runtime.addToOrphanPool === 'function') {
-          runtime.addToOrphanPool(userId).catch(() => {});
-        } else {
-          pool.query(
-            `INSERT INTO orphan_pool (user_id, status, created_at)
-             VALUES ($1, 'waiting_upgrade', NOW())
-             ON CONFLICT (user_id) DO NOTHING`,
-            [userId]
-          ).catch((orphanErr) => {
+      // Complete placement before responding so the account has a consistent tree position.
+      if (!isCreatorEmail) {
+        try {
+          if (signupReferrerId && signupReferrerId !== userId
+              && typeof runtime.createGhostSlotForReferral === 'function') {
+            await runtime.createGhostSlotForReferral(userId, signupReferrerId);
+          } else {
+            await require('../modules/mod_affiliate/legacy-placement').place(pool, userId, {
+              refCode: !adminBetaSeat && typeof effectiveRefCode === 'string' ? effectiveRefCode : null
+            });
+          }
+        } catch (placementErr) {
+          console.warn('[Signup] affiliate placement skipped:', placementErr.message);
+          try {
+            if (!(await require('../modules/mod_affiliate/legacy-placement').accountExcluded(pool, userId))) {
+              await pool.query(
+                `INSERT INTO orphan_pool (user_id, status, created_at)
+                 VALUES ($1, 'waiting_upgrade', NOW())
+                 ON CONFLICT (user_id) DO NOTHING`,
+                [userId]
+              );
+            }
+          } catch (orphanErr) {
             console.warn('[Signup] orphan pool insert skipped:', orphanErr.message);
-          });
+          }
         }
       }
 
