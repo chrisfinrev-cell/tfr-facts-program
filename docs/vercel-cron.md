@@ -85,6 +85,22 @@ Before the audit deadline, a dry run includes `upcomingAuditPreview`, which esti
 node --test --test-force-exit scripts/test-cron-monthly.js
 ```
 
+## Missed-payment warnings
+
+Vercel calls `GET /api/admin/cron/missed-payment-warnings` daily at 13:00 UTC. The endpoint requires `Authorization: Bearer <CRON_SECRET>` and accepts only GET requests. It defaults to dry-run mode. Only `CRON_MISSED_PAYMENTS_MODE=live` together with `VERCEL_ENV=production` sends warnings or changes accounts. `?dryRun=true` and `DRY_RUN=true` force a dry run, and `CRON_JOBS_DISABLED=true` stops the job.
+
+- Warnings are sent 7, 14, and 21 days after the due date, with at least seven days between successfully sent warnings.
+- Seven days after the third warning, an account that is still unpaid becomes a free account. The user and their data are retained.
+- Each user is locked and rechecked before a change. A payment received during the run prevents conversion. A later payment period starts a new warning cycle.
+- Admin, creator, personal, and waived Founder and Prime 100 accounts retain their existing protections.
+- Email idempotency keys include the user, the due date, and the warning number. Failed emails are retried on a later run. Uncertain deliveries older than 23 hours require review.
+
+This endpoint calls only the missed-payment warning job. It never deletes users or runs inactive-account cleanup. It uses the existing `mod_cron` tables and missed-payment columns, shares the `financial-jobs` lease, and does not alter the database schema. If required tables or columns are missing, live runs fail without changing accounts.
+
+```sh
+npx jest tests/missed-payment-warnings.test.js --detectOpenHandles --forceExit
+```
+
 ## Tests
 
 ```sh

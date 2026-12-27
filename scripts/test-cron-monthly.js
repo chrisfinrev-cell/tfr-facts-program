@@ -363,8 +363,15 @@ test('full app secures the monthly endpoint and preserves existing schedules', a
   assert.deepStrictEqual(crons, [
     { path: '/api/admin/cron/send-reminders', schedule: '0 9 * * *' },
     { path: '/api/admin/cron/daily-backup', schedule: '0 3 * * *' },
-    { path: ENDPOINT, schedule: '0 5 * * *' }
+    { path: ENDPOINT, schedule: '0 5 * * *' },
+    { path: '/api/admin/cron/missed-payment-warnings', schedule: '0 13 * * *' }
   ]);
+  const missedPath = '/api/admin/cron/missed-payment-warnings';
+  assert.strictEqual((await request('GET', missedPath, null)).status, 401);
+  const missed = await request('GET', missedPath);
+  assert.strictEqual(missed.status, 200, JSON.stringify(missed.data));
+  assert.strictEqual(missed.data.mode, 'dry-run');
+  assert.strictEqual(missed.data.job, 'missed-payment-warnings');
   const { isExtendedCronRequest } = require('../modules/mod_cron/auth');
   assert.strictEqual(isExtendedCronRequest({
     method: 'GET', path: ENDPOINT, headers: { authorization: `Bearer ${SECRET}` }

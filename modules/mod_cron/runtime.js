@@ -73,6 +73,16 @@ async function assertLease(client, lease) {
 async function acquire(pool, { job, period, leaseName = job }) {
   const owner = crypto.randomUUID();
   return transaction(pool, async (client) => {
+    // Active workers lock the lease row while processing a user. Read it first
+    // so an overlapping request returns immediately instead of waiting.
+    const active = await client.query(
+      `SELECT 1 FROM mod_cron.leases
+        WHERE lease_name = $1 AND owner_token IS NOT NULL AND expires_at > clock_timestamp()`,
+      [leaseName]
+    );
+    if (active.rows.length) {
+      return { httpStatus: 409, body: { success: false, job, status: 'running', error: 'overlapping_run' } };
+    }
     const acquired = await client.query(
       `INSERT INTO mod_cron.leases (lease_name, owner_token, expires_at)
        VALUES ($1, $2, clock_timestamp() + ($3 * INTERVAL '1 second'))
@@ -185,6 +195,7 @@ async function runLiveJob(pool, options, work) {
 
 module.exports = {
   CronError,
+  assertLease,
   LEASE_SECONDS,
   WORK_BUDGET_MS,
   errorCode,

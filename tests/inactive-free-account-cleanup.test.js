@@ -141,6 +141,9 @@ describe('inactive free account cleanup job', () => {
     const client = {
       async query(sql, params) {
         const text = String(sql);
+        if (/^(BEGIN|COMMIT|ROLLBACK)/.test(text)) {
+          return { rows: [], rowCount: 0 };
+        }
         if (text.includes('/* invited-beta-cleanup */')) {
           return { rows: [], rowCount: 0 };
         }
