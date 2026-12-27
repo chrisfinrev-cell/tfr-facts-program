@@ -130,6 +130,10 @@ Vercel calls `GET /api/admin/cron/inactive-account-cleanup` daily at 15:00 UTC. 
 
 - Selects free accounts with no login or recorded activity for six calendar months. Accounts with unknown activity are retained.
 - Retains paid, admin, creator, and personal accounts, and all invited Founder and Prime 100 accounts, including unsigned accounts and accounts whose invitations expired.
+- Retains waived Founder and Prime 100 accounts with fewer than three lifetime missed reconciliation strikes. The waiver may be stored on the user or in the governance profile. The strike count is the higher of the governance count and the number of distinct months in the strike history.
+- Retains accounts with financial records, including transactions and allocations of any age, ledgers, bank accounts, and Plaid connections.
+- Retains accounts on either side of a referral or affiliate relationship, and accounts with their own affiliate or partner profile. An organic account automatically placed under the company, with no other protected records, remains eligible.
+- Retains owners of households or workspaces used by other members. Private households and workspaces containing only their owner do not prevent cleanup.
 - Requires a verified scheduled Neon snapshot of the production branch from the previous 24 hours before live deletion. The job checks Neon directly with read-only requests, so this also works while the daily backup verification job is in dry-run mode.
 - Requires `CRON_CLEANUP_MAX_CANDIDATES`, a non-negative integer set by the owner after reviewing a dry run. If it is unset or the candidate count exceeds it, live cleanup deletes nothing.
 - Deletes at most 25 accounts per UTC day. Remaining accounts are processed on later days.

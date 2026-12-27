@@ -9,6 +9,12 @@ const {
 } = require('../lib/inactiveFreeAccountCleanup');
 const { runInactivityJob } = require('../jobs/inactivity-manager');
 
+jest.mock('../lib/inactiveCleanupRetention', () => ({
+  additionalRetention: jest.fn(async () => null),
+  checkRetentionSchema: jest.fn(async () => {}),
+  lockRetentionTables: jest.fn(async () => {})
+}));
+
 jest.mock('../lib/mailer', () => ({
   sendEmail: jest.fn(async () => ({ sent: true }))
 }));
@@ -150,6 +156,10 @@ describe('inactive free account cleanup job', () => {
         const text = String(sql);
         if (/^(BEGIN|COMMIT|ROLLBACK)/.test(text)) {
           return { rows: [], rowCount: 0 };
+        }
+        if (text.includes('/* retention-cleanup-user */')) {
+          const row = users.find((user) => user.id === params[0]);
+          return { rows: row ? [Object.assign({}, row)] : [], rowCount: row ? 1 : 0 };
         }
         if (text.includes('/* invited-beta-cleanup */')) {
           return { rows: [], rowCount: 0 };

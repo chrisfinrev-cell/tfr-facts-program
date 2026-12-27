@@ -170,6 +170,29 @@ before(async () => {
   try {
     await require('../migrations/20261227010000_cron_runs').up(client);
     await require('../migrations/20261227143000_affiliate_registration_placement').up(client);
+    await require('../migrations/20261122070000_governance_hiatus_commission_ledger').up(client);
+    await require('../migrations/20261030150000_partners_affiliate_referrals_milestones').up(client);
+    await require('../migrations/20261213080000_linked_business_personal_workspaces').up(client);
+    await client.query(`CREATE TABLE IF NOT EXISTS bank_accounts (
+      id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL
+    )`);
+    await client.query(`
+      ALTER TABLE users
+        ADD COLUMN IF NOT EXISTS referred_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        ADD COLUMN IF NOT EXISTS referrer_id INTEGER REFERENCES users(id),
+        ADD COLUMN IF NOT EXISTS referred_by_code TEXT,
+        ADD COLUMN IF NOT EXISTS referral_code TEXT,
+        ADD COLUMN IF NOT EXISTS affiliate_code TEXT;
+      CREATE TABLE IF NOT EXISTS affiliate_houses (
+        id SERIAL PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        house_number INTEGER NOT NULL, status TEXT DEFAULT 'active',
+        positions_filled INTEGER DEFAULT 0, is_completed BOOLEAN DEFAULT FALSE
+      );
+      CREATE TABLE IF NOT EXISTS beta_referral_signups (
+        id SERIAL PRIMARY KEY, referrer_user_id INTEGER NOT NULL, user_id INTEGER NOT NULL
+      );
+    `);
   } finally {
     client.release();
   }
@@ -556,4 +579,284 @@ test('overlapping cleanup runs are rejected', async () => {
   const result = await call();
   assert.strictEqual(result.status, 409);
   assert.ok(await exists(eligible));
+});
+
+async function governance(u, cohort, strikes = 0, waived = true) {
+  await pool.query(
+    `INSERT INTO user_governance_profiles (user_id, cohort, has_subscription_waiver, strike_count)
+     VALUES ($1, $2, $3, $4)`,
+    [u.id, cohort, waived, strikes]
+  );
+}
+
+async function affiliate(u, fields = {}) {
+  const values = { user_id: u ? u.id : null, ...fields };
+  const keys = Object.keys(values);
+  return (await pool.query(
+    `INSERT INTO affiliates (${keys.join(',')}) VALUES (${keys.map((_, i) => '$' + (i + 1)).join(',')}) RETURNING id`,
+    Object.values(values)
+  )).rows[0].id;
+}
+
+async function verifyRetention(kept, removed) {
+  const dry = await call('GET', { query: '?dryRun=true' });
+  assert.strictEqual(dry.status, 200, JSON.stringify(dry.data));
+  assert.strictEqual(dry.data.candidates, removed.length, JSON.stringify(dry.data));
+  assert.strictEqual(dry.data.deleted, 0);
+  for (const u of [...kept, ...removed]) assert.ok(await exists(u), u.name);
+
+  live();
+  const result = await call();
+  assert.strictEqual(result.status, 200, JSON.stringify(result.data));
+  assert.strictEqual(result.data.deleted, removed.length, JSON.stringify(result.data));
+  for (const u of kept) assert.ok(await exists(u), `retained ${u.name}`);
+  for (const u of removed) assert.strictEqual(await exists(u), false, `deleted ${u.name}`);
+}
+
+test('waived Founders and Prime 100 members with fewer than three lifetime strikes are retained', async () => {
+  const kept = [];
+  const removed = [];
+  for (const cohort of ['forger', 'prime_100']) {
+    for (const strikes of [0, 1, 2]) {
+      const u = await user(`waived-${cohort}-${strikes}`, { cohort: 'STANDARD', subscription_waived: false });
+      await governance(u, cohort, strikes);
+      kept.push(u);
+    }
+    const three = await user(`three-${cohort}`);
+    await governance(three, cohort, 3);
+    removed.push(three);
+
+    const logged = await user(`logged-${cohort}`);
+    await governance(logged, cohort, 0);
+    for (let i = 1; i <= 3; i++) {
+      await pool.query(
+        `INSERT INTO user_strike_logs (user_id, collection_month, strike_number, reason)
+         VALUES ($1, $2, $3, 'missed reconciliation')`,
+        [logged.id, `2026-0${i}`, i]
+      );
+    }
+    removed.push(logged);
+  }
+
+  // Existing unsigned invitation protection remains independent of strikes.
+  const unsigned = await user('unsigned', { invite_metadata: JSON.stringify({ cohort: 'PRIME100' }) });
+  await governance(unsigned, 'prime_100', 3);
+  kept.push(unsigned);
+
+  const general = await user('general-beta', { is_beta_tester: true });
+  removed.push(general);
+
+  const legacy = await require('../lib/inactiveFreeAccountCleanup').runInactiveFreeAccountCleanup(
+    pool, { execute: false, log() {} }
+  );
+  assert.strictEqual(legacy.errors, 0);
+  assert.deepStrictEqual(
+    legacy.candidatesDetail.map((u) => u.id).sort((a, b) => a - b),
+    removed.map((u) => u.id).sort((a, b) => a - b)
+  );
+  await verifyRetention(kept, removed);
+});
+
+test('financial records, referral links, and shared ownership retain inactive accounts', async () => {
+  const kept = [];
+  const removed = [];
+  const old = new Date(Date.now() - 300 * 86400000);
+  const active = await user('active-other', { last_login: new Date(), referral_code: 'ACTIVE-REF' });
+  kept.push(active);
+  async function protectedCase(label, create) {
+    const u = await user(label);
+    await create(u);
+    kept.push(u);
+    return u;
+  }
+
+  await protectedCase('old-transaction', (u) => pool.query(
+    'INSERT INTO transactions (user_id, amount_cents, created_at) VALUES ($1, 100, $2)', [u.id, old]
+  ));
+  await protectedCase('allocated-transaction', async (u) => {
+    const tx = await pool.query(
+      'INSERT INTO transactions (user_id, amount_cents, created_at) VALUES ($1, 100, $2) RETURNING id',
+      [u.id, old]
+    );
+    await pool.query('INSERT INTO transaction_allocations (transaction_id, amount_cents) VALUES ($1, 100)', [tx.rows[0].id]);
+  });
+  await protectedCase('bank', (u) => pool.query(
+    `INSERT INTO bank_accounts (user_id, name) VALUES ($1, 'Bank')`, [u.id]
+  ));
+  await protectedCase('plaid', (u) => pool.query(
+    `INSERT INTO mod_plaid.user_items (user_id, item_id, access_token_encrypted) VALUES ($1, $2, 'encrypted')`,
+    [u.id, `item-${u.id}`]
+  ));
+  await protectedCase('ledger', (u) => pool.query(
+    `INSERT INTO ledgers (user_id, bucket_slug, entry_type, amount_cents) VALUES ($1, 'reserve', 'deposit', 100)`,
+    [u.id]
+  ));
+
+  await protectedCase('referred-user', (u) => pool.query(
+    'UPDATE users SET referred_by_user_id=$2 WHERE id=$1', [u.id, active.id]
+  ));
+  await protectedCase('referrer', async (u) => {
+    const child = await user('referred-child', { last_login: new Date(), referred_by_user_id: u.id });
+    kept.push(child);
+  });
+  await protectedCase('referral-code-used', async (u) => {
+    await pool.query('UPDATE users SET referral_code=$2 WHERE id=$1', [u.id, `CODE-${u.id}`]);
+    const child = await user('code-child', { last_login: new Date(), referred_by_code: `CODE-${u.id}` });
+    kept.push(child);
+  });
+  await protectedCase('affiliate', (u) => affiliate(u));
+  await protectedCase('affiliate-parent', async (u) => {
+    const company = await affiliate(null, { is_master_node: true });
+    const parent = await affiliate(u, { parent_affiliate_id: company, placement_method: 'orphan_split' });
+    await affiliate(null, { parent_affiliate_id: parent, placement_method: 'ghost' });
+  });
+  await protectedCase('partner', async (u) => {
+    const p = await pool.query(
+      `INSERT INTO partners (user_id, partner_code) VALUES ($1, $2) RETURNING id`, [u.id, `PARTNER-${u.id}`]
+    );
+    await pool.query('INSERT INTO affiliate_referrals (partner_id, referred_user_id) VALUES ($1, $2)', [p.rows[0].id, active.id]);
+  });
+  await protectedCase('partner-referred', async (u) => {
+    const p = await pool.query(
+      `INSERT INTO partners (partner_code) VALUES ($1) RETURNING id`, [`OTHER-${u.id}`]
+    );
+    await pool.query('INSERT INTO affiliate_referrals (partner_id, referred_user_id) VALUES ($1, $2)', [p.rows[0].id, u.id]);
+  });
+  await protectedCase('beta-referral', (u) => pool.query(
+    'INSERT INTO beta_referral_signups (referrer_user_id, user_id) VALUES ($1, $2)', [active.id, u.id]
+  ));
+  await protectedCase('used-affiliate-house', (u) => pool.query(
+    'INSERT INTO affiliate_houses (user_id, house_number, positions_filled) VALUES ($1, 1, 1)', [u.id]
+  ));
+
+  await protectedCase('shared-household', async (u) => {
+    const h = await pool.query(`INSERT INTO households (name, owner_id) VALUES ('Shared', $1) RETURNING id`, [u.id]);
+    await pool.query('INSERT INTO household_members (household_id, user_id) VALUES ($1, $2), ($1, $3)',
+      [h.rows[0].id, u.id, active.id]);
+  });
+  await protectedCase('household-permission', async (u) => {
+    const h = await pool.query(`INSERT INTO households (name, owner_id) VALUES ('Permission', $1) RETURNING id`, [u.id]);
+    await pool.query(
+      'INSERT INTO household_permissions (household_id, granter_user_id, grantee_user_id) VALUES ($1, $2, $3)',
+      [h.rows[0].id, u.id, active.id]
+    );
+  });
+  await protectedCase('sponsored-workspace', async (u) => {
+    const w = await pool.query(
+      `INSERT INTO workspaces (owner_user_id, name, kind) VALUES ($1, 'Business', 'BUSINESS') RETURNING id`, [u.id]
+    );
+    await pool.query(
+      `INSERT INTO workspaces (owner_user_id, name, kind, sponsored_by_workspace_id)
+       VALUES ($1, 'Sponsored', 'PERSONAL', $2)`, [active.id, w.rows[0].id]
+    );
+  });
+  await protectedCase('workspace-data', async (u) => {
+    const w = await pool.query(
+      `INSERT INTO workspaces (owner_user_id, name, kind) VALUES ($1, 'Shared', 'PERSONAL') RETURNING id`, [u.id]
+    );
+    await pool.query(
+      `INSERT INTO user_accounts (user_id, account_name, account_type, workspace_id)
+       VALUES ($1, 'Other member', 'cash', $2)`, [active.id, w.rows[0].id]
+    );
+  });
+
+  const company = await affiliate(null, { is_master_node: true });
+  const organic = await user('organic-company', { referral_code: 'UNUSED-CODE' });
+  await affiliate(organic, { parent_affiliate_id: company, placement_method: 'orphan_split' });
+  await pool.query('UPDATE users SET referred_by_affiliate_id=$2 WHERE id=$1', [organic.id, company]);
+  await pool.query(
+    `INSERT INTO orphan_assignment_events (affiliate_id, new_user_id, assigned_to_id, tier_level, destination, next_index)
+     VALUES ($1, $2, $1, 1, 'company', 1)`, [company, organic.id]
+  );
+  await pool.query(`INSERT INTO affiliate_houses (user_id, house_number) VALUES ($1, 1), ($1, 2)`, [organic.id]);
+  const solo = await pool.query(`INSERT INTO households (name, owner_id) VALUES ('Solo', $1) RETURNING id`, [organic.id]);
+  await pool.query('INSERT INTO household_members (household_id, user_id) VALUES ($1, $2)', [solo.rows[0].id, organic.id]);
+  await pool.query(`INSERT INTO workspaces (owner_user_id, name, kind) VALUES ($1, 'Solo', 'PERSONAL')`, [organic.id]);
+  removed.push(organic);
+
+  const assigned = await user('organic-assigned');
+  const recipient = await affiliate(active);
+  await pool.query(
+    `INSERT INTO orphan_assignment_events (affiliate_id, new_user_id, assigned_to_id, tier_level, destination, next_index)
+     VALUES ($1, $2, $3, 2, 'orphan_pool', 51)`, [company, assigned.id, recipient]
+  );
+  kept.push(assigned);
+
+  await verifyRetention(kept, removed);
+  assert.strictEqual((await pool.query('SELECT 1 FROM household_members WHERE user_id=$1', [active.id])).rowCount, 1);
+  assert.strictEqual((await pool.query('SELECT 1 FROM user_accounts WHERE user_id=$1', [active.id])).rowCount, 1);
+});
+
+test('standalone allocation ownership and legacy household links retain accounts', async () => {
+  const active = await user('active', { last_login: new Date() });
+  const allocated = await user('allocation-owner');
+  const linked = await user('linked-household');
+  await pool.query('ALTER TABLE transaction_allocations ADD COLUMN user_id INTEGER');
+  try {
+    const tx = await pool.query(
+      'INSERT INTO transactions (user_id, amount_cents) VALUES ($1, 100) RETURNING id', [active.id]
+    );
+    await pool.query(
+      'INSERT INTO transaction_allocations (transaction_id, user_id, amount_cents) VALUES ($1, $2, 100)',
+      [tx.rows[0].id, allocated.id]
+    );
+    const first = await pool.query(`INSERT INTO households (name, owner_id) VALUES ('First', $1) RETURNING id`, [linked.id]);
+    const second = await pool.query(`INSERT INTO households (name, owner_id) VALUES ('Second', $1) RETURNING id`, [active.id]);
+    await pool.query('INSERT INTO household_links (household_id, linked_household_id) VALUES ($1, $2)',
+      [first.rows[0].id, second.rows[0].id]);
+    await verifyRetention([active, allocated, linked], []);
+  } finally {
+    await pool.query('ALTER TABLE transaction_allocations DROP COLUMN user_id');
+  }
+});
+
+test('new waivers and linked records added after scanning prevent deletion', async () => {
+  const changes = [
+    async (id) => governance({ id }, 'forger', 0),
+    async (id) => pool.query(`INSERT INTO bank_accounts (user_id, name) VALUES ($1, 'New bank')`, [id]),
+    async (id) => pool.query(
+      `INSERT INTO transactions (user_id, amount_cents, created_at) VALUES ($1, 100, NOW() - INTERVAL '1 year')`, [id]
+    ),
+    async (id) => user('new-referral', { last_login: new Date(), referred_by_user_id: id }),
+    async (id) => {
+      const other = await user('new-member', { last_login: new Date() });
+      const h = await pool.query(`INSERT INTO households (name, owner_id) VALUES ('New', $1) RETURNING id`, [id]);
+      await pool.query('INSERT INTO household_members (household_id, user_id) VALUES ($1, $2)', [h.rows[0].id, other.id]);
+    }
+  ];
+  live();
+  for (const change of changes) {
+    const u = await user('retention-race');
+    race = change;
+    const result = await call();
+    assert.strictEqual(result.status, 200, JSON.stringify(result.data));
+    assert.strictEqual(result.data.deleted, 0);
+    assert.ok(await exists(u));
+    await nextDayCleanup();
+  }
+});
+
+test('missing or failed retention checks prevent deletion', async () => {
+  const u = await user('retention-error');
+  await pool.query('ALTER TABLE bank_accounts RENAME TO bank_accounts_hidden');
+  try {
+    const dry = await call();
+    assert.strictEqual(dry.status, 503, JSON.stringify(dry.data));
+    assert.ok(dry.data.missing.includes('bank_accounts.user_id'));
+    live();
+    const result = await call();
+    assert.strictEqual(result.status, 503, JSON.stringify(result.data));
+    assert.ok(await exists(u));
+  } finally {
+    await pool.query('ALTER TABLE bank_accounts_hidden RENAME TO bank_accounts');
+  }
+  live();
+  for (const marker of ['/* retention-cleanup-records */', '/* retention-cleanup-beta */']) {
+    if (marker.includes('beta')) await governance(u, 'forger', 0);
+    fault = { match: (sql) => sql.includes(marker) };
+    const result = await call();
+    assert.strictEqual(result.status, 500, JSON.stringify(result.data));
+    assert.ok(await exists(u));
+    fault = null;
+  }
 });

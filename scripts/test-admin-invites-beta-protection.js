@@ -279,6 +279,18 @@ test('cohort packet listing requires an administrator and is read-only', async (
 
 test('inactive unsigned Founder and Prime 100 accounts are retained without granting benefits', async () => {
   const { runInactiveFreeAccountCleanup } = require('../lib/inactiveFreeAccountCleanup');
+  const cleanupClient = await pool.connect();
+  try {
+    await require('../migrations/20261122070000_governance_hiatus_commission_ledger').up(cleanupClient);
+    await require('../migrations/20261030150000_partners_affiliate_referrals_milestones').up(cleanupClient);
+    await require('../migrations/20261213080000_linked_business_personal_workspaces').up(cleanupClient);
+    await cleanupClient.query(`CREATE TABLE IF NOT EXISTS bank_accounts (
+      id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL
+    )`);
+  } finally {
+    cleanupClient.release();
+  }
   const { requireSignedCohortGate } = require('../modules/mod_cohort_invites/handlers');
   const { resolveUserPlaid } = require('../modules/mod_plaid');
 
