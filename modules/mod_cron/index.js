@@ -19,7 +19,7 @@ function createRouter(options = {}) {
     if (!isAuthorized(req)) {
       return res.status(401).json({ success: false, error: 'Unauthorized' });
     }
-    if (req.path !== '/send-reminders') {
+    if (req.path !== '/send-reminders' && req.path !== '/daily-backup') {
       return res.status(404).json({ success: false, error: 'Not found' });
     }
     if (req.method !== 'GET') {
@@ -27,15 +27,21 @@ function createRouter(options = {}) {
       return res.status(405).json({ success: false, error: 'Method not allowed' });
     }
 
+    const job = req.path === '/daily-backup' ? 'daily-backup' : 'send-reminders';
     try {
       const dryRun = req.query && Object.prototype.hasOwnProperty.call(req.query, 'dryRun')
         && req.query.dryRun !== 'false';
-      const result = await require('./reminders').runReminders(getDb(req), {
+      const run = job === 'daily-backup'
+        ? require('./backup').runBackup
+        : require('./reminders').runReminders;
+      const result = await run(getDb(req), {
         dryRun,
         ...(options.now ? { now: options.now } : {})
       });
       console.log('[mod_cron]', JSON.stringify({
-        job: 'send-reminders',
+        job,
+        verified: result.body.verified,
+        snapshotId: result.body.snapshot ? result.body.snapshot.id : undefined,
         mode: result.body.mode,
         status: result.body.status,
         runId: result.body.runId,
@@ -46,9 +52,9 @@ function createRouter(options = {}) {
       return res.status(result.httpStatus).json(result.body);
     } catch (err) {
       const code = runtime.errorCode(err);
-      console.error(`[mod_cron] send-reminders failed: ${code}`);
+      console.error(`[mod_cron] ${job} failed: ${code}`);
       return res.status(err instanceof runtime.CronError ? err.status : 500)
-        .json({ success: false, job: 'send-reminders', error: code });
+        .json({ success: false, job, error: code });
     }
   });
   return router;
@@ -76,7 +82,8 @@ module.exports = {
         status: migrated ? 'ok' : 'degraded',
         version: '1.0.0',
         lastMigration: migrated ? 'cron_runs' : null,
-        remindersMode: runtime.isLive('CRON_REMINDERS_MODE') ? 'live' : 'dry-run'
+        remindersMode: runtime.isLive('CRON_REMINDERS_MODE') ? 'live' : 'dry-run',
+        backupMode: runtime.isLive('CRON_BACKUP_MODE') ? 'live' : 'dry-run'
       };
     } catch (err) {
       return { module: 'mod_cron', status: 'error', version: '1.0.0', error: runtime.errorCode(err) };
