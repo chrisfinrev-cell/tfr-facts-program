@@ -25,7 +25,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <AppChrome>{children}</AppChrome>
           </NdaGate>
           <InactivityGuard />
-          <Script src="/js/live-error-log.js" strategy="afterInteractive" />
           <Script src="/report-issue.js" strategy="afterInteractive" />
         </QueryProvider>
       </body>

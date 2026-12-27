@@ -153,6 +153,14 @@ async function main() {
   assert.ok(separated.codes.every((row) => row.code.startsWith('P100-')));
   assert.deepStrictEqual(launchRow, launchBefore);
 
+  db.rows.find((row) => row.code === batch[2].code).assigned_name = 'Name Only';
+  db.rows.find((row) => row.code === batch[3].code).assigned_email = 'assigned@example.com';
+  const assignedPool = await ensureSharedInvitePool(db, 'admin@factsmoney.com');
+  assert.strictEqual(assignedPool.codes.find((row) => row.code === batch[2].code).assignedName, 'Name Only');
+  assert.strictEqual(assignedPool.codes.find((row) => row.code === batch[2].code).assignedEmail, null);
+  assert.strictEqual(assignedPool.codes.find((row) => row.code === batch[3].code).assignedEmail, 'assigned@example.com');
+  assert.ok(assignedPool.codes.every((row) => row.code.startsWith('P100-')));
+
   const masterRows = [];
   const masterDb = {
     async query(sql, params) {

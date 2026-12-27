@@ -627,9 +627,14 @@ router.post('/generate-invites', requireAdmin, async (req, res) => {
   return respondWithDeliveries(res, created, deliveries);
 });
 
+function inviteCodeHasRecipient(code) {
+  return Boolean(code && [code.assignedEmail, code.sent_to_email, code.assignedName, code.sent_to_name]
+    .some((value) => value != null && String(value).trim() !== ''));
+}
+
 function inviteCodeSignupShape(row, base) {
   const used = row.status === INVITE_STATUS.USED;
-  const assigned = Boolean(row.assignedEmail);
+  const assigned = inviteCodeHasRecipient(row);
   return {
     id: row.id,
     code: row.code,
@@ -670,7 +675,7 @@ router.get('/invite-codes', requireAdmin, async (req, res) => {
     const filtered = wanted ? withLinks.filter((code) => code.status === wanted) : withLinks;
     const count = (status) => withLinks.filter((code) => code.status === status).length;
     const activeCodes = withLinks.filter((code) => code.status === INVITE_STATUS.ACTIVE);
-    const assigned = activeCodes.filter((code) => Boolean(code.assignedEmail || code.sent_to_email)).length;
+    const assigned = activeCodes.filter(inviteCodeHasRecipient).length;
     const available = activeCodes.length - assigned;
     return res.json({
       success: true,
@@ -765,13 +770,15 @@ router.get('/beta-pool', requireAdmin, async (req, res) => {
     const base = appBaseUrl();
     const mapped = codes.map((code) => inviteCodeSignupShape(code, base));
     const count = (status) => mapped.filter((row) => row.status === status).length;
+    const activeCodes = codes.filter((code) => code.status === INVITE_STATUS.ACTIVE);
+    const assigned = activeCodes.filter(inviteCodeHasRecipient).length;
     return res.json({
       success: true,
       size: ADMIN_POOL_SIZE,
       prefix: INVITE_CODE_PREFIX,
       shared: true,
-      available: count('available'),
-      assigned: 0,
+      available: activeCodes.length - assigned,
+      assigned,
       signedUp: count('signed_up'),
       active: mapped.filter((row) => row.inviteStatus === INVITE_STATUS.ACTIVE).length,
       used: mapped.filter((row) => row.inviteStatus === INVITE_STATUS.USED).length,
