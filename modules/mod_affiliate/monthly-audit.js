@@ -222,13 +222,14 @@ async function sumPeriodIncome(pool, userId, collectionMonth) {
 }
 
 /**
- * Persist affiliate heartbeat after a successful /api/audit/complete verification.
- * Soft-noops when the user is not an eligible affiliate.
+ * Persist monthly audit completion after a successful /api/audit/complete verification.
+ * Signed Founder and Prime 100 members can complete the audit without an affiliate record.
  */
 async function persistAffiliateHeartbeatAfterAudit(pool, ctx) {
   const userId = ctx && ctx.userId;
   if (!userId) return;
 
+  let signedMemberWithoutAffiliate = false;
   try {
     const { tableExists } = require('../../lib/transaction-columns');
     const affColRes = await pool.query(
@@ -245,10 +246,28 @@ async function persistAffiliateHeartbeatAfterAudit(pool, ctx) {
       `SELECT ${affSelect} FROM affiliates WHERE user_id = $1`,
       [userId]
     );
-    if (!affResult.rows.length) return;
-    const aff = affResult.rows[0];
-    if (aff.status && !['active', 'at_risk'].includes(aff.status)) return;
-    if (aff.heartbeat_status === 'forfeited') return;
+    const aff = affResult.rows[0] || null;
+    if (!aff) {
+      if (!(await tableExists(pool, 'cohort_agreements_signed'))) return;
+      const hasInvites = await tableExists(pool, 'cohort_invites');
+      // Match the signed-member criteria used by monthly reminders.
+      const signed = await pool.query(
+        `SELECT 1
+           FROM public.cohort_agreements_signed s
+           ${hasInvites ? 'LEFT JOIN public.cohort_invites i ON i.id = s.invite_id' : ''}
+          WHERE s.user_id = $1
+            AND UPPER(s.cohort_type) IN ('FOUNDER', 'PRIME100', 'PRIME_100')
+            AND s.accepted_terms = TRUE
+            AND s.accepted_audit_forfeiture = TRUE
+            ${hasInvites ? "AND UPPER(COALESCE(i.code, '')) NOT LIKE 'FIN-REV-%' AND UPPER(COALESCE(i.status, '')) <> 'REVOKED'" : ''}
+          LIMIT 1`,
+        [userId]
+      );
+      if (!signed.rows.length) return;
+      signedMemberWithoutAffiliate = true;
+    }
+    if (aff && aff.status && !['active', 'at_risk'].includes(aff.status)) return;
+    if (aff && aff.heartbeat_status === 'forfeited') return;
 
     const { getCurrentMonthYear } = require('../../jobs/heartbeat-compliance');
     const monthYear = getCurrentMonthYear();
@@ -265,7 +284,11 @@ async function persistAffiliateHeartbeatAfterAudit(pool, ctx) {
       notesParts.push('Eligible for 90-point adjustment review');
     }
 
-    if (await tableExists(pool, 'affiliate_heartbeats')) {
+    const hasHeartbeats = await tableExists(pool, 'affiliate_heartbeats');
+    if (!hasHeartbeats && signedMemberWithoutAffiliate) {
+      throw new Error('Monthly audit storage is unavailable');
+    }
+    if (hasHeartbeats) {
       await pool.query(
         `
         INSERT INTO affiliate_heartbeats
@@ -292,6 +315,8 @@ async function persistAffiliateHeartbeatAfterAudit(pool, ctx) {
         ]
       );
     }
+
+    if (!aff) return;
 
     const setParts = [];
     const params = [];
@@ -336,6 +361,7 @@ async function persistAffiliateHeartbeatAfterAudit(pool, ctx) {
     }
   } catch (err) {
     console.error('persistAffiliateHeartbeatAfterAudit soft-fail:', err.message);
+    if (signedMemberWithoutAffiliate) throw err;
   }
 }
 
