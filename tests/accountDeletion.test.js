@@ -427,20 +427,48 @@ describe('Account deletion with workspace financial records on local PostgreSQL'
     await pool.query('DELETE FROM users WHERE id = $1', [child]);
   });
 
+  it('lets an administrator delete a referrer named only through referrer_id', async () => {
+    const target = await ownerWith(['draw']);
+    await pool.query('UPDATE users SET referred_by_user_id = $2 WHERE id = $1', [target.id, parentUser]);
+    const referred = await newUser('referrer-id-only');
+    await pool.query('UPDATE users SET referrer_id = $2, referred_by_user_id = NULL WHERE id = $1', [referred, target.id]);
+
+    const r = await request('DELETE', `/api/admin/users/${target.id}`, { notes: 'referrer_id only' }, admin);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.relinked_children, 1);
+    assert.equal(await exists(target.id), false);
+    const leftover = await pool.query(
+      'SELECT COUNT(*)::int AS n FROM users WHERE referrer_id = $1 OR referred_by_user_id = $1',
+      [target.id]
+    );
+    assert.equal(leftover.rows[0].n, 0);
+    const moved = (await pool.query(
+      'SELECT referrer_id, referred_by_user_id FROM users WHERE id = $1',
+      [referred]
+    )).rows[0];
+    assert.equal(moved.referrer_id, parentUser);
+    assert.equal(moved.referred_by_user_id, null);
+    assert.equal((await pool.query('SELECT 1 FROM admin_deletion_log WHERE deleted_user_id = $1', [target.id])).rowCount, 1);
+    await pool.query('UPDATE users SET referrer_id = NULL WHERE id = $1', [referred]);
+    await pool.query('DELETE FROM users WHERE id = $1', [referred]);
+  });
+
   it('rolls back administrator relinking when another record blocks deletion', async () => {
     const target = await ownerWith(['sweep']);
     await pool.query('UPDATE users SET referred_by_user_id = $2 WHERE id = $1', [target.id, parentUser]);
     const child = await newUser('child', target.id);
+    await pool.query('UPDATE users SET referrer_id = $2 WHERE id = $1', [child, target.id]);
     await pool.query('INSERT INTO orphan_pool (user_id) VALUES ($1)', [target.id]);
     const r = await request('DELETE', `/api/admin/users/${target.id}`, {}, admin);
     assert.equal(r.status, 409, JSON.stringify(r.data));
     assert.equal(r.data.error, deletion.BLOCKED_MESSAGE);
     assert.equal(await exists(target.id), true);
     assert.equal((await pool.query('SELECT referred_by_user_id FROM users WHERE id = $1', [child])).rows[0].referred_by_user_id, target.id);
+    assert.equal((await pool.query('SELECT referrer_id FROM users WHERE id = $1', [child])).rows[0].referrer_id, target.id);
     assert.equal((await pool.query('SELECT 1 FROM orphan_pool WHERE user_id = $1', [target.id])).rowCount, 1);
     assert.equal((await pool.query('SELECT 1 FROM admin_deletion_log WHERE deleted_user_id = $1', [target.id])).rowCount, 0);
     await pool.query('DELETE FROM orphan_pool WHERE user_id = $1', [target.id]);
-    await pool.query('UPDATE users SET referred_by_user_id = NULL WHERE id = $1', [child]);
+    await pool.query('UPDATE users SET referred_by_user_id = NULL, referrer_id = NULL WHERE id = $1', [child]);
     await pool.query('DELETE FROM users WHERE id = $1', [child]);
     assert.equal((await request('DELETE', `/api/admin/users/${target.id}`, {}, admin)).status, 200);
   });
