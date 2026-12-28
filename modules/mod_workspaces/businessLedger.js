@@ -18,7 +18,11 @@ const SIGNS = Object.freeze({
   OWNER_DRAW_OUT: -1,
   OWNER_DRAW_OUT_REVERSAL: 1,
   OWNER_DRAW_IN: 1,
-  OWNER_DRAW_IN_REVERSAL: -1
+  OWNER_DRAW_IN_REVERSAL: -1,
+  INTERCOMPANY_OUT: -1,
+  INTERCOMPANY_OUT_REVERSAL: 1,
+  INTERCOMPANY_IN: 1,
+  INTERCOMPANY_IN_REVERSAL: -1
 });
 const RESERVED_TYPES = new Set(Object.keys(SIGNS));
 
@@ -470,7 +474,25 @@ function registerBusinessLedger(router, { pool, requireSession, asyncRoute }) {
     const ready = await prepare(false);
     const workspace = await owned(pool, req.userId, id);
     const blocked = await subsidiaryBlock(pool, workspace);
+    let intercompany;
+    if (workspace.holding_tier || workspace.is_subsidiary === true) {
+      intercompany = (await pool.query(
+        `SELECT t.transaction_id, t.amount, t.allocation_bucket, t.transaction_type,
+                t.transaction_timestamp, t.metadata ->> 'memo' AS memo,
+                c.name AS counterpart_name
+           FROM ledger_transactions t
+           LEFT JOIN workspaces c
+             ON c.id::text = t.metadata ->> 'counterpart_workspace_id' AND c.owner_user_id = $2
+          WHERE t.workspace_id = $1 AND t.user_id = $2 AND t.status = 'COMPLETED'
+            AND t.transaction_type IN ('INTERCOMPANY_OUT', 'INTERCOMPANY_IN',
+                                       'INTERCOMPANY_OUT_REVERSAL', 'INTERCOMPANY_IN_REVERSAL')
+          ORDER BY t.transaction_timestamp DESC, t.transaction_id
+          LIMIT 100`,
+        [id, req.userId]
+      )).rows;
+    }
     return res.json({
+      ...(intercompany ? { intercompany } : {}),
       workspace: {
         id: workspace.id, name: workspace.name, kind: workspace.kind, status: workspace.status,
         ...(blocked ? { readOnlyReason: blocked } : {})
@@ -787,4 +809,7 @@ function registerBusinessLedger(router, { pool, requireSession, asyncRoute }) {
   }));
 }
 
-module.exports = { registerBusinessLedger, RESERVED_TYPES, balances };
+module.exports = {
+  registerBusinessLedger, RESERVED_TYPES, balances, SIGNS, BUSINESS,
+  fail, uuid, cents, memo, zero, entryAllocations, requireFunds, migrated, same, insertEntry
+};
