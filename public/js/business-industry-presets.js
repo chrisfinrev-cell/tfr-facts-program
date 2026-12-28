@@ -306,8 +306,15 @@
         var id = el('fip-workspace').value;
         var chosen = businesses.find(function (item) { return item.id === id; });
         if (chosen) {
-          render(root, chosen, businesses);
-          announce(chosen);
+          if (window.FactsWorkspaceSwitcher && window.FactsWorkspaceSwitcher.switchTo) {
+            window.FactsWorkspaceSwitcher.switchTo(chosen.id).catch(function (err) {
+              window.alert(err.message || 'Could not switch workspace');
+              mount(window.FactsWorkspaceSwitcher.state.activeId);
+            });
+          } else {
+            render(root, chosen, businesses);
+            announce(chosen);
+          }
         }
       });
     }
@@ -373,7 +380,8 @@
       var businesses = workspaces.filter(function (w) { return w.kind === 'BUSINESS'; });
       var activeId = changedId || data.activeWorkspaceId;
       var active = workspaces.find(function (w) { return w.id === activeId; });
-      if (changedId && active && active.kind !== 'BUSINESS') {
+      var hierarchical = workspaces.some(function (w) { return w.holdingTier || w.isSubsidiary; });
+      if ((changedId || hierarchical) && active && active.kind !== 'BUSINESS') {
         previewSequence++;
         selectedWorkspace = null;
         root.innerHTML = '<div class="fip-card"><div class="fip-title">Industry and Allocation Preset</div><div class="fip-sub">Personal workspaces use the personal 6-bucket standard. Switch to a Business workspace to edit its preset.</div></div>';

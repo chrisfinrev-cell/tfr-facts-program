@@ -107,6 +107,7 @@ router.post('/switch', requireSession, asyncRoute(async (req, res) => {
 }));
 
 require('./businessLedger').registerBusinessLedger(router, { pool, requireSession, asyncRoute });
+require('./holdingCompanies').registerHoldingCompanies(router, { pool, requireSession, asyncRoute });
 
 router.get('/industry-presets', requireSession, asyncRoute(async (_req, res) => {
   return res.json({
@@ -207,6 +208,12 @@ async function saveAllocationChange(req, res, change) {
     const previous = await lockBusinessWorkspace(client, workspaceId, req.userId);
     if (previous.status !== 'ACTIVE') {
       const err = new Error('Allocations can only be changed on an active Business workspace.');
+      err.httpStatus = 409;
+      throw err;
+    }
+    const blocked = await require('../../lib/holdingWorkspaces').subsidiaryBlock(client, previous);
+    if (blocked) {
+      const err = new Error(blocked);
       err.httpStatus = 409;
       throw err;
     }
@@ -394,6 +401,15 @@ function serializeWorkspace(row) {
           : row.tier_code === 'INDIVIDUAL'
             ? 'Personal · Individual · Included'
             : 'Personal · Free',
+    ...(row.holding_tier || row.is_subsidiary === true
+      ? {
+          holdingTier: row.holding_tier || null,
+          holdingStatus: row.holding_status || null,
+          parentWorkspaceId: row.parent_workspace_id || null,
+          maxChildWorkspaces: row.max_child_workspaces == null ? null : Number(row.max_child_workspaces),
+          isSubsidiary: row.is_subsidiary === true
+        }
+      : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };

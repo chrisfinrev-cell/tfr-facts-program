@@ -327,7 +327,8 @@
         return '<div class="fbl-balance" data-balance="' + k + '">' + labels[k] + '<strong>' + money(data.balances[k]) + '</strong></div>';
       }).join('');
 
-      var enabled = data.ready && data.workspace.status === 'ACTIVE';
+      var enabled = data.ready && data.workspace.status === 'ACTIVE' && !data.workspace.readOnlyReason;
+      if (data.workspace.readOnlyReason) status(data.workspace.readOnlyReason, true);
       if (el('fbl-record-btn')) {
         ['fbl-record-btn', 'fbl-opening-btn'].forEach(function (id) {
           el(id).setAttribute('data-disabled', enabled ? '0' : '1');
@@ -363,7 +364,12 @@
       el('fbl-transfers').innerHTML = data.transfers.length ? data.transfers.map(function (t) {
         var relatedActive = [t.business_workspace_id, t.personal_workspace_id].every(function (id) {
           var item = workspaces.find(function (x) { return x.id === id; });
-          return item && item.status === 'ACTIVE';
+          if (!item || item.status !== 'ACTIVE') return false;
+          if (item.isSubsidiary) {
+            var parent = workspaces.find(function (x) { return x.id === item.parentWorkspaceId; });
+            return Boolean(parent && parent.status === 'ACTIVE' && parent.holdingStatus === 'ACTIVE');
+          }
+          return true;
         });
         return '<div class="fbl-entry" data-transfer-id="' + esc(t.id) + '"><strong>' + money(t.amount_cents) +
           '</strong> · ' + esc(date(t.executed_at)) + '<br>' + esc(t.business_name) + ' (' +
