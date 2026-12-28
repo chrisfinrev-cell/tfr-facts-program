@@ -22073,7 +22073,13 @@ app.post('/api/settings/delete-account', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'Incorrect password' });
     }
 
-    // Send farewell email before deletion
+    // Delete the account first; the session ends and the farewell email is sent only after it succeeds.
+    await require('./lib/accountDeletion').deleteAccount(pool, userId);
+
+    // Destroy session
+    if (req.session) await new Promise((resolve) => req.session.destroy(() => resolve()));
+
+    // Send farewell email
     try {
       await sendEmail({
           to: user.email,
@@ -22097,15 +22103,12 @@ app.post('/api/settings/delete-account', requireAuth, async (req, res) => {
       console.error('[Settings] Account deletion email failed:', emailErr.message);
     }
 
-    // Destroy session first
-    req.session.destroy(() => {});
-
-    // Delete user (cascades to related data via FK constraints)
-    await pool.query('DELETE FROM users WHERE id = $1', [userId]);
-
     res.json({ success: true, message: 'Your account has been permanently deleted' });
   } catch (err) {
     console.error('POST /api/settings/delete-account error:', err.message);
+    if (err instanceof require('./lib/accountDeletion').AccountDeletionError) {
+      return res.status(err.status).json({ error: err.message });
+    }
     res.status(500).json({ error: 'Failed to delete account. Please try again.' });
   }
 });
