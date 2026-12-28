@@ -194,6 +194,9 @@
         '<h3>Deposit history</h3><div id="fbl-deposits"></div>';
     }
     html += '<h3>Owner\'s Draw history</h3><div id="fbl-transfers"></div>';
+    if (workspace.holdingTier || workspace.isSubsidiary) {
+      html += '<h3>Intercompany transfer entries</h3><div id="fbl-intercompany"></div>';
+    }
     root.innerHTML = html;
 
     if (business) {
@@ -379,6 +382,20 @@
           (t.reversed_by ? '<br>Reversed' : '<br>' + reverseButton('transfer', t.id, data.ready && relatedActive)) +
           '</div>';
       }).join('') : '<p>No Owner\'s Draw transfers recorded.</p>';
+
+      if (el('fbl-intercompany')) {
+        var entries = data.intercompany || [];
+        var names = {
+          INTERCOMPANY_OUT: 'Sent to ', INTERCOMPANY_IN: 'Received from ',
+          INTERCOMPANY_OUT_REVERSAL: 'Returned from ', INTERCOMPANY_IN_REVERSAL: 'Returned to '
+        };
+        el('fbl-intercompany').innerHTML = entries.length ? entries.map(function (e) {
+          return '<div class="fbl-entry" data-intercompany-id="' + esc(e.transaction_id) + '"><strong>' +
+            money(Math.round(Number(e.amount) * 100)) + '</strong> · ' + esc(LABELS[e.allocation_bucket] || e.allocation_bucket) +
+            ' · ' + esc(date(e.transaction_timestamp)) + '<br>' + esc(names[e.transaction_type] || '') +
+            esc(e.counterpart_name || 'another workspace') + (e.memo ? '<br>' + esc(e.memo) : '') + '</div>';
+        }).join('') : '<p>No intercompany transfer entries.</p>';
+      }
     }).catch(function (err) {
       if (seq === loadSeq) status(err.message || 'Could not load balances.', true);
     });
