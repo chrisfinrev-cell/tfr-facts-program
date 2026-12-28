@@ -108,7 +108,8 @@ router.post('/switch', requireSession, asyncRoute(async (req, res) => {
 
 require('./businessLedger').registerBusinessLedger(router, { pool, requireSession, asyncRoute });
 require('./holdingCompanies').registerHoldingCompanies(router, { pool, requireSession, asyncRoute });
-require('./intercompanyTransfers').registerIntercompanyTransfers(router, { pool, requireSession, asyncRoute });
+const transfers = require('./intercompanyTransfers').registerIntercompanyTransfers(router, { pool, requireSession, asyncRoute });
+require('./holdingSweeps').registerHoldingSweeps(router, { pool, requireSession, transfers });
 
 router.get('/industry-presets', requireSession, asyncRoute(async (_req, res) => {
   return res.json({

@@ -479,6 +479,7 @@ function registerBusinessLedger(router, { pool, requireSession, asyncRoute }) {
       intercompany = (await pool.query(
         `SELECT t.transaction_id, t.amount, t.allocation_bucket, t.transaction_type,
                 t.transaction_timestamp, t.metadata ->> 'memo' AS memo,
+                t.metadata ->> 'sweep_id' AS sweep_id,
                 c.name AS counterpart_name
            FROM ledger_transactions t
            LEFT JOIN workspaces c

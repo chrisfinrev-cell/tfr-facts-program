@@ -157,6 +157,12 @@ async function buildRollup(db, parentId, ownerId) {
   let eliminated = 0;
   let eliminatedCount = 0;
   let archivedNet = 0;
+  const sweepRuns = new Set();
+  const sweeps = {
+    sweepCount: 0, transferCount: 0, sweptCents: 0, reversedCents: 0, netCents: 0,
+    byBucket: { RES: 0, NEC: 0 }, subsidiaries: []
+  };
+  const sweptBy = new Map();
   for (const pair of pairs.values()) {
     const out = pair.INTERCOMPANY_OUT;
     const incoming = pair.INTERCOMPANY_IN;
@@ -166,6 +172,29 @@ async function buildRollup(db, parentId, ownerId) {
     const outReversed = reversed.has(out.transaction_id);
     if (outReversed !== reversed.has(incoming.transaction_id)) {
       fail(409, 'An existing intercompany reversal is incomplete.');
+    }
+    const sweepId = out.metadata && out.metadata.sweep_id;
+    if (sweepId) {
+      sweepRuns.add(sweepId);
+      sweeps.transferCount += 1;
+      sweeps.sweptCents += amount;
+      const sub = sweptBy.get(out.workspace_id) || {
+        id: out.workspace_id,
+        name: (group.find((w) => w.id === out.workspace_id) || {}).name || '',
+        archived: !included.has(out.workspace_id),
+        sweptCents: 0, reversedCents: 0, netCents: 0
+      };
+      sub.sweptCents += amount;
+      if (outReversed) {
+        sweeps.reversedCents += amount;
+        sub.reversedCents += amount;
+      } else {
+        sweeps.netCents += amount;
+        sub.netCents += amount;
+        const bucket = out.allocation_bucket;
+        sweeps.byBucket[bucket] = (sweeps.byBucket[bucket] || 0) + amount;
+      }
+      sweptBy.set(out.workspace_id, sub);
     }
     if (outReversed) continue;
     const fromIn = included.has(out.workspace_id);
@@ -190,6 +219,9 @@ async function buildRollup(db, parentId, ownerId) {
       internalActivity += total(entryAllocations(out)) * (reversed.has(out.transaction_id) ? 2 : 1);
     }
   }
+
+  sweeps.sweepCount = sweepRuns.size;
+  sweeps.subsidiaries = group.filter((w) => sweptBy.has(w.id)).map((w) => sweptBy.get(w.id));
 
   const archivedBalances = zero();
   for (const entity of archived) {
@@ -220,6 +252,7 @@ async function buildRollup(db, parentId, ownerId) {
       combinedOutflowAfterCents: outflow - internalActivity,
       netWithArchivedCents: archivedNet
     },
+    sweepSummary: sweeps,
     archived: {
       entities: archived,
       balances: businessOnly(archivedBalances),
@@ -306,10 +339,12 @@ function registerIntercompanyTransfers(router, { pool, requireSession, asyncRout
       `SELECT t.id, t.holding_workspace_id, t.from_workspace_id, t.to_workspace_id,
               t.amount_cents, t.bucket, t.from_ledger_entry_id, t.to_ledger_entry_id,
               t.memo, t.created_at, f.name AS from_name, d.name AS to_name,
+              o.metadata ->> 'sweep_id' AS sweep_id,
               r.transaction_id AS reversed_by, r.transaction_timestamp AS reversed_at
          FROM intercompany_transfers t
          JOIN workspaces f ON f.id = t.from_workspace_id AND f.owner_user_id = t.owner_user_id
          JOIN workspaces d ON d.id = t.to_workspace_id AND d.owner_user_id = t.owner_user_id
+         LEFT JOIN ledger_transactions o ON o.transaction_id = t.from_ledger_entry_id AND o.user_id = t.owner_user_id
          LEFT JOIN ledger_transactions r ON r.reverses_transaction_id = t.from_ledger_entry_id
         WHERE t.owner_user_id = $1 AND t.holding_workspace_id = $2 ${filter}
         ORDER BY t.created_at DESC, t.id
@@ -415,6 +450,51 @@ function registerIntercompanyTransfers(router, { pool, requireSession, asyncRout
     return { ...row, amount_cents: Number(row.amount_cents) };
   }
 
+  // Writes one paired intercompany transfer. Callers hold the owner lock and
+  // have already checked the holding group and the source balance.
+  async function recordTransfer(client, req, { holdingId, fromId, toId, amount, bucket, note, idem = {}, transferKeyValue, sweep }) {
+    const transferId = crypto.randomUUID();
+    const calc = calculation(bucket, amount);
+    const base = {
+      bridge: 'intercompany',
+      transfer_id: transferId,
+      holding_workspace_id: holdingId,
+      amount_cents: amount,
+      bucket,
+      allocations: calc.allocations,
+      calculation: calc,
+      memo: note,
+      ...(sweep || {})
+    };
+    const out = await insertEntry(client, {
+      userId: req.userId, amountCents: amount, bucket, type: 'INTERCOMPANY_OUT', workspaceId: fromId,
+      metadata: { ...base, direction: 'out', counterpart_workspace_id: toId },
+      ...idem
+    });
+    const incoming = await insertEntry(client, {
+      userId: req.userId, amountCents: amount, bucket, type: 'INTERCOMPANY_IN', workspaceId: toId,
+      metadata: { ...base, direction: 'in', counterpart_workspace_id: fromId }
+    });
+    const { rows } = await client.query(
+      `INSERT INTO intercompany_transfers (
+         id, owner_user_id, holding_workspace_id, from_workspace_id, to_workspace_id,
+         amount_cents, bucket, from_ledger_entry_id, to_ledger_entry_id, idempotency_key, memo
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+       RETURNING *`,
+      [transferId, req.userId, holdingId, fromId, toId, amount, bucket, out.transaction_id, incoming.transaction_id,
+        transferKeyValue || idem.key, note]
+    );
+    await audit(client, req, fromId, 'INTERCOMPANY_TRANSFER_RECORDED', {
+      transfer_id: transferId, holding_workspace_id: holdingId,
+      from_workspace_id: fromId, to_workspace_id: toId,
+      amount_cents: amount, bucket,
+      from_ledger_entry_id: out.transaction_id, to_ledger_entry_id: incoming.transaction_id,
+      calculation: calc,
+      ...(sweep ? { sweep_id: sweep.sweep_id } : {})
+    });
+    return rows[0];
+  }
+
   router.post('/holdings/:workspaceId/transfers', requireSession, route(async (req, res) => {
     const holdingId = uuid(req.params.workspaceId);
     const body = req.body || {};
@@ -429,43 +509,8 @@ function registerIntercompanyTransfers(router, { pool, requireSession, asyncRout
     return write(req, res, 'intercompany_transfer', request, async (client, workspaces, idem) => {
       requireGroup(workspaces, holdingId, fromId, toId);
       requireFunds(await balances(client, fromId), { [bucket]: amount });
-      const transferId = crypto.randomUUID();
-      const calc = calculation(bucket, amount);
-      const base = {
-        bridge: 'intercompany',
-        transfer_id: transferId,
-        holding_workspace_id: holdingId,
-        amount_cents: amount,
-        bucket,
-        allocations: calc.allocations,
-        calculation: calc,
-        memo: note
-      };
-      const out = await insertEntry(client, {
-        userId: req.userId, amountCents: amount, bucket, type: 'INTERCOMPANY_OUT', workspaceId: fromId,
-        metadata: { ...base, direction: 'out', counterpart_workspace_id: toId },
-        ...idem
-      });
-      const incoming = await insertEntry(client, {
-        userId: req.userId, amountCents: amount, bucket, type: 'INTERCOMPANY_IN', workspaceId: toId,
-        metadata: { ...base, direction: 'in', counterpart_workspace_id: fromId }
-      });
-      const { rows } = await client.query(
-        `INSERT INTO intercompany_transfers (
-           id, owner_user_id, holding_workspace_id, from_workspace_id, to_workspace_id,
-           amount_cents, bucket, from_ledger_entry_id, to_ledger_entry_id, idempotency_key, memo
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-         RETURNING *`,
-        [transferId, req.userId, holdingId, fromId, toId, amount, bucket, out.transaction_id, incoming.transaction_id, idem.key, note]
-      );
-      await audit(client, req, fromId, 'INTERCOMPANY_TRANSFER_RECORDED', {
-        transfer_id: transferId, holding_workspace_id: holdingId,
-        from_workspace_id: fromId, to_workspace_id: toId,
-        amount_cents: amount, bucket,
-        from_ledger_entry_id: out.transaction_id, to_ledger_entry_id: incoming.transaction_id,
-        calculation: calc
-      });
-      return { success: true, transfer: publicTransfer(rows[0]) };
+      const transfer = await recordTransfer(client, req, { holdingId, fromId, toId, amount, bucket, note, idem });
+      return { success: true, transfer: publicTransfer(transfer) };
     }, async (client, entry) => {
       const { rows } = await client.query(
         'SELECT * FROM intercompany_transfers WHERE from_ledger_entry_id = $1 AND owner_user_id = $2',
@@ -475,6 +520,69 @@ function registerIntercompanyTransfers(router, { pool, requireSession, asyncRout
       return { success: true, transfer: publicTransfer(rows[0]) };
     });
   }));
+
+  async function reverseTransfer(client, req, workspaces, holdingId, transfer, reason, idem = {}) {
+    requireGroup(workspaces, holdingId, transfer.from_workspace_id, transfer.to_workspace_id);
+    const amount = Number(transfer.amount_cents);
+    const { rows } = await client.query(
+      'SELECT * FROM ledger_transactions WHERE transaction_id = ANY($1::uuid[]) AND user_id = $2 FOR UPDATE',
+      [[transfer.from_ledger_entry_id, transfer.to_ledger_entry_id], req.userId]
+    );
+    const out = rows.find((r) => r.transaction_id === transfer.from_ledger_entry_id);
+    const incoming = rows.find((r) => r.transaction_id === transfer.to_ledger_entry_id);
+    const valid = (entry, type, workspaceId) => entry && entry.transaction_type === type &&
+      entry.workspace_id === workspaceId && entry.status === 'COMPLETED' &&
+      entryAllocations(entry)[transfer.bucket] === amount && total(entryAllocations(entry)) === amount;
+    if (!valid(out, 'INTERCOMPANY_OUT', transfer.from_workspace_id) ||
+        !valid(incoming, 'INTERCOMPANY_IN', transfer.to_workspace_id)) {
+      fail(409, 'The original intercompany ledger entries are incomplete.');
+    }
+    const already = await client.query(
+      'SELECT 1 FROM ledger_transactions WHERE reverses_transaction_id = ANY($1::uuid[])',
+      [[out.transaction_id, incoming.transaction_id]]
+    );
+    if (already.rows[0]) fail(409, 'This intercompany transfer has already been reversed.', { code: 'ALREADY_REVERSED' });
+
+    // The original destination returns the funds.
+    requireFunds(await balances(client, transfer.to_workspace_id), { [transfer.bucket]: amount });
+    const calc = calculation(transfer.bucket, amount);
+    const sweep = out.metadata && out.metadata.sweep_id ? { sweep_id: out.metadata.sweep_id } : {};
+    const reverse = (entry, direction, counterpart, extra = {}) => insertEntry(client, {
+      userId: req.userId,
+      amountCents: amount,
+      bucket: transfer.bucket,
+      type: `${entry.transaction_type}_REVERSAL`,
+      workspaceId: entry.workspace_id,
+      reverses: entry.transaction_id,
+      metadata: {
+        bridge: 'intercompany',
+        transfer_id: transfer.id,
+        holding_workspace_id: holdingId,
+        direction,
+        counterpart_workspace_id: counterpart,
+        reverses_transaction_id: entry.transaction_id,
+        original_transaction_type: entry.transaction_type,
+        amount_cents: amount,
+        bucket: transfer.bucket,
+        allocations: calc.allocations,
+        calculation: calc,
+        memo: reason,
+        ...sweep
+      },
+      ...extra
+    });
+    const fromReversal = await reverse(out, 'in', transfer.to_workspace_id, idem);
+    const toReversal = await reverse(incoming, 'out', transfer.from_workspace_id);
+    await audit(client, req, transfer.to_workspace_id, 'INTERCOMPANY_TRANSFER_REVERSED', {
+      transfer_id: transfer.id, holding_workspace_id: holdingId,
+      from_workspace_id: transfer.from_workspace_id, to_workspace_id: transfer.to_workspace_id,
+      amount_cents: amount, bucket: transfer.bucket,
+      from_reversal_entry_id: fromReversal.transaction_id, to_reversal_entry_id: toReversal.transaction_id,
+      calculation: calc,
+      ...sweep
+    });
+    return { fromReversal, toReversal };
+  }
 
   router.post('/holdings/:workspaceId/transfers/:transferId/reverse', requireSession, route(async (req, res) => {
     const holdingId = uuid(req.params.workspaceId);
@@ -497,62 +605,7 @@ function registerIntercompanyTransfers(router, { pool, requireSession, asyncRout
     return write(req, res, 'reverse_intercompany_transfer', { holdingWorkspaceId: holdingId, transferId, memo: reason },
       async (client, workspaces, idem) => {
         const transfer = await findTransfer(client);
-        requireGroup(workspaces, holdingId, transfer.from_workspace_id, transfer.to_workspace_id);
-        const amount = Number(transfer.amount_cents);
-        const { rows } = await client.query(
-          'SELECT * FROM ledger_transactions WHERE transaction_id = ANY($1::uuid[]) AND user_id = $2 FOR UPDATE',
-          [[transfer.from_ledger_entry_id, transfer.to_ledger_entry_id], req.userId]
-        );
-        const out = rows.find((r) => r.transaction_id === transfer.from_ledger_entry_id);
-        const incoming = rows.find((r) => r.transaction_id === transfer.to_ledger_entry_id);
-        const valid = (entry, type, workspaceId) => entry && entry.transaction_type === type &&
-          entry.workspace_id === workspaceId && entry.status === 'COMPLETED' &&
-          entryAllocations(entry)[transfer.bucket] === amount && total(entryAllocations(entry)) === amount;
-        if (!valid(out, 'INTERCOMPANY_OUT', transfer.from_workspace_id) ||
-            !valid(incoming, 'INTERCOMPANY_IN', transfer.to_workspace_id)) {
-          fail(409, 'The original intercompany ledger entries are incomplete.');
-        }
-        const already = await client.query(
-          'SELECT 1 FROM ledger_transactions WHERE reverses_transaction_id = ANY($1::uuid[])',
-          [[out.transaction_id, incoming.transaction_id]]
-        );
-        if (already.rows[0]) fail(409, 'This intercompany transfer has already been reversed.', { code: 'ALREADY_REVERSED' });
-
-        // The original destination returns the funds.
-        requireFunds(await balances(client, transfer.to_workspace_id), { [transfer.bucket]: amount });
-        const calc = calculation(transfer.bucket, amount);
-        const reverse = (entry, direction, counterpart, extra = {}) => insertEntry(client, {
-          userId: req.userId,
-          amountCents: amount,
-          bucket: transfer.bucket,
-          type: `${entry.transaction_type}_REVERSAL`,
-          workspaceId: entry.workspace_id,
-          reverses: entry.transaction_id,
-          metadata: {
-            bridge: 'intercompany',
-            transfer_id: transfer.id,
-            holding_workspace_id: holdingId,
-            direction,
-            counterpart_workspace_id: counterpart,
-            reverses_transaction_id: entry.transaction_id,
-            original_transaction_type: entry.transaction_type,
-            amount_cents: amount,
-            bucket: transfer.bucket,
-            allocations: calc.allocations,
-            calculation: calc,
-            memo: reason
-          },
-          ...extra
-        });
-        const fromReversal = await reverse(out, 'in', transfer.to_workspace_id, idem);
-        const toReversal = await reverse(incoming, 'out', transfer.from_workspace_id);
-        await audit(client, req, transfer.to_workspace_id, 'INTERCOMPANY_TRANSFER_REVERSED', {
-          transfer_id: transfer.id, holding_workspace_id: holdingId,
-          from_workspace_id: transfer.from_workspace_id, to_workspace_id: transfer.to_workspace_id,
-          amount_cents: amount, bucket: transfer.bucket,
-          from_reversal_entry_id: fromReversal.transaction_id, to_reversal_entry_id: toReversal.transaction_id,
-          calculation: calc
-        });
+        const { fromReversal, toReversal } = await reverseTransfer(client, req, workspaces, holdingId, transfer, reason, idem);
         return { success: true, transferId, fromReversal, toReversal };
       },
       async (client, entry) => {
@@ -565,6 +618,8 @@ function registerIntercompanyTransfers(router, { pool, requireSession, asyncRout
         return { success: true, transferId, fromReversal, toReversal: rows[0] || null };
       });
   }));
+
+  return { route, requireAdmin, readOnly, ownedHolding, ensureAudit, audit, write, requireGroup, recordTransfer, reverseTransfer };
 }
 
 module.exports = { registerIntercompanyTransfers, buildRollup };
