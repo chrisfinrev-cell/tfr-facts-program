@@ -138,7 +138,7 @@ async function writeManualEntry(req, res, db) {
 
     if (require('../mod_workspaces/businessLedger').RESERVED_TYPES.has(transactionType.trim().toUpperCase())) {
       return res.status(400).json({
-        error: 'Use the Business deposit, Owner\'s Draw, or reversal action to record this entry.'
+        error: 'Use the Business deposit, Owner\'s Draw, intercompany transfer, cash sweep, or reversal action to record this entry.'
       });
     }
 

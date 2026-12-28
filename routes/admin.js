@@ -3146,48 +3146,22 @@ router.delete('/users/:id', requireAuth, async (req, res) => {
     const txCountRes = await pool.query('SELECT COUNT(*) AS count FROM transactions WHERE user_id = $1', [targetUserId]);
     const txCount = parseInt(txCountRes.rows[0].count, 10);
 
-    // ── Affiliate tree re-linking ──────────────────────────────────────────────
+    // ── Re-link the referral and affiliate trees and delete the user in one transaction ──
     // When we delete user X who sits in the tree:
     //   - X's parent = X.referred_by_user_id (upline)
     //   - X's children = users WHERE referred_by_user_id = X.id
     // Re-link: set children's referred_by_user_id to X's parent (grandparent)
-    const parentUserId = target.referred_by_user_id; // may be null (root node)
-
-    const childUsersRes = await pool.query(
-      'SELECT id FROM users WHERE referred_by_user_id = $1',
-      [targetUserId]
-    );
-    const childCount = childUsersRes.rows.length;
-
-    // Re-link child users to grandparent
-    if (childCount > 0) {
-      await pool.query(
-        'UPDATE users SET referred_by_user_id = $1 WHERE referred_by_user_id = $2',
-        [parentUserId || null, targetUserId]
-      );
+    let deletion;
+    try {
+      deletion = await require('../lib/accountDeletion').deleteAccount(pool, targetUserId, { relink: true });
+    } catch (err) {
+      if (err instanceof require('../lib/accountDeletion').AccountDeletionError) {
+        return res.status(err.status).json({ success: false, error: err.message });
+      }
+      throw err;
     }
-
-    // Also re-link affiliate tree nodes
-    // Find this user's affiliate record
-    const affiliateRes = await pool.query('SELECT id, parent_affiliate_id FROM affiliates WHERE user_id = $1', [targetUserId]);
-    let affiliateChildrenCount = 0;
-    if (affiliateRes.rows.length) {
-      const aff = affiliateRes.rows[0];
-      const parentAffiliateId = aff.parent_affiliate_id; // grandparent in affiliate tree
-
-      // Re-link affiliate children to grandparent
-      const affChildRes = await pool.query(
-        'UPDATE affiliates SET parent_affiliate_id = $1 WHERE parent_affiliate_id = $2',
-        [parentAffiliateId || null, aff.id]
-      );
-      affiliateChildrenCount = affChildRes.rowCount || 0;
-    }
-
-    const treeRelinked = (childCount + affiliateChildrenCount) > 0;
-    const totalChildrenRelinked = childCount + affiliateChildrenCount;
-
-    // ── Delete user (cascades all related data via FK constraints) ─────────────
-    await pool.query('DELETE FROM users WHERE id = $1', [targetUserId]);
+    const treeRelinked = (deletion.childCount + deletion.affiliateChildrenCount) > 0;
+    const totalChildrenRelinked = deletion.childCount + deletion.affiliateChildrenCount;
 
     // ── Write audit log ────────────────────────────────────────────────────────
     try {
