@@ -78,6 +78,19 @@
     if (x.netWithArchivedCents) {
       html += '<p data-fhl-archived-net>Net transfers with archived subsidiaries: ' + money(x.netWithArchivedCents) + '</p>';
     }
+    var sw = r.sweepSummary;
+    if (sw) {
+      html += '<h3>Cash sweep summary</h3><div class="fhl-card" data-fhl-sweeps>' +
+        (sw.sweepCount
+          ? '<strong data-fhl-sweep-net>' + money(sw.netCents) + '</strong> net swept into the holding company<br>' +
+            esc(sw.sweepCount) + ' sweep' + (sw.sweepCount === 1 ? '' : 's') + ' · ' + money(sw.sweptCents) + ' swept · ' +
+            money(sw.reversedCents) + ' reversed<br>Reserves ' + money(sw.byBucket.RES) + ' · Operations ' + money(sw.byBucket.NEC) +
+            sw.subsidiaries.map(function (s) {
+              return '<br>' + esc(s.name) + (s.archived ? ' (archived)' : '') + ': ' + money(s.netCents);
+            }).join('') +
+            '<br>Sweeps are included in the intercompany transfers above and are not added to the consolidated total again.'
+          : 'No cash sweeps recorded.') + '</div>';
+    }
     html += '<h3>Entity balances</h3><div data-fhl-entities>' +
       r.entities.map(function (e) { return entityCard(e, selected); }).join('') + '</div>';
     html += '<h3>Archived subsidiaries</h3><div data-fhl-archived>' +
@@ -165,6 +178,7 @@
           var d = new Date(t.created_at);
           return '<div class="fhl-card" data-fhl-transfer="' + esc(t.id) + '"><strong>' + money(t.amount_cents) + '</strong> · ' +
             esc(LABELS[t.bucket] || t.bucket) + ' · ' + esc(isNaN(d.getTime()) ? '' : d.toLocaleString()) +
+            (t.sweep_id ? ' · Cash sweep' : '') +
             '<br>' + esc(t.from_name) + ' → ' + esc(t.to_name) +
             (t.memo ? '<br>' + esc(t.memo) : '') +
             (t.reversed_by ? '<br>Reversed' : '<br><button type="button" class="fhl-secondary" data-fhl-reverse="' + esc(t.id) + '"' +

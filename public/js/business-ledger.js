@@ -392,7 +392,8 @@
         el('fbl-intercompany').innerHTML = entries.length ? entries.map(function (e) {
           return '<div class="fbl-entry" data-intercompany-id="' + esc(e.transaction_id) + '"><strong>' +
             money(Math.round(Number(e.amount) * 100)) + '</strong> · ' + esc(LABELS[e.allocation_bucket] || e.allocation_bucket) +
-            ' · ' + esc(date(e.transaction_timestamp)) + '<br>' + esc(names[e.transaction_type] || '') +
+            ' · ' + esc(date(e.transaction_timestamp)) + (e.sweep_id ? ' · Cash sweep' : '') +
+            '<br>' + esc(names[e.transaction_type] || '') +
             esc(e.counterpart_name || 'another workspace') + (e.memo ? '<br>' + esc(e.memo) : '') + '</div>';
         }).join('') : '<p>No intercompany transfer entries.</p>';
       }
