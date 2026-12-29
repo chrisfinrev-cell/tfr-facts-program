@@ -74,6 +74,7 @@ describe('follow-up PR 4 source guards', () => {
     expect(scanner).not.toMatch(/localStorage\.getItem/);
     expect(read('server.js')).toMatch(/app\.get\('\/receipt-scanner', requireSignedInPage/);
     expect(read('server.js')).toMatch(/app\.get\('\/business-pro-dashboard\.html', requireSignedInPage/);
+    expect(read('server.js')).toMatch(/app\.get\('\/business-pro-heartbeat\.html', requireSignedInPage/);
   });
 
   test('dashboard links to the workspace panels and Stripe returns keep query params', () => {

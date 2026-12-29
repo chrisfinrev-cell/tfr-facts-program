@@ -51,6 +51,20 @@ export default function Dashboard() {
     refetchOnWindowFocus: true
   });
 
+  const workspacesQuery = useQuery({
+    queryKey: ['workspaces', 'dashboard'],
+    queryFn: async () => {
+      const { data } = await api.get('/api/workspaces');
+      return data as { workspaces?: Array<{ kind?: string; status?: string }> };
+    },
+    staleTime: 0,
+    refetchOnMount: 'always'
+  });
+
+  const hasBusinessWorkspace = (workspacesQuery.data?.workspaces || []).some(
+    (workspace) => workspace.kind === 'BUSINESS' && workspace.status === 'ACTIVE'
+  );
+
   const rows = bucketsQuery.data || [];
   const loadError = bucketsQuery.isError
     ? ((bucketsQuery.error as { response?: { data?: { error?: string } }; message?: string })
@@ -122,12 +136,14 @@ export default function Dashboard() {
             >
               Accounts
             </Link>
-            <a
-              href="/business-pro-dashboard.html"
-              className="rounded-lg border border-slate-600 px-3 py-2 text-center text-sm text-slate-200 hover:bg-slate-800"
-            >
-              Workspace panels
-            </a>
+            {hasBusinessWorkspace ? (
+              <a
+                href="/business-pro-dashboard.html"
+                className="rounded-lg border border-slate-600 px-3 py-2 text-center text-sm text-slate-200 hover:bg-slate-800"
+              >
+                Workspace panels
+              </a>
+            ) : null}
             <a
               href="/receipt-scanner"
               className="rounded-lg border border-slate-600 px-3 py-2 text-center text-sm text-slate-200 hover:bg-slate-800"

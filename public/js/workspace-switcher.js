@@ -108,7 +108,11 @@
 
   function personalSegmentLabel(personal) {
     if (!personal) return 'Personal';
-    return personal.eliteUnlocked ? 'Elite' : 'Individual · Included';
+    if (personal.eliteUnlocked) return 'Elite';
+    if (personal.tierCode === 'INDIVIDUAL' || personal.tier_code === 'INDIVIDUAL') {
+      return 'Individual · Included';
+    }
+    return 'Free';
   }
 
   function stripEliteQueryParams() {

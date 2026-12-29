@@ -150,6 +150,16 @@ router.post('/bucket-cert', requireAuth, async (req, res) => {
 //   Friday Sweep, Heartbeat Audit, Wealth Bridge
 // ─────────────────────────────────────────────────────────────────────────────
 
+async function userHasBusinessProAccess(userId) {
+  const result = await pool.query(
+    'SELECT pricing_tier FROM users WHERE id = $1',
+    [userId]
+  );
+  if (!result.rows.length) return false;
+  if (['business_core', 'business_bundle'].includes(result.rows[0].pricing_tier)) return true;
+  return require('../lib/holdingWorkspaces').userHasActiveHolding(pool, userId);
+}
+
 // GET /api/business-pro/dashboard — summary data for Business Pro command center
 router.get('/dashboard', requireAuth, async (req, res) => {
   try {
@@ -162,6 +172,9 @@ router.get('/dashboard', requireAuth, async (req, res) => {
     );
     if (!result.rows.length) return res.status(404).json({ success: false, message: 'User not found.' });
     const u = result.rows[0];
+    if (!await userHasBusinessProAccess(req.userId)) {
+      return res.status(403).json({ success: false, message: 'Business access required.' });
+    }
     const sovereigntyFloor = u.survival_burn_cents ? u.survival_burn_cents * 6 : 0;
     const bucket3          = u.bucket3_balance_cents || 0;
     const floorMet         = bucket3 >= sovereigntyFloor && sovereigntyFloor > 0;
@@ -290,11 +303,14 @@ router.get('/sweeps', requireAuth, async (req, res) => {
 router.get('/heartbeat/status', requireAuth, async (req, res) => {
   try {
     const uRes = await pool.query(
-      `SELECT heartbeat_in_truth, heartbeat_consecutive_passes FROM users WHERE id = $1`,
+      `SELECT pricing_tier, heartbeat_in_truth, heartbeat_consecutive_passes FROM users WHERE id = $1`,
       [req.userId]
     );
     if (!uRes.rows.length) return res.status(404).json({ success: false, message: 'User not found.' });
     const u = uRes.rows[0];
+    if (!await userHasBusinessProAccess(req.userId)) {
+      return res.status(403).json({ success: false, message: 'Business access required.' });
+    }
 
     // Determine audit window (1st-7th of current month)
     const now      = new Date();

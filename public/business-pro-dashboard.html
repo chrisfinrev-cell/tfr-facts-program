@@ -542,7 +542,7 @@
       dashData = await api('GET', '/api/business-pro/dashboard');
       if (!dashData.success) {
         document.body.innerHTML = '<div style="text-align:center;padding:80px 20px;color:#f87171;">Business access required.<br><a href="/dashboard" style="color:#06b6d4;">← Return to app</a></div>';
-        return;
+        return false;
       }
       renderStatus(dashData);
       renderStats(dashData);
@@ -553,7 +553,8 @@
         previewSweep();
       }
       document.getElementById('stats-grid').style.display = 'grid';
-    } catch (e) { console.error('Dashboard load error', e); }
+      return true;
+    } catch (e) { console.error('Dashboard load error', e); return false; }
   }
 
   function renderStatus(d) {
@@ -672,6 +673,7 @@
 
   async function loadSweepHistory() {
     const body = document.getElementById('sweep-history-body');
+    if (!body) return;
     try {
       const d = await api('GET', '/api/business-pro/sweeps?limit=15');
       if (!d.success || !d.sweeps.length) {
@@ -707,7 +709,9 @@
 
   // Init
   requireSignedInSession().then(function (ok) {
-    if (ok) loadDashboard().then(loadSweepHistory);
+    if (ok) loadDashboard().then(function (allowed) {
+      if (allowed !== false) loadSweepHistory();
+    });
   });
 </script>
 <script defer src="/legal-disclaimer.js"></script>
