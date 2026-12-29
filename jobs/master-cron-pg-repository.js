@@ -57,6 +57,14 @@ async function insertStrike(client, governance, { userId, collectionMonth, reaso
       [userId]
     );
   }
+  if (newStrikeCount >= 3) {
+    const { stripCohortAfterThirdStrike } = require('../lib/cohortAdmin');
+    await stripCohortAfterThirdStrike(client, userId, {
+      collectionMonth,
+      strikeCount: newStrikeCount,
+      reason
+    });
+  }
   return { recorded: true, newStrikeCount, revokeWaiverPermanently };
 }
 
@@ -168,6 +176,14 @@ function createMasterCronPgRepository(pool, dispatcher) {
               `UPDATE users SET subscription_waived = FALSE WHERE id = $1`,
               [row.user_id]
             );
+          }
+          if (nextStrikes >= 3) {
+            const { stripCohortAfterThirdStrike } = require('../lib/cohortAdmin');
+            await stripCohortAfterThirdStrike(client, row.user_id, {
+              collectionMonth: require('./master-cron-monthly-repository').shiftMonth(row.target_audit_month, -1),
+              strikeCount: nextStrikes,
+              reason: 'MISSED_HIATUS_1ST_BACKLOG_CUTOFF'
+            });
           }
 
           await client.query(

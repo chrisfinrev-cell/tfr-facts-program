@@ -1023,13 +1023,13 @@
       <div class="panel" id="panel-beta-invites">
         <div class="section">
           <h2>Send a beta invite</h2>
-          <p style="font-size:13px;color:#a1a1aa;margin:6px 0 12px;">This sends the letter and a code from this page. Founder and The Prime 100 come from the admin, so the admin is not paid. A family or business partner letter says that person may be paid.</p>
+          <p style="font-size:13px;color:#a1a1aa;margin:6px 0 12px;">This sends the letter and a code from this page. Founder and The Prime 100 come from the admin, so the admin or company receives no affiliate commission. A Prime 100 tester stays eligible for affiliate payments after Official Launch. A family or business partner letter says that person may be paid.</p>
           <form class="form-row" onsubmit="sendBetaInvite(event)">
             <div class="form-group">
               <label>Letter</label>
               <select id="sendInviteLetter">
                 <option value="founder">Founder</option>
-                <option value="hundred">The Prime 100</option>
+                <option value="hundred">The Prime 100 — admin or company receives no affiliate commission; the tester stays eligible for affiliate payments after Official Launch</option>
                 <option value="material">Family / business partner</option>
               </select>
             </div>
@@ -1089,7 +1089,8 @@
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; gap:12px; flex-wrap:wrap;">
             <div>
               <h2>Prime 100 Codes</h2>
-              <p style="font-size:13px;color:#a1a1aa;margin:6px 0 0;">One hundred single-use <code>P100-</code> beta codes. Click Email on a code to assign it to someone, the same way Founder codes work. Recall takes an unused assigned code back so it can be sent again. A used code cannot be recalled, and the person's account is left alone. The admin is not paid.</p>
+              <p style="font-size:13px;color:#a1a1aa;margin:6px 0 0;">One hundred single-use <code>P100-</code> beta codes from the shared pool, plus any recovered or targeted <code>P100-</code> invites stored with a recipient. Click Email on a code to assign it to someone, the same way Founder codes work. Recall takes an unused assigned code back so it can be sent again. A used code cannot be recalled, and the person's account is left alone. The admin or company is not paid. The Prime 100 tester remains eligible for affiliate payments after Official Launch.</p>
+              <p id="poolRecoveredNote" style="font-size:12px;color:#a1a1aa;margin:8px 0 0;"></p>
             </div>
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
               <button class="btn btn-primary btn-sm" onclick="generateSharedInviteCodes()">Generate 100 Codes</button>
@@ -1201,6 +1202,45 @@
           </div>
         </div>
 
+        <div class="section" id="cohort-management">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; gap:12px; flex-wrap:wrap;">
+            <div>
+              <h2>Cohort management</h2>
+              <p style="font-size:13px;color:#a1a1aa;margin:6px 0 0;">Move a signed-up account into Founders or Prime 100, between those cohorts, or back to a standard user. Each change asks for confirmation and is written to the audit log. Admin and personal accounts still cannot create affiliate profiles. Recall of unused assigned codes is unchanged.</p>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="loadCohortManagement()">↻ Refresh</button>
+          </div>
+          <p id="cohortSeatSummary" style="font-size:13px;color:#a1a1aa;margin:0 0 12px;"></p>
+          <div class="table-wrap" style="max-height:360px;overflow:auto;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Account</th>
+                  <th>Cohort</th>
+                  <th>Move to</th>
+                </tr>
+              </thead>
+              <tbody id="cohortMembersBody"><tr><td colspan="3">Loading…</td></tr></tbody>
+            </table>
+          </div>
+          <h3 style="font-size:14px;margin:18px 0 8px;">Cohort audit log</h3>
+          <div class="table-wrap" style="max-height:240px;overflow:auto;">
+            <table>
+              <thead>
+                <tr>
+                  <th>When</th>
+                  <th>Account</th>
+                  <th>Change</th>
+                  <th>Actor</th>
+                  <th>Reason</th>
+                </tr>
+              </thead>
+              <tbody id="cohortAuditBody"><tr><td colspan="5">Loading…</td></tr></tbody>
+            </table>
+          </div>
+          <p id="cohortManageResult" style="margin-top:12px;font-size:0.9rem;color:#a1a1aa;"></p>
+        </div>
+
         <h3 style="font-size:14px;color:#71717a;text-transform:uppercase;letter-spacing:1px;margin:28px 0 12px;">Other ways to invite</h3>
 
         <div class="section">
@@ -1236,7 +1276,7 @@
             <div class="form-group">
               <label>Letter</label>
               <select id="inviteLetter">
-                <option value="hundred">The Prime 100 — from the admin, no affiliate payment</option>
+                <option value="hundred">The Prime 100 — admin or company receives no affiliate commission; the tester stays eligible for affiliate payments after Official Launch</option>
                 <option value="material">Family / business partner — they may be paid</option>
               </select>
             </div>
@@ -1273,6 +1313,7 @@
 
         <div class="section">
           <h2>Targeted Invites (recipient-mapped)</h2>
+          <p style="font-size:13px;color:#a1a1aa;margin:6px 0 12px;">Recovered and targeted <code>P100-</code> invites also appear in Prime 100 Codes above so those invites can be managed with the rest of the Prime 100 list. This table still shows the recipient-mapped history.</p>
           <div class="table-wrap">
             <table>
               <thead>
@@ -2968,6 +3009,27 @@
         if (activeEl) activeEl.textContent = availableCount;
         if (assignedEl) assignedEl.textContent = assignedCount;
         if (usedEl) usedEl.textContent = data.used != null ? data.used : codes.filter(function (c) { return c && (c.status === 'signed_up' || c.status === 'USED' || c.inviteStatus === 'USED'); }).length;
+        const recoveredNote = document.getElementById('poolRecoveredNote');
+        if (recoveredNote) {
+          const recoveredCount = data.recoveredCount != null
+            ? data.recoveredCount
+            : codes.filter(function (c) { return c && c.source === 'beta_invites'; }).length;
+          const poolAvailable = data.poolAvailable != null ? data.poolAvailable : availableCount;
+          const poolAssigned = data.poolAssigned != null ? data.poolAssigned : 0;
+          const poolUsed = data.poolUsed != null ? data.poolUsed : (data.used || 0);
+          const recoveredAssignedCount = data.recoveredAssigned != null
+            ? data.recoveredAssigned
+            : codes.filter(function (c) { return c && c.source === 'beta_invites' && poolHasAssignment(c); }).length;
+          const recoveredUsedCount = data.recoveredUsed != null ? data.recoveredUsed : 0;
+          const recoveredAvailableCount = Math.max(0, recoveredCount - recoveredAssignedCount - recoveredUsedCount);
+          recoveredNote.textContent = recoveredCount
+            ? recoveredCount + ' recovered or targeted P100 invite' + (recoveredCount === 1 ? '' : 's')
+              + ' from beta_invites ' + (recoveredCount === 1 ? 'is' : 'are')
+              + ' included here so they can be emailed or recalled with the rest of the Prime 100 list. Shared pool: '
+              + poolAvailable + ' available, ' + poolAssigned + ' assigned, ' + poolUsed + ' used. Recovered extras: '
+              + recoveredAssignedCount + ' assigned, ' + recoveredAvailableCount + ' available. These recovered codes stay in beta_invites and are not copied into invite_codes.'
+            : '';
+        }
         window.__ACTIVE_INVITE_CODES__ = activeCodes;
         if (!body) return;
         if (!codes.length) {
@@ -2991,15 +3053,23 @@
           const upgradeBtns = codeRowEliteBusinessButtons(upgradeUserId, upgradeEmail);
           const accountType = formatCodeAccountType(c.account_type, c.is_beta_tester);
           const assignedUnused = unused && Boolean(sentEmail || c.sent_to_name || c.assignedName);
+          const recovered = c.source === 'beta_invites';
+          const recoveredId = Number(c.betaInviteId || c.id);
+          const emailBtn = recovered
+            ? '<button class="btn btn-primary btn-sm" onclick="sendTargetedInvite(' + recoveredId + ', decodeURIComponent(\'' + encodeURIComponent(sentEmail || '') + '\'))">Email</button> '
+            : '<button class="btn btn-primary btn-sm" onclick="sendPrime100Code(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'))">Email</button> ';
+          const sourceNote = recovered
+            ? '<br><small>' + (c.recoveredFromResend ? 'Recovered targeted invite' : 'Targeted invite') + '</small>'
+            : '';
           const actions = (unused
-            ? '<button class="btn btn-primary btn-sm" onclick="sendPrime100Code(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'))">Email</button> ' +
+            ? emailBtn +
               '<button class="btn btn-secondary btn-sm" onclick="copyToClipboard(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'))">Copy</button>' +
               (assignedUnused
                 ? ' <button class="btn btn-danger btn-sm" onclick="recallPrime100Code(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'), decodeURIComponent(\'' + encodeURIComponent(sentEmail || c.sent_to_name || c.assignedName || '') + '\'))">Recall</button>'
                 : '')
             : '<button class="btn btn-secondary btn-sm" onclick="copyToClipboard(decodeURIComponent(\'' + encodeURIComponent(c.code) + '\'))">Copy</button>') +
             (upgradeBtns ? ' ' + upgradeBtns : '');
-          return '<tr><td><code>' + escHtml(c.code) + '</code></td><td>' + inviteDisplayBadge(c) +
+          return '<tr><td><code>' + escHtml(c.code) + '</code>' + sourceNote + '</td><td>' + inviteDisplayBadge(c) +
             '</td><td>' + sentTo + '</td><td>' + usedBy +
             '</td><td>' + accountType +
             '</td><td style="white-space:nowrap;">' + actions + '</td></tr>';
@@ -3504,6 +3574,66 @@
       }
     }
 
+    async function loadCohortManagement() {
+      const membersBody = document.getElementById('cohortMembersBody');
+      const auditBody = document.getElementById('cohortAuditBody');
+      const summary = document.getElementById('cohortSeatSummary');
+      if (membersBody) membersBody.innerHTML = '<tr><td colspan="3">Loading…</td></tr>';
+      if (auditBody) auditBody.innerHTML = '<tr><td colspan="5">Loading…</td></tr>';
+      const data = await adminJson('/api/invites/admin/cohort-members');
+      if (!data || !data.success) {
+        const message = (data && data.error) || 'Could not load cohort members.';
+        if (membersBody) membersBody.innerHTML = '<tr><td colspan="3" style="color:#fca5a5;">' + escHtml(message) + '</td></tr>';
+        if (auditBody) auditBody.innerHTML = '<tr><td colspan="5" style="color:#fca5a5;">' + escHtml(message) + '</td></tr>';
+        return;
+      }
+      const seats = data.seats || {};
+      if (summary) {
+        summary.textContent = 'Founders ' + (seats.founder || 0) + ' / ' + (seats.founderLimit || 10)
+          + ' · Prime 100 ' + (seats.prime100 || 0) + ' / ' + (seats.prime100Limit || 100);
+      }
+      const users = Array.isArray(data.users) ? data.users : [];
+      if (membersBody) {
+        membersBody.innerHTML = users.length ? users.map(function (user) {
+          const cohort = String(user.cohort || 'STANDARD').toUpperCase();
+          const excluded = user.affiliateExcluded ? ' · affiliate excluded' : '';
+          return '<tr><td>' + escHtml(user.name || '—') + '<br><small>' + escHtml(user.email || '') + excluded + '</small></td>'
+            + '<td>' + escHtml(cohort) + '</td>'
+            + '<td style="white-space:nowrap;">'
+            + (cohort !== 'FOUNDER' ? '<button class="btn btn-secondary btn-sm" onclick="changeUserCohort(' + Number(user.id) + ', \'FOUNDER\', decodeURIComponent(\'' + encodeURIComponent(user.email || '') + '\'))">Founders</button> ' : '')
+            + (cohort !== 'PRIME100' ? '<button class="btn btn-secondary btn-sm" onclick="changeUserCohort(' + Number(user.id) + ', \'PRIME100\', decodeURIComponent(\'' + encodeURIComponent(user.email || '') + '\'))">Prime 100</button> ' : '')
+            + (cohort !== 'STANDARD' ? '<button class="btn btn-danger btn-sm" onclick="changeUserCohort(' + Number(user.id) + ', \'STANDARD\', decodeURIComponent(\'' + encodeURIComponent(user.email || '') + '\'))">Standard</button>' : '')
+            + '</td></tr>';
+        }).join('') : '<tr><td colspan="3">No signed-up accounts yet.</td></tr>';
+      }
+      const events = Array.isArray(data.events) ? data.events : [];
+      if (auditBody) {
+        auditBody.innerHTML = events.length ? events.map(function (event) {
+          return '<tr><td>' + escHtml(event.created_at ? new Date(event.created_at).toLocaleString() : '—') + '</td>'
+            + '<td>' + escHtml(event.user_email || ('User #' + event.user_id)) + '</td>'
+            + '<td>' + escHtml((event.from_cohort || '—') + ' → ' + (event.to_cohort || '—')) + '</td>'
+            + '<td>' + escHtml(event.actor_email || event.actor_kind || '—') + '</td>'
+            + '<td>' + escHtml(event.reason || event.action || '—') + '</td></tr>';
+        }).join('') : '<tr><td colspan="5">No cohort changes yet.</td></tr>';
+      }
+    }
+
+    async function changeUserCohort(userId, cohort, email) {
+      const label = cohort === 'STANDARD' ? 'a standard user' : (cohort === 'FOUNDER' ? 'Founders' : 'Prime 100');
+      if (!window.confirm('Move ' + (email || ('user #' + userId)) + ' to ' + label + '?\n\nThis changes the cohort label only after you confirm. The referral team is kept. Admin and personal accounts still cannot create affiliate profiles.')) return;
+      const resultEl = document.getElementById('cohortManageResult');
+      const data = await adminJson('/api/invites/admin/cohort-change', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: userId, cohort: cohort, confirm: true })
+      });
+      if (resultEl) {
+        resultEl.style.color = data && data.success ? '#6ee7b7' : '#fca5a5';
+        resultEl.textContent = (data && (data.message || data.error)) || 'Could not change that cohort.';
+      }
+      loadCohortManagement();
+    }
+
     async function sendTargetedInvite(id, existingEmail) {
       let email = existingEmail || '';
       if (!email) {
@@ -3518,6 +3648,7 @@
       if (!data) return;
       alert(data.message || data.error || 'Could not send that code.');
       loadBetaInviteTracking();
+      loadBetaPool();
     }
 
     async function sendMasterBetaCode(code) {
@@ -3572,7 +3703,7 @@
         if (tabName === 'education') loadEducationAdmin();
         if (tabName === 'shop-save') loadShopAdmin();
         if (tabName === 'nda') loadNdaStatus();
-        if (tabName === 'beta-invites') { loadBetaPool(); loadCohortPacketInvites(); loadBetaInviteTracking(); loadBenefitLetters(); }
+        if (tabName === 'beta-invites') { loadBetaPool(); loadCohortPacketInvites(); loadBetaInviteTracking(); loadBenefitLetters(); loadCohortManagement(); }
         if (tabName === 'resources') loadResourcesAdmin();
         if (tabName === 'feed') loadFeedAdmin();
         if (tabName === 'waitlist') loadWaitlist();

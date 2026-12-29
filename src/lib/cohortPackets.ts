@@ -20,7 +20,8 @@ const SHARED_RULES_PLAIN = [
   '- Nobody ever loses the referral team they built. Even if a monthly payout is forfeited or 3 strikes occur, your referral team remains yours.',
   '',
   '3-STRIKE RULE:',
-  '- Reaching 3 permanent lifetime strikes ends your conditional lifetime free subscription (moving to standard paid pricing).'
+  '- Strikes do not start until after Official Launch. Waived Founders and Prime 100 keep a free account while they have fewer than 3 strikes.',
+  '- Reaching 3 permanent lifetime strikes ends the conditional lifetime free subscription (moving to standard paid pricing) and removes the Founder or Prime 100 cohort label, returning the account to a standard user. The referral team is kept.'
 ].join('\n');
 
 export function buildCohortPacket(params: {
@@ -87,7 +88,8 @@ export function buildCohortPacket(params: {
     '- Conditional Lifetime Subscription: 100% waived standard monthly subscription while following the monthly rules ($10/month Auto Mode utility fee bills separately if used).',
     '- Profit Pool Rule: Prime 100 members do not get paid from the profit pool and receive no profit-pool share.',
     '- Freedom Engine: 31% total payout across 5 levels (16% / 8% / 4% / 2% / 1%) in 5-wide by 5-deep squad blocks.',
-    '- At Strike 3: You lose your conditional lifetime free subscription (moving to standard paid pricing), and you only lose your Prime 100 label/seat if removed—you keep the referral team you built.',
+    '- At Strike 3: You lose your conditional lifetime free subscription (moving to standard paid pricing) and your Prime 100 label/seat, returning to a standard user. You keep the referral team you built.',
+    '- Prime 100 members can build an affiliate business. After Official Launch, a Prime 100 tester remains eligible for affiliate payments.',
     '',
     SHARED_RULES_PLAIN,
     '',
@@ -106,7 +108,7 @@ export function buildCohortPacket(params: {
     '1. Cohort Cap (100 after 10 Founders = 110 Total): Limited to an additional 100 verified onboarding completions following the 10 Founders. Signing this agreement is required to pass the onboarding gate.',
     '2. Profit Pool Exclusion & Waiver: Prime 100 members receive no profit-pool share and are not paid from that pool; standard subscription waiver is Conditional Lifetime while meeting the 1st-7th UTC window.',
     SHARED_RULES_PLAIN,
-    '3. Strike 3 Effect: Reaching 3 lifetime strikes ends the conditional lifetime free subscription (moving to standard paid pricing), and you only lose your Prime 100 label/seat if removed while keeping the referral team built.'
+    '3. Strike 3 Effect: Reaching 3 lifetime strikes ends the conditional lifetime free subscription (moving to standard paid pricing) and removes the Prime 100 label/seat, returning the account to a standard user while keeping the referral team built.'
   ].join('\n');
 
   return {

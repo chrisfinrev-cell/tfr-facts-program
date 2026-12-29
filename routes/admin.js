@@ -34,7 +34,9 @@ const {
   findNextUnassignedInviteCode,
   assignInviteCodeRecipient,
   recallAssignedInviteCode,
-  recallAssignedFounderCode
+  recallAssignedFounderCode,
+  recallAssignedPrime100BetaInvite,
+  readPrime100BetaInvites
 } = require('../lib/inviteCodes');
 const { sendBetaInviteEmail, signupUrlForCode, appBaseUrl, buildBetaInviteEmail } = require('../lib/betaInviteEmail');
 const { listResolvedLetters, resolveLetterCopy, saveLetterCopy } = require('../lib/betaLetterCopy');
@@ -666,7 +668,11 @@ router.get('/invite-codes', requireAdmin, async (req, res) => {
   const db = getDb(req);
   try {
     const result = await readInviteCodes(db);
-    const codes = Array.isArray(result) ? result.filter(Boolean) : [];
+    const poolCodes = Array.isArray(result) ? result.filter(Boolean) : [];
+    const recovered = await readPrime100BetaInvites(db);
+    const poolCodeSet = new Set(poolCodes.map((code) => String(code.code || '').toUpperCase()));
+    const recoveredOnly = recovered.filter((code) => !poolCodeSet.has(String(code.code || '').toUpperCase()));
+    const codes = poolCodes.concat(recoveredOnly);
     const wanted = String((req.query && req.query.status) || '').toUpperCase();
     const base = appBaseUrl();
     const { attachAccountTypesToInviteCodes } = require('../lib/accountType');
@@ -675,20 +681,38 @@ router.get('/invite-codes', requireAdmin, async (req, res) => {
     const enriched = await attachInviteCodeRedeemers(db, withAccountTypes);
     const withLinks = enriched.map((code) => ({ ...code, signup_url: signupUrlForCode(code.code, base) }));
     const filtered = wanted ? withLinks.filter((code) => code.status === wanted) : withLinks;
-    const count = (status) => withLinks.filter((code) => code.status === status).length;
+    const poolLinks = withLinks.filter((code) => code.source !== 'beta_invites');
+    const recoveredLinks = withLinks.filter((code) => code.source === 'beta_invites');
+    const count = (rows, status) => rows.filter((code) => code.status === status).length;
+    const activePool = poolLinks.filter((code) => code.status === INVITE_STATUS.ACTIVE);
+    const assignedPool = activePool.filter(inviteCodeHasRecipient).length;
+    const recoveredAssigned = recoveredLinks.filter((code) => (
+      code.status === INVITE_STATUS.ACTIVE && inviteCodeHasRecipient(code)
+    )).length;
+    const recoveredUsed = count(recoveredLinks, INVITE_STATUS.USED);
+    const recoveredAvailable = recoveredLinks.filter((code) => (
+      code.status === INVITE_STATUS.ACTIVE && !inviteCodeHasRecipient(code)
+    )).length;
+    const assigned = assignedPool + recoveredAssigned;
+    const available = (activePool.length - assignedPool) + recoveredAvailable;
+    const used = count(poolLinks, INVITE_STATUS.USED) + recoveredUsed;
     const activeCodes = withLinks.filter((code) => code.status === INVITE_STATUS.ACTIVE);
-    const assigned = activeCodes.filter(inviteCodeHasRecipient).length;
-    const available = activeCodes.length - assigned;
     return res.json({
       success: true,
       size: ADMIN_POOL_SIZE,
       prefix: INVITE_CODE_PREFIX,
       shared: true,
-      active: count(INVITE_STATUS.ACTIVE),
+      active: count(poolLinks, INVITE_STATUS.ACTIVE),
       available,
       assigned,
-      used: count(INVITE_STATUS.USED),
-      revoked: count(INVITE_STATUS.REVOKED),
+      used,
+      revoked: count(poolLinks, INVITE_STATUS.REVOKED),
+      poolAvailable: activePool.length - assignedPool,
+      poolAssigned: assignedPool,
+      poolUsed: count(poolLinks, INVITE_STATUS.USED),
+      recoveredCount: recoveredLinks.length,
+      recoveredAssigned,
+      recoveredUsed,
       codes: filtered,
       activeCodes
     });
@@ -1242,9 +1266,12 @@ router.post('/invite-codes/recall', requireAdmin, async (req, res) => {
 
   const founder = pool === 'founder' || /^FOUNDER-/i.test(code);
   try {
-    const result = founder
+    let result = founder
       ? await recallAssignedFounderCode(db, code)
       : await recallAssignedInviteCode(db, code);
+    if (!founder && result && result.ok === false && result.status === 404 && /^P100-/i.test(code)) {
+      result = await recallAssignedPrime100BetaInvite(db, code);
+    }
     if (!result || !result.ok) {
       return res.status((result && result.status) || 409).json({
         success: false,

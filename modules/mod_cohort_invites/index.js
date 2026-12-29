@@ -86,6 +86,68 @@ router.get('/mine', async (req, res) => {
   }
 });
 
+async function requireAdminSession(req, res) {
+  const { applyPrivateCache } = require('../../lib/privateCache');
+  applyPrivateCache(res);
+  const id = req.session && req.session.userId;
+  if (!id) {
+    res.status(401).json({ error: 'Unauthorized. Please log in.' });
+    return null;
+  }
+  const db = getDb(req);
+  const allowed = await userCanOpenAdmin(db, id);
+  if (!allowed) {
+    res.status(403).json({ error: 'Forbidden: Admin access required.' });
+    return null;
+  }
+  return { id, db };
+}
+
+router.get('/admin/cohort-members', async (req, res) => {
+  try {
+    const admin = await requireAdminSession(req, res);
+    if (!admin) return;
+    const { listCohortMembers } = require('../../lib/cohortAdmin');
+    const data = await listCohortMembers(admin.db);
+    return res.json({ success: true, ...data });
+  } catch (err) {
+    console.error('[cohort-invites] cohort member list failed:', err && err.code ? err.code : 'unknown error');
+    return res.status(500).json({ success: false, error: 'Could not load cohort members.' });
+  }
+});
+
+router.post('/admin/cohort-change', async (req, res) => {
+  try {
+    const admin = await requireAdminSession(req, res);
+    if (!admin) return;
+    const body = req.body || {};
+    const { changeUserCohort } = require('../../lib/cohortAdmin');
+    const result = await changeUserCohort(admin.db, {
+      userId: body.userId || body.user_id,
+      cohort: body.cohort || body.toCohort,
+      confirm: body.confirm === true,
+      actorUserId: admin.id,
+      actorKind: 'admin',
+      action: 'admin_cohort_change',
+      reason: body.reason || body.note || null
+    });
+    if (!result.ok) {
+      return res.status(result.status || 409).json({ success: false, error: result.error });
+    }
+    return res.json({
+      success: true,
+      user: result.user,
+      fromCohort: result.fromCohort,
+      toCohort: result.toCohort,
+      audit: result.audit,
+      message: `Moved account from ${result.fromCohort} to ${result.toCohort}.`
+    });
+  } catch (err) {
+    console.error('[cohort-invites] cohort change failed:', err && err.code ? err.code : 'unknown error');
+    return res.status(500).json({ success: false, error: 'Could not change that cohort.' });
+  }
+});
+
 router.get('/admin/packets', async (req, res) => {
   const { applyPrivateCache } = require('../../lib/privateCache');
   applyPrivateCache(res);
