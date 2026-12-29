@@ -23469,12 +23469,9 @@ app.get('/api/certification/status', requireAuth, async (req, res) => {
 
     if (bankLinked) {
       sweepAlerts = await runCertificationAISweep(userId);
-      // Only keep alerts that haven't been acknowledged yet
-      const acknowledgedNames = new Set(
-        currentFlagged.filter(f => f.acknowledged).map(f => f.institution?.toLowerCase())
-      );
+      // Keep alerts that have not been acknowledged for this institution or keyword.
       sweepAlerts = sweepAlerts.filter(
-        a => !acknowledgedNames.has((a.institution || '').toLowerCase())
+        a => !certificationSweep.alertIsAcknowledged(a, currentFlagged)
       );
     }
 
@@ -23576,28 +23573,18 @@ app.post('/api/certification/acknowledge-sweep', requireAuth, async (req, res) =
       [userId]
     );
     const currentFlagged = userRes.rows[0]?.flagged_institutions || [];
-
-    // Find or create entry for this institution
-    const existing = currentFlagged.find(
-      f => (f.institution || '').toLowerCase() === institutionName.toLowerCase()
+    const sweepAlerts = await runCertificationAISweep(userId);
+    const keyword = certificationSweep.keywordForInstitutionName(sweepAlerts, institutionName);
+    const updatedFlagged = certificationSweep.acknowledgeInstitution(
+      currentFlagged,
+      institutionName,
+      keyword,
+      action
     );
-
-    if (existing) {
-      existing.acknowledged = true;
-      existing.acknowledgedAt = new Date().toISOString();
-      existing.action = action || 'acknowledge';
-    } else {
-      currentFlagged.push({
-        institution: institutionName,
-        acknowledged: true,
-        acknowledgedAt: new Date().toISOString(),
-        action: action || 'acknowledge'
-      });
-    }
 
     await pool.query(
       'UPDATE users SET flagged_institutions = $1 WHERE id = $2',
-      [JSON.stringify(currentFlagged), userId]
+      [JSON.stringify(updatedFlagged), userId]
     );
 
     console.log(`[Certification] User ${userId} acknowledged institution: ${institutionName} (action: ${action})`);

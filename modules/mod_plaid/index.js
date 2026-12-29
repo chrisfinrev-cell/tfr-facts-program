@@ -33,6 +33,7 @@ const crypto = require('crypto');
 const { Pool } = require('pg');
 const { asyncRoute } = require('../../module-error-boundary');
 const { resolvePlaidEntitlement } = require('./entitlements');
+const { loadTransactionColumns } = require('../../lib/transaction-columns');
 
 // Read-only educational bank data only.
 // Do NOT request auth (routing/account numbers), transfer, payment_initiation,
@@ -436,23 +437,42 @@ async function importTxnToCoreLedger(pool, userId, txn, accountMeta) {
 
   try {
     const isExpense = parseFloat(txn.amount) > 0;
+    const cols = await loadTransactionColumns(pool);
+    if (!cols.amount_cents && !cols.amount) {
+      throw new Error('transactions is missing amount columns');
+    }
+
+    const fields = ['user_id'];
+    const values = [userId];
+    const add = (column, value) => {
+      if (!cols[column]) return;
+      fields.push(column);
+      values.push(value);
+    };
+
+    // Live ledger requires amount_cents. Write dollars only when that column exists.
+    add('amount_cents', amountCents);
+    add('amount', (amountCents / 100).toFixed(2));
+    add('type', isExpense ? 'expense' : 'income');
+    add('description', description);
+    add('transaction_date', txnDate);
+    add('occurred_at', txnDate);
+    add('created_at', new Date());
+    // payment_method and updated_at are written only when the connected schema has them.
+    add('payment_method', 'Plaid Sync');
+    add('updated_at', new Date());
+
+    const placeholders = values.map((_, index) => '$' + (index + 1)).join(', ');
+    const txnIdParam = '$' + (values.length + 1);
     const coreResult = await pool.query(
-      `INSERT INTO transactions
-         (user_id, amount, type, description, transaction_date, payment_method, created_at, updated_at)
-       SELECT $1, $2, $3, $4, $5, 'Plaid Sync', NOW(), NOW()
+      `INSERT INTO transactions (${fields.join(', ')})
+       SELECT ${placeholders}
        WHERE NOT EXISTS (
          SELECT 1 FROM mod_plaid.synced_transactions st
-         WHERE st.plaid_transaction_id = $6 AND st.core_transaction_id IS NOT NULL
+         WHERE st.plaid_transaction_id = ${txnIdParam} AND st.core_transaction_id IS NOT NULL
        )
        RETURNING id`,
-      [
-        userId,
-        (amountCents / 100).toFixed(2),
-        isExpense ? 'expense' : 'income',
-        description,
-        txnDate,
-        txn.transaction_id,
-      ]
+      [...values, txn.transaction_id]
     );
     coreTransactionId = coreResult.rows[0]?.id || null;
   } catch (err) {
@@ -1211,6 +1231,7 @@ module.exports = {
   entitlementRowFromUser,
   plaidModeFromEntitlement,
   resolveUserPlaid,
+  importTxnToCoreLedger,
   metadata: {
     name: 'Plaid Foundation',
     version: '1.1.0',
