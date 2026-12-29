@@ -68,7 +68,7 @@ async function sendEmail(toEmail, subject, htmlBody) {
 
 function buildWarningEmail(user, year, deletionDate, daysLeft, warningLevel) {
   const appUrl = process.env.APP_URL || 'https://app.factsmoney.com';
-  const exportUrl = `${appUrl}/app?tab=archive&export=${year}`;
+  const exportUrl = `${appUrl}/dashboard?tab=archive&export=${year}`;
   const deletionDateStr = deletionDate.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
 
   const urgencyColor = warningLevel <= 7 ? '#dc2626' : warningLevel <= 30 ? '#d97706' : '#1e40af';

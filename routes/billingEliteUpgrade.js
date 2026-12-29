@@ -179,10 +179,10 @@ router.post(
         subscription_data: { metadata },
         metadata,
         success_url:
-          `${base}/app.html?workspace=${encodeURIComponent(personalWorkspaceId)}` +
+          `${base}/dashboard?workspace=${encodeURIComponent(personalWorkspaceId)}` +
           `&elite_upgraded=1&session_id={CHECKOUT_SESSION_ID}`,
         cancel_url:
-          `${base}/app.html?workspace=${encodeURIComponent(personalWorkspaceId)}` +
+          `${base}/dashboard?workspace=${encodeURIComponent(personalWorkspaceId)}` +
           `&elite_canceled=1`
       });
 

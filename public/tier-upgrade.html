@@ -105,7 +105,7 @@
 </head>
 <body>
 <div class="page-wrap">
-  <a href="/app" class="back-btn">← Back to Dashboard</a>
+  <a href="/dashboard" class="back-btn">← Back to Dashboard</a>
 
   <h1 class="page-title">Change Your Plan</h1>
   <p class="page-sub">Plans include the tools. Pick a plan and the pay button charges that plan. Tools are not sold one by one.</p>
@@ -212,7 +212,7 @@
   async function loadCurrentTier() {
     try {
       const r = await fetch('/api/mod_subscription/current');
-      if (!r.ok) { window.location.href = '/app'; return; }
+      if (!r.ok) { window.location.href = '/dashboard'; return; }
       currentTierData = await r.json();
       renderCurrentPlan(currentTierData);
       renderTiers(currentTierData);
@@ -337,7 +337,7 @@
         return;
       }
       if (data.action === 'downgraded') {
-        window.location.href = '/app';
+        window.location.href = '/dashboard';
         return;
       }
       if (btn) {
@@ -459,7 +459,7 @@
         if (r.ok) {
           btn.innerHTML = '✓ ' + data.message;
           btn.style.background = 'var(--accent-green)';
-          setTimeout(() => { window.location.href = '/app'; }, 2200);
+          setTimeout(() => { window.location.href = '/dashboard'; }, 2200);
         } else {
           btn.innerHTML = data.error || 'Change failed. Please try again.';
           btn.disabled = false;

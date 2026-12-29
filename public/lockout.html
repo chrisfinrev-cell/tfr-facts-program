@@ -316,7 +316,7 @@
         }
         // If no lockout or completed, redirect appropriately
         if (data.completed) {
-          window.location.href = '/app';
+          window.location.href = '/dashboard';
           return;
         }
         if (!data.is_locked && !data.lockout_until) {

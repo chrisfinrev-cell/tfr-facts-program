@@ -21,7 +21,7 @@ export default function FeatureHub({
   title,
   description,
   capabilities = [],
-  legacyHref = '/app',
+  legacyHref = '/dashboard',
   legacyLabel = 'Open in FACTS workspace',
   legacyNote = 'Full operational controls for this module remain available in the legacy FACTS workspace while the Next.js surface stays the clean command center.',
   children

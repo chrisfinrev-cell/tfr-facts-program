@@ -143,9 +143,9 @@
 
 <!-- Nav -->
 <nav class="nav">
-  <a class="nav-brand" href="/app.html">⚙️ FACTS Business</a>
+  <a class="nav-brand" href="/dashboard">⚙️ FACTS Business</a>
   <div class="nav-links">
-    <a class="nav-link" href="/app.html">← Main App</a>
+    <a class="nav-link" href="/dashboard">← Main App</a>
     <a class="nav-link active" href="/business-pro-dashboard.html">Friday Sweep</a>
     <a class="nav-link" href="/business-pro-heartbeat.html">Monthly Audit</a>
   </div>
@@ -328,10 +328,22 @@
 </div>
 
 <script>
-  const token = localStorage.getItem('token');
-  if (!token) { window.location.href = '/login.html'; }
-
   let dashData = null;
+
+  async function requireSignedInSession() {
+    try {
+      const res = await fetch('/api/auth/me', { credentials: 'same-origin' });
+      const data = await res.json().catch(function () { return {}; });
+      if (!data || !data.authenticated) {
+        window.location.href = '/login.html?next=' + encodeURIComponent('/business-pro-dashboard.html');
+        return false;
+      }
+      return true;
+    } catch (err) {
+      window.location.href = '/login.html?next=' + encodeURIComponent('/business-pro-dashboard.html');
+      return false;
+    }
+  }
 
   // ── Business FACTS Coupled Allocation Sliders ──────────────────────────
   const BIZ_BUCKETS = [
@@ -462,7 +474,7 @@
       const r = await fetch('/api/mod_workspaces/' + encodeURIComponent(workspace.id) + '/allocations', {
         method: 'PATCH',
         credentials: 'same-origin',
-        headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ allocations })
       });
       const data = await r.json().catch(() => ({}));
@@ -508,7 +520,7 @@
   });
 
   async function api(method, path, body) {
-    const opts = { method, headers: { 'Authorization': 'Bearer ' + token } };
+    const opts = { method, credentials: 'same-origin', headers: {} };
     if (body) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
     const r = await fetch(path, opts);
     return r.json();
@@ -529,7 +541,7 @@
     try {
       dashData = await api('GET', '/api/business-pro/dashboard');
       if (!dashData.success) {
-        document.body.innerHTML = '<div style="text-align:center;padding:80px 20px;color:#f87171;">Business access required.<br><a href="/app.html" style="color:#06b6d4;">← Return to app</a></div>';
+        document.body.innerHTML = '<div style="text-align:center;padding:80px 20px;color:#f87171;">Business access required.<br><a href="/dashboard" style="color:#06b6d4;">← Return to app</a></div>';
         return;
       }
       renderStatus(dashData);
@@ -694,7 +706,9 @@
   }
 
   // Init
-  loadDashboard().then(loadSweepHistory);
+  requireSignedInSession().then(function (ok) {
+    if (ok) loadDashboard().then(loadSweepHistory);
+  });
 </script>
 <script defer src="/legal-disclaimer.js"></script>
 <script src="/analytics-tracker.js" defer></script>

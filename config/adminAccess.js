@@ -45,7 +45,7 @@ function userIsAdminAccount(row) {
 
 /** Where a successful login should land. Admins use the same user app; open /admin explicitly when needed. */
 function loginRedirectFor(_user) {
-  return '/app';
+  return '/dashboard';
 }
 
 async function loadAdminFlags(db, userId) {

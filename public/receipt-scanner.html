@@ -178,9 +178,9 @@
 
 <!-- Nav -->
 <nav class="nav">
-  <a href="/app" class="nav-brand">⚡ FACTS Finance</a>
+  <a href="/dashboard" class="nav-brand">⚡ FACTS Finance</a>
   <div class="nav-links">
-    <a href="/app" class="nav-link">Dashboard</a>
+    <a href="/dashboard" class="nav-link">Dashboard</a>
     <a href="/document-vault" class="nav-link">Vault</a>
     <a href="/receipt-scanner" class="nav-link active">Receipts</a>
   </div>
@@ -334,7 +334,7 @@
       </div>
 
       <div class="btn-row">
-        <a href="/app" class="btn-action primary">View Ledger</a>
+        <a href="/transactions" class="btn-action primary">View Ledger</a>
         <button class="btn-action secondary" onclick="resetScanner()">Scan Another</button>
       </div>
     </div>
@@ -345,11 +345,22 @@
 <div id="toast" class="toast"></div>
 
 <script>
-  const TOKEN_KEY = 'token';
-  const token = localStorage.getItem(TOKEN_KEY);
-  if (!token) { window.location.href = '/app?redirect=/receipt-scanner'; }
-
   let selectedFile = null;
+
+  async function requireSignedInSession() {
+    try {
+      const res = await fetch('/api/auth/me', { credentials: 'same-origin' });
+      const data = await res.json().catch(function () { return {}; });
+      if (!data || !data.authenticated) {
+        window.location.href = '/login.html?next=' + encodeURIComponent('/receipt-scanner');
+        return null;
+      }
+      return data;
+    } catch (err) {
+      window.location.href = '/login.html?next=' + encodeURIComponent('/receipt-scanner');
+      return null;
+    }
+  }
   let scanId = null;
   let isBusinessPro = false;
   let selectedPillar = null;
@@ -365,15 +376,17 @@
 
   // ── Init ──────────────────────────────────────────────────────────────────
   async function init() {
+    const session = await requireSignedInSession();
+    if (!session) return;
     try {
       // Load user tier & categories in parallel
       const [profileRes, catsRes] = await Promise.all([
-        fetch('/api/user/profile', { headers: { Authorization: `Bearer ${token}` } }),
-        fetch('/api/receipts/categories', { headers: { Authorization: `Bearer ${token}` } })
+        fetch('/api/auth/me', { credentials: 'same-origin' }),
+        fetch('/api/receipts/categories', { credentials: 'same-origin' })
       ]);
 
       const profile = await profileRes.json();
-      const hasPro = profile.has_pro || false;
+      const hasPro = Boolean((profile.user && profile.user.has_pro) || profile.has_pro);
 
       if (!hasPro) {
         document.getElementById('upgrade-gate').style.display = 'block';
@@ -504,7 +517,7 @@
 
       const res = await fetch('/api/receipts/scan', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
+        credentials: 'same-origin',
         body: formData
       });
       const data = await res.json();
@@ -603,7 +616,8 @@
 
       const res = await fetch('/api/receipts/save', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
       });
       const data = await res.json();

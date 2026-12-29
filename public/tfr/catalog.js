@@ -249,7 +249,7 @@
     ],
 
     modules: [
-      { id: 'ai-coach', title: 'Allocation Coach', icon: '🧠', status: 'engine', desc: 'Allocation strategist grounded in your FACTS patterns. Educational output only — not advice.', href: FACTS_APP + '/app.html' },
+      { id: 'ai-coach', title: 'Allocation Coach', icon: '🧠', status: 'engine', desc: 'Allocation strategist grounded in your FACTS patterns. Educational output only — not advice.', href: FACTS_APP + '/dashboard' },
       { id: 'rate-radar', title: 'Rate Radar', icon: '📡', status: 'engine', desc: 'Recurring-bill scan with alternative illustrations and a 7-day comparison window.', href: FACTS_APP + '/rate-radar.html' },
       { id: 'forensic-credit', title: 'Forensic Credit Scan', icon: '🔍', status: 'tool', desc: 'Penny-accurate interest-leak breakdown from a credit report upload.', href: '/credit-analysis.html' },
       { id: 'shopping', title: 'Shopping & Receipts', icon: '🛒', status: 'engine', desc: 'GPS store radar, community prices, receipt scan, and bucket sweep of trip savings.', href: FACTS_APP + '/shopping-calculator.html' },

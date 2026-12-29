@@ -97,7 +97,7 @@ async function adminPage(req, res) {
     if (!result.admin) {
       return res.status(result.status).type('html').send(
         '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Admin access</title></head>' +
-        '<body><h1>Administrator access required</h1><p>Only an administrator can open Official Launch Codes.</p><a href="/app">Back to the app</a></body></html>'
+        '<body><h1>Administrator access required</h1><p>Only an administrator can open Official Launch Codes.</p><a href="/dashboard">Back to the app</a></body></html>'
       );
     }
     return res.sendFile(path.join(__dirname, 'views', 'admin.html'));

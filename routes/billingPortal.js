@@ -6,7 +6,7 @@
  *
  * Adapted from user draft (ESM) to FACTS Express:
  *   - CommonJS, db/pool, routes/auth requireAuth (req.userId)
- *   - Return URLs use /app.html (FACTS shell), not Next /dashboard
+ *   - Return URLs use Next /dashboard and keep workspace/portal query params
  *
  * Env (names only): STRIPE_SECRET_KEY, APP_BASE_URL
  */
@@ -88,8 +88,8 @@ router.post('/portal-session', requireAuth, async (req, res) => {
 
     const base = getAppBaseUrl();
     const returnUrl = returnWorkspaceId
-      ? `${base}/app.html?workspace=${encodeURIComponent(returnWorkspaceId)}&portal_return=1`
-      : `${base}/app.html?portal_return=1`;
+      ? `${base}/dashboard?workspace=${encodeURIComponent(returnWorkspaceId)}&portal_return=1`
+      : `${base}/dashboard?portal_return=1`;
 
     const stripe = getStripe();
     const portalSession = await stripe.billingPortal.sessions.create({

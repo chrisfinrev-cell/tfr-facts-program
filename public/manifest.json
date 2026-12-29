@@ -3,7 +3,7 @@
   "name": "FACTS — Financial Allocation Control & Tracking System",
   "short_name": "FACTS",
   "description": "Allocate every dollar before you spend. Zero-based budgeting made simple.",
-  "start_url": "/app",
+  "start_url": "/dashboard",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait-primary",
@@ -40,7 +40,7 @@
       "name": "Dashboard",
       "short_name": "Dashboard",
       "description": "Open your FACTS dashboard",
-      "url": "/app",
+      "url": "/dashboard",
       "icons": [{"src": "/icons/sovereign-seal.svg", "sizes": "any", "type": "image/svg+xml"}]
     },
     {
@@ -61,7 +61,7 @@
       "name": "Transactions",
       "short_name": "Transactions",
       "description": "Record a transaction",
-      "url": "/app?tab=transactions",
+      "url": "/transactions",
       "icons": [{"src": "/icons/icon-192.png", "sizes": "192x192"}]
     }
   ]

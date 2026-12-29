@@ -122,6 +122,18 @@ export default function Dashboard() {
             >
               Accounts
             </Link>
+            <a
+              href="/business-pro-dashboard.html"
+              className="rounded-lg border border-slate-600 px-3 py-2 text-center text-sm text-slate-200 hover:bg-slate-800"
+            >
+              Workspace panels
+            </a>
+            <a
+              href="/receipt-scanner"
+              className="rounded-lg border border-slate-600 px-3 py-2 text-center text-sm text-slate-200 hover:bg-slate-800"
+            >
+              Receipt scanner
+            </a>
             <PlaidLinkButton
               ref={plaidRef}
               onAccountLinked={handleAccountLinked}

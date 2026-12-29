@@ -22,7 +22,7 @@
     return FACTS_WEB + (path || '/');
   }
   function appHref(path) {
-    if (local) return path || '/app.html';
+    if (local) return path || '/dashboard';
     return FACTS_APP + (path || '/');
   }
 
