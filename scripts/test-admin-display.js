@@ -266,6 +266,7 @@ test('empty invite lists return zero counts and render empty fallback counts', a
     loadAdminUser: async () => ({}),
     adminCreatedBy: () => 'admin',
     readInviteCodes: async () => [],
+    readPrime100BetaInvites: async () => [],
     appBaseUrl: () => 'http://localhost',
     signupUrlForCode: () => '',
     INVITE_STATUS: require('../lib/inviteCodes').INVITE_STATUS,
