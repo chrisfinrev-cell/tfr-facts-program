@@ -30,14 +30,14 @@
         access: 'public',
         desc: 'FACTS is not a budget app. It is a declaration of financial independence — a protocol for people who refuse to stay broke.',
         body:
-          '<p>FACTS is not a budget app. It is a <strong>declaration of financial independence</strong> — a system designed to break the cycle of living paycheck-to-paycheck and replace it with a disciplined, structured protocol for building wealth.</p>' +
+          '<p>FACTS is not a budget app. It is a <strong>declaration of financial independence</strong> — a system designed to break the cycle of living paycheck-to-paycheck and replace it with a disciplined, structured protocol for building financial freedom.</p>' +
           '<h3>Core beliefs</h3><ul>' +
           '<li><strong>Financial literacy is a right, not a privilege.</strong> The system has gatekept this long enough.</li>' +
           '<li><strong>Debt is the enemy of freedom.</strong> We do not accept it as normal. We fight it until it is gone.</li>' +
           '<li><strong>Every dollar must have a mission.</strong> Unallocated money is money lost.</li>' +
           '<li><strong>Discipline compounds.</strong> Small, consistent actions create extraordinary results.</li>' +
           '<li><strong>Community accelerates progress.</strong> Revolutionaries move faster together.</li></ul>' +
-          '<h3>The mission</h3><p>Create one million financially sovereign individuals who control their money, eliminate debt, and build generational wealth — one level at a time.</p>' +
+          '<h3>The mission</h3><p>Create one million financially sovereign individuals who control their money, eliminate debt, and build generational financial freedom — one level at a time.</p>' +
           '<p class="note">The protocol is taught here. The engine that runs it lives at factsmoney.com.</p>'
       },
       {
@@ -54,7 +54,7 @@
           '<li><strong>Necessities (50%)</strong> — Housing, food, utilities, transportation. The baseline that keeps the system running.</li>' +
           '<li><strong>Reserve (10%)</strong> — Liquidity and security. The buffer that stops one emergency from becoming a crisis.</li>' +
           '<li><strong>Velocity (10%)</strong> — Debt reduction and interest recovery. Capital that moves instead of sitting still.</li>' +
-          '<li><strong>Growth (10%)</strong> — Assets and wealth multiplication.</li>' +
+          '<li><strong>Growth (10%)</strong> — Assets and capital that build financial freedom.</li>' +
           '<li><strong>Lifestyle (10%)</strong> — Quality of life. The system serves you, not the other way around.</li>' +
           '<li><strong>Legacy (10%)</strong> — Impact, mentorship, and the transfer of value.</li></ol>' +
           '<p>Percentages flex with income. The rule that never flexes: allocations always total 100%.</p>'
@@ -90,7 +90,7 @@
           '<h3>Phase I — Resistance (L1–3)</h3><p>Know the enemy. Map the debt. Build the tracking habit. Stop the bleeding before you advance.</p>' +
           '<h3>Phase II — Uprising (L4–6)</h3><p>Automate. Eliminate leaks. Deploy debt velocity. Individual tools come online.</p>' +
           '<h3>Phase III — Expansion (L7–9)</h3><p>Business allocation, tax posture, Friday Sweep. Money starts working for you.</p>' +
-          '<h3>Phase IV — Liberation (L10–12)</h3><p>HELOC velocity, wealth acceleration, prestige status. You are no longer fighting debt — you are building the architecture that outlives you.</p>'
+          '<h3>Phase IV — Liberation (L10–12)</h3><p>HELOC velocity, financial freedom acceleration, prestige status. You are no longer fighting debt — you are building the architecture that outlives you.</p>'
       },
       {
         id: 'sovereign-protocol',
@@ -128,7 +128,7 @@
         body:
           '<p>Every dollar of income is allocated <strong>before it is spent</strong>. The default split is 50 / 10 / 10 / 10 / 10 / 10 across Necessities, Reserve, Velocity, Growth, Lifestyle, and Legacy.</p>' +
           '<h3>Why this works</h3><p>Percentages flex with income. Earn more, every bucket grows. Income drops, cuts distribute proportionally. You do not rewrite a budget every month — you run a system.</p>' +
-          '<h3>Custom splits</h3><p>The default is a starting point. Debt-heavy seasons raise Velocity. Wealth seasons raise Growth and Legacy. Business revenue uses a different split (profit, tax, owner pay, operating). The key rule: <strong>allocations must always total 100%.</strong></p>'
+          '<h3>Custom splits</h3><p>The default is a starting point. Debt-heavy seasons raise Velocity. Seasons focused on financial freedom raise Growth and Legacy. Business revenue uses a different split (profit, tax, owner pay, operating). The key rule: <strong>allocations must always total 100%.</strong></p>'
       },
       {
         id: 'monthly-audit',
@@ -186,7 +186,7 @@
       {
         id: 'tfr-curriculum',
         title: 'Financial Revolution Curriculum',
-        eyebrow: 'Wealth architecture',
+        eyebrow: 'Financial freedom architecture',
         icon: '⚔️',
         desc: 'Four modules on mindset & institutional literacy, capital defense, staged expansion, and generational stewardship — with exercises, quizzes, and scenario walk-throughs.',
         includes: ['Written rules & licensed boundaries', 'Runway & vulnerability mitigations', 'Surplus-split compounding', 'Household continuity index'],

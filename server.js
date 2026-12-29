@@ -19696,15 +19696,15 @@ app.get('/api/knowledge-vault/content', requireAuth, async (req, res) => {
       { id: 'b6', tier: 'business', title: 'Receipt Scanner: Getting the Most Out of It', type: 'guide', icon: '🧾', desc: 'Best practices for using TFR\'s receipt scanner for expense categorization and tax prep.', tags: ['tools','automation'], read_time: '8 min' },
 
       // ── ELITE (L10-12) ───────────────────────────────────────────────────
-      { id: 'e1', tier: 'elite', title: 'HELOC Velocity: The Mortgage Acceleration Strategy', type: 'masterclass', icon: '🏠', desc: 'How to use a Home Equity Line of Credit as a checking account to slash mortgage interest.', tags: ['heloc','wealth'], read_time: '35 min' },
+      { id: 'e1', tier: 'elite', title: 'HELOC Velocity: The Mortgage Acceleration Strategy', type: 'masterclass', icon: '🏠', desc: 'How to use a Home Equity Line of Credit as a checking account to slash mortgage interest.', tags: ['heloc','financial freedom'], read_time: '35 min' },
       { id: 'e2', tier: 'elite', title: 'Interest Recapture: Getting Back What the Bank Took', type: 'masterclass', icon: '💰', desc: 'The math behind interest recapture using the HELOC velocity strategy.', tags: ['heloc','interest'], read_time: '28 min' },
-      { id: 'e3', tier: 'elite', title: 'The Infinite Banking Concept', type: 'strategy', icon: '🏦', desc: 'Using whole life insurance as a private banking system for tax-free wealth accumulation.', tags: ['wealth','insurance'], read_time: '40 min' },
-      { id: 'e4', tier: 'elite', title: 'Real Estate Wealth Acceleration', type: 'masterclass', icon: '🏗️', desc: 'Using equity velocity and cash-out refinancing to scale a real estate portfolio.', tags: ['realestate','wealth'], read_time: '45 min' },
-      { id: 'e5', tier: 'elite', title: 'Tax-Advantaged Wealth Vehicles at Scale', type: 'strategy', icon: '🌟', desc: 'Backdoor Roth IRA, Mega Backdoor Roth, Solo 401(k), SEP IRA — the full spectrum.', tags: ['tax','retirement','wealth'], read_time: '38 min' },
+      { id: 'e3', tier: 'elite', title: 'The Infinite Banking Concept', type: 'strategy', icon: '🏦', desc: 'Using whole life insurance as a private banking system for tax-free financial freedom building.', tags: ['financial freedom','insurance'], read_time: '40 min' },
+      { id: 'e4', tier: 'elite', title: 'Real Estate Financial Freedom Acceleration', type: 'masterclass', icon: '🏗️', desc: 'Using equity velocity and cash-out refinancing to scale a real estate portfolio.', tags: ['realestate','financial freedom'], read_time: '45 min' },
+      { id: 'e5', tier: 'elite', title: 'Tax-Advantaged Wealth Vehicles at Scale', type: 'strategy', icon: '🌟', desc: 'Backdoor Roth IRA, Mega Backdoor Roth, Solo 401(k), SEP IRA — the full spectrum.', tags: ['tax','retirement','financial freedom'], read_time: '38 min' },
       { id: 'e6', tier: 'elite', title: 'The Prestige Protocol: Life at Level 12', type: 'guide', icon: '👑', desc: 'What it means to reach THE SOVEREIGN rank — and what comes next.', tags: ['sovereign','prestige'], read_time: '10 min' },
 
       // ── SOVEREIGN ────────────────────────────────────────────────────────
-      { id: 's1', tier: 'sovereign', title: 'Legacy Architecture: Building Generational Wealth', type: 'exclusive', icon: '🏰', desc: 'The full framework for creating a wealth system that outlasts you — trusts, succession planning, heir preparation.', tags: ['legacy','sovereign'], read_time: '60 min' },
+      { id: 's1', tier: 'sovereign', title: 'Legacy Architecture: Building Generational Financial Freedom', type: 'exclusive', icon: '🏰', desc: 'The full framework for creating a financial freedom system that outlasts you — trusts, succession planning, heir preparation.', tags: ['legacy','sovereign'], read_time: '60 min' },
       { id: 's2', tier: 'sovereign', title: 'Sovereign P2P Lending Strategies', type: 'exclusive', icon: '🤝', desc: 'How to deploy capital into peer-to-peer lending for passive income diversification.', tags: ['investing','p2p'], read_time: '45 min' },
       { id: 's3', tier: 'sovereign', title: 'The Mastermind Playbook', type: 'exclusive', icon: '🧠', desc: 'Exclusive strategies discussed in the Sovereign Executive mastermind group.', tags: ['mastermind','exclusive'], read_time: '50 min' },
     ];
@@ -19835,9 +19835,9 @@ app.get('/api/training/content', requireAuth, async (req, res) => {
         duration: '25 min read',
       },
       {
-        id: 't-wealth-accel', tier: 'elite', title: 'Wealth Acceleration Framework',
+        id: 't-wealth-accel', tier: 'elite', title: 'Financial Freedom Acceleration Framework',
         module_type: 'masterclass', icon: '🚀',
-        desc: 'Tax-advantaged accounts at scale, real estate equity strategies, and business scaling for permanent wealth.',
+        desc: 'Tax-advantaged accounts at scale, real estate equity strategies, and business scaling for permanent financial freedom.',
         duration: '35 min read',
       },
     ];
@@ -25244,7 +25244,7 @@ async function calculateScorecard(userId, showDollarAmounts = false) {
   const compositeScore = Math.min(100, Math.round(rawCompositeScore * integrityMultiplier));
 
   function getTier(score) {
-    if (score >= 81) return { tier: 'Legacy-Ready', color: '#7C3AED', emoji: '🏆', description: 'Exceptional financial discipline — a true model for generational wealth.' };
+    if (score >= 81) return { tier: 'Legacy-Ready', color: '#7C3AED', emoji: '🏆', description: 'Exceptional financial discipline — a true model for generational financial freedom.' };
     if (score >= 61) return { tier: 'Exceptional', color: '#059669', emoji: '⭐', description: 'Strong financial habits consistently applied. In the top tier.' };
     if (score >= 41) return { tier: 'Strong', color: '#0891B2', emoji: '💪', description: 'Solid foundation with good financial discipline.' };
     if (score >= 21) return { tier: 'Building', color: '#D97706', emoji: '📈', description: 'Making progress. Keep consistent and results compound.' };

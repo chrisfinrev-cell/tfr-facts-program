@@ -484,7 +484,7 @@ router.get('/upsell/triggers', asyncRoute(async (req, res) => {
     const legacySavings = alacartTotal - 7900;
     triggers.push({
       trigger_id: 'upsell_t3',
-      message: `You are currently running 3 Elite modules. For only $${((7900 - alacartTotal) / 100 * -1).toFixed(2)} more, you can unlock the full Legacy Protocol, adding the 4th module to secure your generational wealth strategy.`,
+      message: `You are currently running 3 Elite modules. For only $${((7900 - alacartTotal) / 100 * -1).toFixed(2)} more, you can unlock the full Legacy Protocol, adding the 4th module to secure your generational financial freedom strategy.`,
       cta: 'Unlock Legacy Protocol Suite — $79/mo',
       bundle_id: 'BNDL_LEGACY',
       stripe_link: 'https://buy.stripe.com/eVq8wQ15p2yB6RIbpN7Re0j',

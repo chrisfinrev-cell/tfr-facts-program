@@ -580,7 +580,7 @@ router.get('/dashboard', asyncRoute(async (req, res) => {
     suggestions: [
       { bucket: 'Velocity', amount: (totalSavings * 0.4).toFixed(2), rationale: '40% → accelerate debt payoff' },
       { bucket: 'Reserve',  amount: (totalSavings * 0.3).toFixed(2), rationale: '30% → strengthen your financial cushion' },
-      { bucket: 'Growth',   amount: (totalSavings * 0.3).toFixed(2), rationale: '30% → compound your wealth' },
+      { bucket: 'Growth',   amount: (totalSavings * 0.3).toFixed(2), rationale: '30% → compound your financial freedom' },
     ],
   } : null;
 

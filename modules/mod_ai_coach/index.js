@@ -54,7 +54,7 @@ const GENERIC_TIPS = [
   "The FACTS method starts with Necessities. Have you reviewed your 50% baseline this month?",
   "Reserve (10%) is your financial immune system. Are you building it consistently?",
   "Velocity (10%) is about momentum — every dollar you deploy intentionally moves you forward.",
-  "Legacy allocation isn't just for the wealthy. Start with 1% and let it compound.",
+  "Legacy allocation isn't just for the financially free. Start with 1% and let it compound.",
   "Growth capital works hardest when it's deployed, not sitting in a savings account.",
   "Lifestyle spending is guilt-free when the other 5 buckets are funded first.",
   "Financial sovereignty starts with knowing your numbers. Log every transaction this week.",

@@ -175,7 +175,7 @@
                   '<li><strong>Velocity</strong> — debt paydown and interest recovery momentum.</li>' +
                   '<li><strong>Reserve</strong> — liquid runway and shock absorption.</li>' +
                   '<li><strong>Lifestyle</strong> — discretionary quality-of-life spending after the system is funded.</li>' +
-                  '<li><strong>Growth</strong> — long-term wealth-building capital.</li>' +
+                  '<li><strong>Growth</strong> — long-term capital for building financial freedom.</li>' +
                   '<li><strong>Legacy</strong> — giving, mentorship, and generational transfer of value.</li></ol>',
                 exercise: {
                   title: 'One-Sentence Purpose Rule',
@@ -579,7 +579,7 @@
       {
         id: 'financial-revolution',
         title: 'The Financial Revolution',
-        eyebrow: 'Wealth architecture & stewardship',
+        eyebrow: 'Financial freedom architecture & stewardship',
         icon: '⚔️',
         summary:
           'Rewire defaults into written rules, defend liquidity and risk, expand cash flow by life stage, and build household continuity systems that outlast one person.',
@@ -845,7 +845,7 @@
           {
             id: 'fr-m3',
             number: 3,
-            title: 'Multi-Stage Wealth & Cash-Flow Expansion',
+            title: 'Multi-Stage Financial Freedom & Cash-Flow Expansion',
             objective:
               'Match strategy to life/business stage, write surplus-split compounding rules, and simplify systems as you scale.',
             lessons: [

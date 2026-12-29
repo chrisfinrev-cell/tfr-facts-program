@@ -55,7 +55,7 @@ const BUCKET_DETAILS: Record<string, Omit<BucketInfo, 'available'>> = {
     slug: 'growth',
     icon: '📈',
     definition:
-      'Long-term investments, wealth generation assets, compound vehicles, and strategic expansion.'
+      'Long-term investments, assets that build financial freedom, compound vehicles, and strategic expansion.'
   },
   Legacy: {
     name: 'Legacy',
