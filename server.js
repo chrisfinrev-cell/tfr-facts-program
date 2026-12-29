@@ -26457,13 +26457,16 @@ app.post('/api/receipts/scan', requireAuth, receiptScanUploadMiddleware, async (
     const isBusinessPro = pricing_tier === 'business_bundle';
 
     // Call AI vision to extract receipt data
-    const aiClient = getOpenAI();
     const mimeType = ['image/heic', 'image/heif'].includes(req.file.mimetype) ? 'image/jpeg' : req.file.mimetype;
     const b64 = req.file.buffer.toString('base64');
     const today = new Date().toISOString().split('T')[0];
 
     let completion;
     try {
+      if (!process.env.OPENAI_API_KEY) {
+        throw new Error('OPENAI_API_KEY not configured');
+      }
+      const aiClient = getOpenAI();
       completion = await aiClient.chat.completions.create({
         model: 'gpt-4o',
         task: 'receipt-ocr',

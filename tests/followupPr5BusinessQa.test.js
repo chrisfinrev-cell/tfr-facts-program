@@ -48,4 +48,14 @@ describe('follow-up PR 5 Business workspace guards', () => {
     expect(src).toMatch(/personal\.tierCode === 'INDIVIDUAL'/);
     expect(src).toMatch(/return 'Free'/);
   });
+
+  test('Receipt scan reports OCR setup failures as unavailable instead of a generic 500', () => {
+    const src = read('server.js');
+    const scan = src.slice(src.indexOf("app.post('/api/receipts/scan'"), src.indexOf("app.post('/api/receipts/save'"));
+    expect(scan).toMatch(/if \(!process\.env\.OPENAI_API_KEY\)/);
+    expect(scan).toMatch(/const aiClient = getOpenAI\(\);/);
+    expect(scan.indexOf('try {')).toBeLessThan(scan.indexOf('const aiClient = getOpenAI();'));
+    expect(scan).toMatch(/Receipt scan service unavailable/);
+    expect(scan).toMatch(/res\.status\(503\)/);
+  });
 });
