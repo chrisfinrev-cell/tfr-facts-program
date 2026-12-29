@@ -240,6 +240,7 @@ describe('Production-shaped schema', { skip: !testUrl }, () => {
       pool,
       hasProAccess,
       settingsOverview,
+      certificationSweep,
       runCertificationAISweep: (id) => certificationSweep.runCertificationAISweep(pool, id)
     };
     settings = mountRoute('get', '/api/settings/all', deps);
@@ -386,6 +387,61 @@ describe('Production-shaped schema', { skip: !testUrl }, () => {
       const r = (await certification(id)).body.certification;
       assert.equal(r.gates.bankLinked, false);
       assert.equal(r.pendingSweepCount, 0);
+    });
+
+    it('does not alert on generic debt-payment phrases alone', async () => {
+      const id = await user();
+      const item = await link(id, 'Ally Bank');
+      await synced(id, item, 'CREDIT CARD PAYMENT', 80);
+      await synced(id, item, 'MORTGAGE PAYMENT', 1400);
+      await synced(id, item, 'STUDENT LOAN', 220);
+      await synced(id, item, 'CAR PAYMENT', 310);
+      await synced(id, item, 'LOAN PAYMENT', 90);
+
+      assert.deepEqual(await certificationSweep.runCertificationAISweep(pool, id), []);
+    });
+
+    it('still alerts when a generic phrase names an unlinked institution', async () => {
+      const id = await user();
+      const item = await link(id, 'Ally Bank');
+      await synced(id, item, 'CHASE CREDIT CARD PAYMENT', 80);
+      await synced(id, item, 'WELLS FARGO MORTGAGE PAYMENT', 1400);
+      await synced(id, item, 'NAVIENT STUDENT LOAN', 220);
+
+      const alerts = await certificationSweep.runCertificationAISweep(pool, id);
+      assert.deepEqual(alerts.map((alert) => alert.keyword).sort(), [
+        'chase',
+        'navient',
+        'wells fargo'
+      ]);
+    });
+
+    it('does not treat a linked institution payment as undeclared', async () => {
+      const id = await user();
+      const item = await link(id, 'Chase');
+      await synced(id, item, 'CHASE CREDIT CARD PAYMENT', 80);
+      assert.deepEqual(await certificationSweep.runCertificationAISweep(pool, id), []);
+    });
+
+    it('does not match institution keywords inside unrelated words', async () => {
+      const id = await user();
+      const item = await link(id, 'Ally Bank');
+      await synced(id, item, 'UPLIFTING YOGA', 25);
+      await synced(id, item, 'MARCUSWELL CAFE', 12);
+      await synced(id, item, 'ASPIREVISION LLC', 18);
+      assert.deepEqual(await certificationSweep.runCertificationAISweep(pool, id), []);
+    });
+
+    it('keeps a later description acknowledged for the same institution', async () => {
+      const id = await user();
+      await gate(id);
+      const item = await link(id);
+      await synced(id, item, 'NAVIENT PAYMENT', 120);
+      assert.equal((await acknowledge(id, { institutionName: 'NAVIENT PAYMENT' })).status, 200);
+      await synced(id, item, 'NAVIENT AUTOPAY', 120, 2);
+      const after = (await certification(id)).body.certification;
+      assert.equal(after.pendingSweepCount, 0);
+      assert.equal(after.status, 'certified');
     });
 
     it('keeps query failures non-fatal', async () => {
