@@ -23400,7 +23400,7 @@ app.post('/api/affiliate/graduate', requireAuth, async (req, res) => {
 //
 //   1. Active Pro subscription         (hasProAccess)
 //   2. Discovery Scan completed        (users.discovery_scan_completed)
-//   3. Bank account linked via Plaid   (plaid_accounts count > 0, cached in users.bank_linked)
+//   3. Bank account linked via Plaid   (mod_plaid.user_items active count > 0, cached in users.bank_linked)
 //   4. Credit profile uploaded         (users.credit_report_uploaded)
 //   5. Sovereign Oath signed           (users.sovereign_oath_signed)
 //
@@ -23528,7 +23528,8 @@ app.get('/api/certification/status', requireAuth, async (req, res) => {
 
     // ── Gate 3: Bank Linked (Plaid) ──
     const plaidRes = await pool.query(
-      'SELECT COUNT(*) AS cnt FROM plaid_accounts WHERE user_id = $1',
+      `SELECT COUNT(*) AS cnt FROM mod_plaid.user_items
+        WHERE user_id = $1 AND status = 'active'`,
       [userId]
     );
     const bankLinked = parseInt(plaidRes.rows[0].cnt) > 0;

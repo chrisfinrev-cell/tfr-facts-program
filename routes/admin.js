@@ -3149,8 +3149,10 @@ router.delete('/users/:id', requireAuth, async (req, res) => {
     // ── Re-link the referral and affiliate trees and delete the user in one transaction ──
     // When we delete user X who sits in the tree:
     //   - X's parent = X.referred_by_user_id (upline)
-    //   - X's children = users WHERE referred_by_user_id = X.id
-    // Re-link: set children's referred_by_user_id to X's parent (grandparent)
+    //   - X's children = users WHERE referred_by_user_id = X.id OR referrer_id = X.id
+    // Re-link: set children's referred_by_user_id and referrer_id to X's parent
+    // when those columns still name X. users.referrer_id is NO ACTION, so it
+    // must move in the same transaction or the delete fails.
     let deletion;
     try {
       deletion = await require('../lib/accountDeletion').deleteAccount(pool, targetUserId, { relink: true });
