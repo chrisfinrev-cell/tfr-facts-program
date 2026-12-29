@@ -95,7 +95,7 @@ async function requirePersonalEliteAccess(req, res, next) {
       return res.status(402).json({
         code: 'ELITE_UPGRADE_REQUIRED',
         message:
-          'Your Individual Personal Workspace is included with your Business account. Upgrade to the Elite Tier to unlock Turbo Mode and advanced personal wealth tools.'
+          'Your Individual Personal Workspace is included with your Business account. Upgrade to the Elite Tier to unlock Turbo Mode and advanced personal financial freedom tools.'
       });
     }
 

@@ -122,7 +122,7 @@ function buildAllocationSuggestion(answers) {
   } else if (answers.goal === 'build_savings' || answers.emergency === 'no') {
     rationale = 'Starting with the balanced 50/10/10/10/10/10 baseline. Once settled, consider boosting The Reserve to build your emergency fund — adjust in Settings.';
   } else if (answers.goal === 'grow_wealth') {
-    rationale = 'Starting with the balanced 50/10/10/10/10/10 baseline. Once settled, consider boosting Growth and Legacy to accelerate wealth building — adjust in Settings.';
+    rationale = 'Starting with the balanced 50/10/10/10/10/10 baseline. Once settled, consider boosting Growth and Legacy to speed up your path to financial freedom — adjust in Settings.';
   } else if (answers.debt === 'yes_mortgage') {
     rationale = 'Starting with the balanced 50/10/10/10/10/10 baseline. Mortgage-only debt allows a balanced approach — adjust in Settings as your strategy evolves.';
   }

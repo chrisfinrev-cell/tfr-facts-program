@@ -551,7 +551,7 @@ async function sendHouseholdInviteEmail({ toEmail, inviterName, householdName, i
             </p>
             ${noteHtml}
             <p style="font-size:14px;color:#a89a7e;margin:0 0 28px;line-height:1.6">
-              FACTS is the financial system built for families — track budgets, share insights, and build wealth together.
+              FACTS is the financial system built for families — track budgets, share insights, and build financial freedom together.
               This invite expires in 7 days.
             </p>
             <a href="${inviteUrl}" style="display:inline-block;background:#c9a84c;color:#0a0f1a;font-weight:700;font-size:15px;padding:14px 28px;border-radius:8px;text-decoration:none">
