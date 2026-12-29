@@ -2314,6 +2314,8 @@ async function openPlaidLink() {
     });
     if (!tokenRes.ok) throw new Error('Could not create link token');
     const { link_token } = await tokenRes.json();
+    localStorage.setItem('plaid_link_token', link_token);
+    localStorage.setItem('plaid_link_return', '/settings.html');
 
     // Load Plaid Link SDK if not already loaded
     if (!window.Plaid) {

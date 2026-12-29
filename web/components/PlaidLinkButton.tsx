@@ -125,7 +125,15 @@ export const PlaidLinkButton = forwardRef<PlaidLinkButtonHandle, PlaidLinkButton
             return;
           }
           const token = await createLinkToken();
-          if (!cancelled) setLinkToken(token);
+          if (!cancelled) {
+            setLinkToken(token);
+            try {
+              window.localStorage.setItem('plaid_link_token', token);
+              window.localStorage.setItem('plaid_link_return', window.location.pathname || '/accounts');
+            } catch {
+              // Private browsing can block localStorage; OAuth resume then cannot recover the token.
+            }
+          }
         } catch (err) {
           console.error('Failed to start Plaid Link:', err);
           const msg = axiosMessage(err);

@@ -71,6 +71,10 @@ function getPlaidClient() {
   return plaidClient;
 }
 
+function setPlaidClientForTests(client) {
+  plaidClient = client || null;
+}
+
 // ─── DB Pool ──────────────────────────────────────────────────────────────────
 let _pool = null;
 function getPool() {
@@ -618,12 +622,9 @@ async function mirrorLegacyConnection(pool, user, itemId, encryptedToken, instit
 }
 
 // ─── Route handlers ───────────────────────────────────────────────────────────
-async function handleCreateLinkToken(req, res) {
-  const user = req.plaidUser;
-  const client = req.plaidClient;
-
+function buildLinkTokenRequest(userId) {
   const linkRequest = {
-    user: { client_user_id: String(user.id) },
+    user: { client_user_id: String(userId) },
     client_name: 'Financial Revolution',
     products: PLAID_PRODUCTS,
     country_codes: ['US'],
@@ -632,8 +633,17 @@ async function handleCreateLinkToken(req, res) {
   if (process.env.PLAID_WEBHOOK_URL) {
     linkRequest.webhook = process.env.PLAID_WEBHOOK_URL;
   }
+  if (process.env.PLAID_REDIRECT_URI) {
+    linkRequest.redirect_uri = process.env.PLAID_REDIRECT_URI;
+  }
+  return linkRequest;
+}
 
-  const response = await client.linkTokenCreate(linkRequest);
+async function handleCreateLinkToken(req, res) {
+  const user = req.plaidUser;
+  const client = req.plaidClient;
+
+  const response = await client.linkTokenCreate(buildLinkTokenRequest(user.id));
 
   res.json({
     link_token: response.data.link_token,
@@ -957,6 +967,113 @@ router.post('/disconnect', ...plaidGuard, asyncRoute(async (req, res) => {
   res.json({ success: true, user_item_id: userItem.id, item_id: userItem.item_id });
 }));
 
+const PLAID_REMOVE_FAILED_MESSAGE =
+  'This account could not be deleted because a linked bank connection could not be removed. Nothing was deleted. Please try again or contact support.';
+
+class PlaidItemRemoveError extends Error {
+  constructor(message = PLAID_REMOVE_FAILED_MESSAGE) {
+    super(message);
+    this.name = 'PlaidItemRemoveError';
+    this.code = 'PLAID_ITEM_REMOVE_FAILED';
+    this.status = 502;
+  }
+}
+
+function plaidErrorCode(err) {
+  return err?.response?.data?.error_code || err?.error_code || null;
+}
+
+function plaidErrorMessage(err) {
+  return err?.response?.data?.error_message || err?.message || 'Plaid item remove failed';
+}
+
+function itemAlreadyRemoved(err) {
+  return plaidErrorCode(err) === 'ITEM_NOT_FOUND';
+}
+
+async function recordPlaidRemoveFailure(pool, userId, itemId, err) {
+  const code = plaidErrorCode(err) || err?.code || 'PLAID_ITEM_REMOVE_FAILED';
+  const message = plaidErrorMessage(err);
+  console.error('[mod_plaid] itemRemove failed during account deletion', {
+    userId,
+    itemId: itemId || null,
+    code,
+    message,
+  });
+  try {
+    await pool.query(
+      `INSERT INTO user_events (user_id, event_type, metadata, created_at)
+       VALUES ($1, 'plaid_item_remove_failed', $2::jsonb, NOW())`,
+      [userId, JSON.stringify({ item_id: itemId || null, error_code: code, error_message: message })]
+    );
+  } catch (recordErr) {
+    console.error('[mod_plaid] could not record itemRemove failure:', recordErr.message);
+  }
+}
+
+/**
+ * Removes every stored Plaid Item for a user before the local token is deleted.
+ * A failed remove is recorded and thrown so account deletion cannot pretend the
+ * Item was removed. Missing Plaid tables are a no-op.
+ */
+async function removePlaidItemsForAccountDeletion(pool, userId) {
+  const present = await pool.query(`SELECT to_regclass('mod_plaid.user_items') AS reg`);
+  if (!present.rows[0] || !present.rows[0].reg) return { removed: 0 };
+
+  const items = await pool.query(
+    `SELECT id, item_id, access_token_encrypted
+       FROM mod_plaid.user_items
+      WHERE user_id = $1
+        AND access_token_encrypted IS NOT NULL
+        AND access_token_encrypted <> ''
+      ORDER BY id`,
+    [userId]
+  );
+  if (!items.rows.length) return { removed: 0 };
+
+  const client = getPlaidClient();
+  if (!client) {
+    const err = new Error('Plaid is not configured');
+    err.code = 'PLAID_NOT_CONFIGURED';
+    await recordPlaidRemoveFailure(pool, userId, items.rows[0].item_id, err);
+    throw new PlaidItemRemoveError();
+  }
+
+  let removed = 0;
+  for (const userItem of items.rows) {
+    let accessToken;
+    try {
+      accessToken = decrypt(userItem.access_token_encrypted);
+    } catch (err) {
+      err.code = err.code || 'PLAID_TOKEN_DECRYPT_FAILED';
+      await recordPlaidRemoveFailure(pool, userId, userItem.item_id, err);
+      throw new PlaidItemRemoveError();
+    }
+
+    try {
+      await client.itemRemove({ access_token: accessToken });
+    } catch (err) {
+      if (!itemAlreadyRemoved(err)) {
+        await recordPlaidRemoveFailure(pool, userId, userItem.item_id, err);
+        throw new PlaidItemRemoveError();
+      }
+    }
+
+    try {
+      await pool.query(
+        `UPDATE mod_plaid.user_items SET status = 'revoked', updated_at = NOW() WHERE id = $1`,
+        [userItem.id]
+      );
+    } catch (err) {
+      // The Plaid Item is already removed. A lean local schema may lack status.
+      console.error('[mod_plaid] could not mark removed item revoked:', err.message);
+    }
+    removed += 1;
+  }
+
+  return { removed };
+}
+
 // ─── GET /balances ────────────────────────────────────────────────────────────
 router.get('/balances', ...plaidGuard, asyncRoute(async (req, res) => {
   const user = req.plaidUser;
@@ -1232,6 +1349,12 @@ module.exports = {
   plaidModeFromEntitlement,
   resolveUserPlaid,
   importTxnToCoreLedger,
+  buildLinkTokenRequest,
+  removePlaidItemsForAccountDeletion,
+  setPlaidClientForTests,
+  encryptAccessToken: encrypt,
+  PlaidItemRemoveError,
+  PLAID_REMOVE_FAILED_MESSAGE,
   metadata: {
     name: 'Plaid Foundation',
     version: '1.1.0',
