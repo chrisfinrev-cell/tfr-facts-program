@@ -793,7 +793,7 @@ app.use(function tfrEducationHost(req, res, next) {
   // injects window.__SERVER_AUTHENTICATED and inline visibility styles.
   // If this middleware intercepts /app first, it serves raw app.html without
   // auth injection and the user sees the marketing page instead of the dashboard.
-  const REPORT_SKIP_PATHS = new Set(['/admin.html', '/login.html', '/signup.html', '/forgot-password.html', '/reset-password.html', '/phase-zero.html', '/lockout.html', '/offline.html', '/coming-soon.html', '/report-issue.js', '/app', '/app.html', '/receipt-scanner', '/receipt-scanner.html', '/business-pro-dashboard', '/business-pro-dashboard.html']);
+  const REPORT_SKIP_PATHS = new Set(['/admin.html', '/login.html', '/signup.html', '/forgot-password.html', '/reset-password.html', '/phase-zero.html', '/lockout.html', '/offline.html', '/coming-soon.html', '/report-issue.js', '/app', '/app.html', '/receipt-scanner', '/receipt-scanner.html', '/business-pro-dashboard', '/business-pro-dashboard.html', '/business-pro-heartbeat', '/business-pro-heartbeat.html']);
   const REPORT_INJECT = '\n<script src="/report-issue.js" defer></script>';
   const STATIC_DIR = path.join(__dirname, 'public');
 
@@ -26457,13 +26457,16 @@ app.post('/api/receipts/scan', requireAuth, receiptScanUploadMiddleware, async (
     const isBusinessPro = pricing_tier === 'business_bundle';
 
     // Call AI vision to extract receipt data
-    const aiClient = getOpenAI();
     const mimeType = ['image/heic', 'image/heif'].includes(req.file.mimetype) ? 'image/jpeg' : req.file.mimetype;
     const b64 = req.file.buffer.toString('base64');
     const today = new Date().toISOString().split('T')[0];
 
     let completion;
     try {
+      if (!process.env.OPENAI_API_KEY) {
+        throw new Error('OPENAI_API_KEY not configured');
+      }
+      const aiClient = getOpenAI();
       completion = await aiClient.chat.completions.create({
         model: 'gpt-4o',
         task: 'receipt-ocr',
@@ -26671,6 +26674,10 @@ app.get('/receipt-scanner.html', requireSignedInPage, sendSignedInHtml('receipt-
 app.get('/business-pro-dashboard.html', requireSignedInPage, sendSignedInHtml('business-pro-dashboard.html'));
 app.get('/business-pro-dashboard', requireSignedInPage, (req, res) => {
   res.redirect(302, '/business-pro-dashboard.html' + requestSearch(req));
+});
+app.get('/business-pro-heartbeat.html', requireSignedInPage, sendSignedInHtml('business-pro-heartbeat.html'));
+app.get('/business-pro-heartbeat', requireSignedInPage, (req, res) => {
+  res.redirect(302, '/business-pro-heartbeat.html' + requestSearch(req));
 });
 
 // ── Shopping Calculator Ecosystem ─────────────────────────────────────────────
