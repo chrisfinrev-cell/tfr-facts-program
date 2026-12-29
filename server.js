@@ -21541,42 +21541,23 @@ app.get('/family-dashboard', (req, res) => {
 });
 
 // GET /api/settings/all — Get all settings data in one request
+const settingsOverview = require('./lib/settingsOverview');
 app.get('/api/settings/all', requireAuth, async (req, res) => {
   try {
     const userId = req.userId;
-    const result = await pool.query(
-      `SELECT id, email, name, display_name, avatar_url, avatar_color,
-              notification_prefs, plan, paid_until, is_creator, promo_code_used, promo_grace_expired,
-              two_factor_enabled, referral_code, created_at,
-              pricing_tier, subscription_tier, subscription_plan_type
-       FROM users WHERE id = $1`,
-      [userId]
-    );
-    if (!result.rows.length) return res.status(404).json({ error: 'User not found' });
+    const user = await settingsOverview.loadSettingsUser(pool, userId);
+    if (!user) return res.status(404).json({ error: 'User not found' });
 
-    const user = result.rows[0];
     const hasPro = await hasProAccess(user);
 
     // Get Plaid accounts (Pro only)
     let plaidAccounts = [];
     if (hasPro) {
-      const plaidResult = await pool.query(
-        `SELECT id, institution_name, account_name, account_type, account_subtype,
-                account_mask, available_balance, current_balance, currency_code, last_synced_at
-         FROM plaid_accounts WHERE user_id = $1 ORDER BY created_at ASC`,
-        [userId]
-      );
-      plaidAccounts = plaidResult.rows;
+      plaidAccounts = await settingsOverview.loadSettingsAccounts(pool, userId);
     }
 
     // Get subscription info
-    const subResult = await pool.query(
-      `SELECT plan, amount_cents, status, started_at, expires_at, stripe_payment_link
-       FROM subscriptions WHERE user_id = $1 AND status IN ('completed', 'pending')
-       ORDER BY created_at DESC LIMIT 1`,
-      [userId]
-    );
-    const subscription = subResult.rows[0] || null;
+    const subscription = await settingsOverview.loadSettingsSubscription(pool, userId);
 
     // Get family/family plan membership info
     let householdInfo = null;
@@ -23404,98 +23385,12 @@ app.post('/api/affiliate/graduate', requireAuth, async (req, res) => {
 //   4. Credit profile uploaded         (users.credit_report_uploaded)
 //   5. Sovereign Oath signed           (users.sovereign_oath_signed)
 //
-// AI Sweep: once bank is linked, scan plaid_transactions for outgoing payments
-// to financial institutions not covered by a linked plaid_account.
+// AI Sweep: once bank is linked, scan mod_plaid.synced_transactions for outgoing payments
+// to financial institutions not covered by an active mod_plaid.user_items row.
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Known financial institution keywords for AI Sweep transaction matching
-const FINANCIAL_INSTITUTION_KEYWORDS = [
-  'chase', 'wells fargo', 'bank of america', 'citibank', 'citi ', 'us bank',
-  'pnc bank', 'capital one', 'td bank', 'truist', 'regions bank', 'suntrust',
-  'fifth third', 'citizens bank', 'huntington', 'keybank', 'ally bank',
-  'discover bank', 'synchrony', 'american express', 'amex', 'barclays',
-  'vanguard', 'fidelity', 'schwab', 'merrill', 'edward jones', 'td ameritrade',
-  'e*trade', 'etrade', 'robinhood', 'betterment', 'wealthfront', 'sofi',
-  'navient', 'sallie mae', 'nelnet', 'mohela', 'aidvantage', 'fedloan',
-  'great lakes', 'cornerstone', 'granite state', 'aspire', 'uheaa',
-  'usaa', 'navy federal', 'pentagon federal', 'penfed', 'alliant',
-  'affirm', 'afterpay', 'klarna', 'sezzle', 'uplift', 'bread financial',
-  'paypal credit', 'marcus', 'goldman sachs', 'credit acceptance',
-  'carmax auto', 'carvana', 'loan payment', 'mortgage payment', 'home loan',
-  'car payment', 'auto loan', 'student loan', 'credit card payment'
-];
-
-/**
- * Run the AI Sweep for a user.
- * Looks at outgoing Plaid transactions and flags institutions found in transaction
- * names/merchant_names that are NOT already linked as plaid_accounts.
- * Returns array of { institution, transaction_id, amount, date, name }
- */
-async function runCertificationAISweep(userId) {
-  try {
-    // Get linked Plaid institution names for this user (already declared)
-    const linkedRes = await pool.query(
-      `SELECT DISTINCT LOWER(institution_name) AS inst
-         FROM plaid_accounts
-        WHERE user_id = $1 AND institution_name IS NOT NULL`,
-      [userId]
-    );
-    const linkedInstitutions = new Set(linkedRes.rows.map(r => r.inst));
-
-    // Get recent outgoing transactions (last 90 days, negative amount = outgoing in Plaid)
-    const txnRes = await pool.query(
-      `SELECT plaid_transaction_id, name, merchant_name, amount, date
-         FROM plaid_transactions
-        WHERE user_id = $1
-          AND amount > 0
-          AND date >= NOW() - INTERVAL '90 days'
-        ORDER BY date DESC
-        LIMIT 500`,
-      [userId]
-    );
-
-    const flagged = [];
-    const seenInstitutions = new Set();
-
-    for (const txn of txnRes.rows) {
-      const txnName = (txn.name || '').toLowerCase();
-      const merchantName = (txn.merchant_name || '').toLowerCase();
-      const combined = txnName + ' ' + merchantName;
-
-      for (const keyword of FINANCIAL_INSTITUTION_KEYWORDS) {
-        if (combined.includes(keyword)) {
-          // Check if this institution is already linked
-          let isLinked = false;
-          for (const linkedInst of linkedInstitutions) {
-            if (linkedInst.includes(keyword) || keyword.includes(linkedInst)) {
-              isLinked = true;
-              break;
-            }
-          }
-
-          if (!isLinked && !seenInstitutions.has(keyword)) {
-            seenInstitutions.add(keyword);
-            // Canonicalize institution name from the transaction
-            const displayName = txn.merchant_name || txn.name;
-            flagged.push({
-              institution: displayName,
-              keyword: keyword,
-              amount: txn.amount,
-              date: txn.date,
-              transaction_name: txn.name
-            });
-          }
-          break; // Don't double-flag same transaction
-        }
-      }
-    }
-
-    return flagged;
-  } catch (err) {
-    console.error('[Certification] AI Sweep error:', err.message);
-    return []; // Non-fatal — sweep failure doesn't block certification
-  }
-}
+const certificationSweep = require('./lib/certificationSweep');
+const runCertificationAISweep = (userId) => certificationSweep.runCertificationAISweep(pool, userId);
 
 // GET /api/certification/status
 // Returns the full certification gate state for the authenticated user.

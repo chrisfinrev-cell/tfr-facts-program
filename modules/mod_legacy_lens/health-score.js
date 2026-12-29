@@ -13,6 +13,8 @@
 
 'use strict';
 
+const { loadTransactionColumns, moneyExpression } = require('../../lib/transaction-columns');
+
 // ─── Tier helpers ─────────────────────────────────────────────────────────────
 const TIER_RANK = { free: 0, elite: 1, business: 2, sovereignty: 3 };
 
@@ -181,48 +183,70 @@ async function computeNecessitiesIndex(userId, pool) {
 // ─── Pillar 2: Reserve Index (The Shield) ─────────────────────────────────────
 // Measures liquid capital depth: reserve balance vs 12-month burn rate
 async function computeReserveIndex(userId, pool) {
+  let reserve;
+  let burn;
   try {
-    // Sum of reserve/save bucket balances
-    const { rows: reserve } = await pool.query(
-      `SELECT COALESCE(SUM(pa.current_balance), 0) AS balance
-       FROM plaid_accounts pa
-       WHERE pa.user_id = $1
-         AND pa.is_active = true
-         AND (LOWER(pa.account_type) = 'depository'
-              OR LOWER(pa.bucket_type) LIKE '%reserve%'
-              OR LOWER(pa.bucket_type) LIKE '%save%')`,
+    // Liquid balances on the user's active bank links
+    ({ rows: reserve } = await pool.query(
+      `SELECT COUNT(COALESCE(ab.current_balance, ab.available_balance)) AS accounts,
+              COALESCE(SUM(COALESCE(ab.current_balance, ab.available_balance)), 0) AS balance
+       FROM mod_plaid.account_balances ab
+       JOIN mod_plaid.user_items ui ON ui.id = ab.user_item_id AND ui.user_id = ab.user_id
+       WHERE ab.user_id = $1
+         AND ui.status = 'active'
+         AND LOWER(ab.account_type) = 'depository'`,
       [userId]
-    );
+    ));
 
-    // 12-month burn rate from expense transactions
-    const { rows: burn } = await pool.query(
-      `SELECT COALESCE(SUM(amount), 0) AS total
-       FROM expense_transactions
-       WHERE user_id = $1
-         AND transaction_date >= NOW() - INTERVAL '12 months'`,
-      [userId]
-    );
+    // 12-month burn rate from ledger expenses
+    ({ rows: burn } = await pool.query(await reserveBurnSql(pool), [userId]));
+  } catch (err) {
+    console.error('[HealthScore] Reserve Index query failed:', err.message);
+    throw err;
+  }
 
-    const reserveBalance = parseFloat(reserve[0].balance) || 0;
-    const yearBurn = parseFloat(burn[0].total) || 1;
-    const monthlyBurn = yearBurn / 12;
-    const monthsCovered = reserveBalance / (monthlyBurn || 1);
+  const accounts = parseInt(reserve[0].accounts, 10) || 0;
+  const reserveBalance = parseFloat(reserve[0].balance) || 0;
+  const yearBurn = parseFloat(burn[0].total) || 0;
 
-    // Full score at 12 months of Necessity. Partial below that.
-    const score = Math.max(0, Math.min(100, Math.round((monthsCovered / 12) * 100)));
-
-    return {
-      score,
-      reserve_balance: reserveBalance,
-      monthly_burn: Math.round(monthlyBurn * 100) / 100,
-      months_covered: Math.round(monthsCovered * 10) / 10,
-      target_months: 12,
-      label: 'The Shield',
-      status: monthsCovered >= 12 ? 'optimal' : monthsCovered >= 3 ? 'building' : 'critical'
-    };
-  } catch {
+  // Without balances or spending history there is nothing meaningful to measure.
+  if (accounts === 0 || yearBurn <= 0) {
     return { score: 50, label: 'The Shield', status: 'no_data' };
   }
+
+  const monthlyBurn = yearBurn / 12;
+  const monthsCovered = reserveBalance / monthlyBurn;
+
+  // Full score at 12 months of Necessity. Partial below that.
+  const score = Math.max(0, Math.min(100, Math.round((monthsCovered / 12) * 100)));
+
+  return {
+    score,
+    reserve_balance: reserveBalance,
+    monthly_burn: Math.round(monthlyBurn * 100) / 100,
+    months_covered: Math.round(monthsCovered * 10) / 10,
+    target_months: 12,
+    label: 'The Shield',
+    status: monthsCovered >= 12 ? 'optimal' : monthsCovered >= 3 ? 'building' : 'critical'
+  };
+}
+
+async function reserveBurnSql(pool) {
+  const cols = await loadTransactionColumns(pool);
+  const dates = [
+    cols.transaction_date && 'transaction_date::timestamp',
+    cols.occurred_at && 'occurred_at::timestamp',
+    cols.created_at && 'created_at::timestamp'
+  ].filter(Boolean);
+  if (!dates.length || !cols.type || (!cols.amount && !cols.amount_cents)) {
+    throw new Error('transactions is missing the columns needed for Reserve Index spending');
+  }
+  const when = dates.length > 1 ? `COALESCE(${dates.join(', ')})` : dates[0];
+  return `SELECT COALESCE(SUM(${moneyExpression(cols, '')}), 0) AS total
+       FROM transactions
+       WHERE user_id = $1
+         AND type = 'expense'
+         AND ${when} >= (NOW() - INTERVAL '12 months')::timestamp`;
 }
 
 // ─── Pillar 3: Growth Index (The Engine) ──────────────────────────────────────
@@ -327,5 +351,6 @@ module.exports = {
   normalizeTier,
   tierRank,
   checkModuleAccess,
-  computeHealthScore
+  computeHealthScore,
+  computeReserveIndex
 };
