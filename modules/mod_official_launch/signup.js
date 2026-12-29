@@ -182,7 +182,7 @@ async function signup(req, res, db, overrideCode) {
     return res.status(201).json({
       success: true,
       userId: result.userId,
-      redirect: result.completed ? '/app' : '/phase-zero'
+      redirect: result.completed ? '/dashboard' : '/phase-zero'
     });
   } catch (err) {
     return sendError(res, err, 'Failed to create account. Please try again.');

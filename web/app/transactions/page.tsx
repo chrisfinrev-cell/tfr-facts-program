@@ -256,7 +256,7 @@ function TransactionsHubBody() {
 
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <Link
-                  href={`/app?bucket=${encodeURIComponent(selectedBucketName)}`}
+                  href={`/transactions?bucket=${encodeURIComponent(selectedBucketName)}`}
                   className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-slate-700"
                 >
                   Open full workspace

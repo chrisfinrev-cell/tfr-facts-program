@@ -587,7 +587,7 @@
 <body>
 
   <header class="page-header">
-    <a href="/app.html" class="back-btn">← Back</a>
+    <a href="/dashboard" class="back-btn">← Back</a>
     <span class="page-title" id="header-title">family Settings</span>
   </header>
 
@@ -785,7 +785,7 @@
 
     async function init() {
       if (!householdId) {
-        window.location.href = '/app.html';
+        window.location.href = '/dashboard';
         return;
       }
 
@@ -798,7 +798,7 @@
         if (!res.ok) {
           const d = await res.json();
           alert(d.error || 'Failed to load family');
-          window.location.href = '/app.html';
+          window.location.href = '/dashboard';
           return;
         }
 

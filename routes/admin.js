@@ -365,7 +365,7 @@ pageRouter.get('/', async (req, res) => {
       : 'You are signed in.';
     return res.status(403).type('html').send(adminStayPage(
       'Admin access',
-      `<h1>This account cannot open admin</h1><p>${who} Admin tools are only available on an admin account. This message stays on this page.</p><p><a href="/app">Back to the app</a></p>`
+      `<h1>This account cannot open admin</h1><p>${who} Admin tools are only available on an admin account. This message stays on this page.</p><p><a href="/dashboard">Back to the app</a></p>`
     ));
   }
 

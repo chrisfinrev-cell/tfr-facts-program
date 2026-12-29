@@ -1713,7 +1713,7 @@ router.post('/apply-invite', requireAuth, async (req, res) => {
     }
     const next = result.seat === 'FOUNDER' || result.seat === 'PRIME100'
       ? '/beta-benefits.html'
-      : '/app';
+      : '/dashboard';
     return res.json({
       success: true,
       seat: result.seat,

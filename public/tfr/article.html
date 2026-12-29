@@ -29,7 +29,7 @@
   }
   document.title = item.title + ' — The Financial Revolution';
   // Send signed-in users into their workspace (not signup). Day Zero → debts entry.
-  var applyPath = id === 'day-zero' ? '/app.html?tab=debts' : '/dashboard';
+  var applyPath = id === 'day-zero' ? '/dashboard?tab=debts' : '/dashboard';
   var applyHref = (window.TFR_NAV && TFR_NAV.appHref)
     ? TFR_NAV.appHref(applyPath)
     : applyPath;

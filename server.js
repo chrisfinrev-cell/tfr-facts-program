@@ -141,7 +141,7 @@ app.use(function requestTimeoutGuard(req, res, next) {
       '<!DOCTYPE html><html><head><meta charset="utf-8"><title>FACTS</title></head>' +
       '<body style="font-family:sans-serif;background:#0a0f1a;color:#f8fafc;padding:40px">' +
       '<p>This page took too long to load.</p>' +
-      '<p><a href="/app" style="color:#38bdf8">Try again</a></p>' +
+      '<p><a href="/dashboard" style="color:#38bdf8">Try again</a></p>' +
       '</body></html>'
     );
   }, require('./modules/mod_cron/auth').isExtendedCronRequest(req) ? 290000 : 10000);
@@ -654,6 +654,30 @@ function sendNextHtml(res, file, pathname) {
   res.type('html').send(html);
 }
 
+const {
+  requestSearch,
+  isLegacyFactsAppPath,
+  isPublicNextExportPath
+} = require('./lib/legacyAppPath');
+
+function sendProtectedNextExport(req, res, send) {
+  if (isPublicNextExportPath(req.path)) return send();
+  return enforceNda(req, res, send);
+}
+
+// /app, /app/, /APP, and /app.html all name the legacy shell. Production sends
+// every variant to the Next dashboard and keeps the original query string.
+app.use(function normalizeLegacyAppPath(req, res, next) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+  if (!isLegacyFactsAppPath(req.path)) return next();
+  const search = requestSearch(req);
+  if (isProduction && nextExportHtml('/dashboard')) {
+    return res.redirect(302, '/dashboard' + search);
+  }
+  if (req.path !== '/app') req.url = '/app' + search;
+  return next();
+});
+
 if (isProduction) {
   app.use('/_next', (req, res, next) => {
     const assetRoot = path.join(NEXT_OUT_DIR, '_next');
@@ -666,25 +690,19 @@ if (isProduction) {
     if (!fs.existsSync(NEXT_OUT_DIR)) return next();
     const pathname = req.path || '/';
 
-    if (pathname === '/app' || pathname === '/app.html') {
-      if (nextExportHtml('/dashboard')) return res.redirect(302, '/dashboard');
-      return next();
-    }
-
     const barePath = pathname.replace(/\.[^.]+$/, '');
     if (pathname.includes('.') && isNextAppPath(barePath)) {
       const asset = path.resolve(NEXT_OUT_DIR, pathname.replace(/^\/+/, ''));
       const root = path.resolve(NEXT_OUT_DIR);
       if (asset.startsWith(root + path.sep) && fs.existsSync(asset) && fs.statSync(asset).isFile()) {
-        return res.sendFile(asset);
+        return sendProtectedNextExport(req, res, () => res.sendFile(asset));
       }
     }
 
     if (!isNextAppPath(pathname)) return next();
     const file = nextExportHtml(pathname);
     if (!file) return next();
-    if (pathname === '/register') return sendNextHtml(res, file, pathname);
-    return enforceNda(req, res, () => sendNextHtml(res, file, pathname));
+    return sendProtectedNextExport(req, res, () => sendNextHtml(res, file, pathname));
   });
 }
 
@@ -758,6 +776,11 @@ app.use(function tfrEducationHost(req, res, next) {
   if (req.path === '/' || req.path === '/index.html') {
     return res.redirect(302, '/tfr/');
   }
+  // reportIssueInjector would otherwise serve public/about.html before the
+  // TFR host gate. Send education-host visitors to the TFR about page.
+  if (req.path === '/about' || req.path === '/about.html') {
+    return res.redirect(302, '/tfr/about.html');
+  }
   next();
 });
 
@@ -770,7 +793,7 @@ app.use(function tfrEducationHost(req, res, next) {
   // injects window.__SERVER_AUTHENTICATED and inline visibility styles.
   // If this middleware intercepts /app first, it serves raw app.html without
   // auth injection and the user sees the marketing page instead of the dashboard.
-  const REPORT_SKIP_PATHS = new Set(['/admin.html', '/login.html', '/signup.html', '/forgot-password.html', '/reset-password.html', '/phase-zero.html', '/lockout.html', '/offline.html', '/coming-soon.html', '/report-issue.js', '/app', '/app.html']);
+  const REPORT_SKIP_PATHS = new Set(['/admin.html', '/login.html', '/signup.html', '/forgot-password.html', '/reset-password.html', '/phase-zero.html', '/lockout.html', '/offline.html', '/coming-soon.html', '/report-issue.js', '/app', '/app.html', '/receipt-scanner', '/receipt-scanner.html', '/business-pro-dashboard', '/business-pro-dashboard.html']);
   const REPORT_INJECT = '\n<script src="/report-issue.js" defer></script>';
   const STATIC_DIR = path.join(__dirname, 'public');
 
@@ -821,7 +844,7 @@ app.use(function tfrEducationHost(req, res, next) {
 
 // Redirect /app.html → /app so all app access goes through requireAuth + auth injection.
 // MUST be before express.static — otherwise static middleware serves the raw file first.
-app.get('/app.html', (req, res) => res.redirect(301, '/app'));
+app.get('/app.html', (req, res) => res.redirect(301, '/app' + requestSearch(req)));
 
 
 // ═══════════════════════════════════════════════════════════
@@ -846,31 +869,31 @@ app.get('/credit-analysis', function (req, res) {
 // Onboarding Funnel — referral-to-Phase-Zero pipeline (no auth required)
 // Logged-in users: redirect to app (Forensic Scan is accessible from there)
 app.get('/facts-funnel', function (req, res) {
-  if (req.session && req.session.userId) return res.redirect('/app');
+  if (req.session && req.session.userId) return res.redirect('/dashboard');
   res.sendFile(path.join(__dirname, 'public', 'facts-funnel.html'));
 });
 
 // Bleed Calculator — standalone module (same funnel, own URL)
 app.get('/bleed-calculator', function (req, res) {
-  if (req.session && req.session.userId) return res.redirect('/app');
+  if (req.session && req.session.userId) return res.redirect('/dashboard');
   res.sendFile(path.join(__dirname, 'public', 'facts-funnel.html'));
 });
 
 // Stolen Calculator — same funnel, Tools tab alias
 app.get('/stolen-calculator', function (req, res) {
-  if (req.session && req.session.userId) return res.redirect('/app');
+  if (req.session && req.session.userId) return res.redirect('/dashboard');
   res.sendFile(path.join(__dirname, 'public', 'facts-funnel.html'));
 });
 
 // Forensic Scan — 5 YES/NO questions (step 2 of onboarding funnel)
 app.get('/forensic-scan', function (req, res) {
-  if (req.session && req.session.userId) return res.redirect('/app');
+  if (req.session && req.session.userId) return res.redirect('/dashboard');
   res.sendFile(path.join(__dirname, 'public', 'forensic-scan.html'));
 });
 
 // Vault Signup — step 3 (after forensic scan)
 app.get('/vault-signup', function (req, res) {
-  if (req.session && req.session.userId) return res.redirect('/app');
+  if (req.session && req.session.userId) return res.redirect('/dashboard');
   res.sendFile(path.join(__dirname, 'public', 'signup.html'));
 });
 
@@ -12867,7 +12890,7 @@ app.get('/api/affiliate/heartbeat/previous-month-data', optionalAuth, async (req
       outOfAlignmentBuckets: alignment.outOfAlignmentBuckets || [],
       tolerancePct: alignment.tolerancePct,
       varianceTolerance: alignment.tolerancePct,
-      assignBucketsUrl: `/app?tab=transactions&filter=uncategorized&from=${periodStart}&to=${periodEnd}`,
+      assignBucketsUrl: `/transactions?filter=uncategorized&from=${periodStart}&to=${periodEnd}`,
       completionGates: {
         incomeAccurate: false,
         allExpensesBucketed,
@@ -20691,7 +20714,7 @@ app.post('/api/push/send', async (req, res) => {
     );
     if (!result.rows.length) return res.json({ success: true, sent: 0 });
 
-    const payload = JSON.stringify({ title, body: body || '', url: url || '/app' });
+    const payload = JSON.stringify({ title, body: body || '', url: url || '/dashboard' });
     let sent = 0;
     for (const sub of result.rows) {
       try {
@@ -26628,9 +26651,26 @@ app.get('/api/receipts/categories', requireAuth, async (req, res) => {
   }
 });
 
+function requireSignedInPage(req, res, next) {
+  if (!req.session || !req.session.userId) {
+    const nextPath = requestSearch(req) ? (req.path + requestSearch(req)) : (req.path || '/dashboard');
+    return res.redirect('/login.html?next=' + encodeURIComponent(nextPath));
+  }
+  return enforceNda(req, res, next);
+}
+
+function sendSignedInHtml(file) {
+  return function (req, res) {
+    res.sendFile(path.join(__dirname, 'public', file));
+  };
+}
+
 // GET /receipt-scanner — serve the Receipt Scanner page
-app.get('/receipt-scanner', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'receipt-scanner.html'));
+app.get('/receipt-scanner', requireSignedInPage, sendSignedInHtml('receipt-scanner.html'));
+app.get('/receipt-scanner.html', requireSignedInPage, sendSignedInHtml('receipt-scanner.html'));
+app.get('/business-pro-dashboard.html', requireSignedInPage, sendSignedInHtml('business-pro-dashboard.html'));
+app.get('/business-pro-dashboard', requireSignedInPage, (req, res) => {
+  res.redirect(302, '/business-pro-dashboard.html' + requestSearch(req));
 });
 
 // ── Shopping Calculator Ecosystem ─────────────────────────────────────────────

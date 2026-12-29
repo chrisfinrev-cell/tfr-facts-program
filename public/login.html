@@ -528,7 +528,7 @@
                     // Handle legacy 303 redirect (belt-and-suspenders)
                     if (r.type === 'opaqueredirect' || r.status === 303 || r.redirected) {
                         var nextUrl = new URLSearchParams(window.location.search).get('next') || '';
-                        window.location.href = (nextUrl.charAt(0) === '/' && nextUrl.indexOf('//') !== 0) ? nextUrl : '/app';
+                        window.location.href = (nextUrl.charAt(0) === '/' && nextUrl.indexOf('//') !== 0) ? nextUrl : '/dashboard';
                         return;
                     }
                     return r.json().then(function(d) { return { ok: r.ok, status: r.status, data: d }; });
@@ -610,7 +610,7 @@
                     if (result.ok) {
                         var nextUrl = new URLSearchParams(window.location.search).get('next') || '';
                         var safeNext = (nextUrl.charAt(0) === '/' && nextUrl.indexOf('//') !== 0) ? nextUrl : '';
-                        window.location.href = safeNext || (result.data && result.data.redirect) || '/app';
+                        window.location.href = safeNext || (result.data && result.data.redirect) || '/dashboard';
                         return;
                     }
                     throw new Error(result.data.error || 'Verification failed. Please try again.');

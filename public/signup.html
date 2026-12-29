@@ -863,7 +863,7 @@
                             body: JSON.stringify({ ref_code: payload.ref_code || null })
                         }).catch(function() {});
                     } catch (e) {}
-                    window.location.href = '/app';
+                    window.location.href = '/dashboard';
                     return;
                 }
                 return res.json().then(function(data) {

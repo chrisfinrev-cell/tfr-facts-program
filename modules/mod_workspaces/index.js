@@ -7,7 +7,10 @@
  *   GET  /health
  *   GET  /                 — list workspaces for session user
  *   POST /owner-draw       — Owner's Draw Bridge (business → personal)
- *   POST /activate-elite   — mark personal Elite paid (Stripe/admin helper)
+ *
+ * POST /activate-elite and POST /provision-business are not public routes.
+ * Elite activation and Business provisioning stay on Stripe webhooks and
+ * admin/internal library calls.
  */
 
 const express = require('express');
@@ -341,27 +344,9 @@ router.patch('/:workspaceId/allocations', requireSession, asyncRoute(async (req,
   });
 }));
 
-router.post('/activate-elite', requireSession, asyncRoute(async (req, res) => {
-  const stripeSubId = (req.body && req.body.stripeSubscriptionId) || null;
-  const ws = await activatePersonalEliteForUser(req.userId, stripeSubId, pool);
-  return res.json({ success: true, workspace: serializeWorkspace(ws) });
-}));
-
-router.post('/provision-business', requireSession, asyncRoute(async (req, res) => {
-  // Admin / internal testing helper — production path is admin upgrade + Stripe.
-  const isAdmin = Boolean(req.session && (req.session.isAdmin || req.session.is_admin));
-  if (!isAdmin && !req.headers['x-internal']) {
-    return res.status(403).json({ error: 'Admin or internal caller required.' });
-  }
-  const name = (req.body && req.body.businessName) || 'Business Workspace';
-  const stripeSubId = (req.body && req.body.stripeSubscriptionId) || null;
-  const result = await provisionBusinessWithLinkedIndividual(req.userId, name, stripeSubId, pool);
-  return res.json({
-    success: true,
-    businessWorkspace: serializeWorkspace(result.businessWorkspace),
-    personalWorkspace: serializeWorkspace(result.personalWorkspace)
-  });
-}));
+// Removed from public HTTP use. A signed-in session, or a caller-supplied
+// internal header, is not enough to unlock Elite or provision a Business
+// workspace. Webhooks and admin code still call the library functions.
 
 function serializeWorkspace(row) {
   if (!row) return null;

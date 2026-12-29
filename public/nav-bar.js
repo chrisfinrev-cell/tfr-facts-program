@@ -212,7 +212,7 @@
         }
       } catch (e) {}
     }
-    window.location.href = '/app';
+    window.location.href = '/dashboard';
   };
   bar.appendChild(back);
 
@@ -264,9 +264,9 @@
     shortcuts.id = 'tfr-shortcuts';
 
     var primaryLinks = [
-      { label: 'Dashboard',    icon: '📊', href: '/app' },
-      { label: 'Transactions', icon: '💳', href: '/app?tab=transactions' },
-      { label: 'Allocations',  icon: '⚙️', href: '/app?tab=allocations' },
+      { label: 'Dashboard',    icon: '📊', href: '/dashboard' },
+      { label: 'Transactions', icon: '💳', href: '/transactions' },
+      { label: 'Allocations',  icon: '⚙️', href: '/allocations/customize' },
       { label: 'Net Worth',    icon: '📈', href: '/net-worth' },
       { label: 'Education',    icon: '📚', href: '/education' },
       { label: 'Vault',        icon: '🗄️', href: '/document-vault' }

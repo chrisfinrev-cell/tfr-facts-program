@@ -163,7 +163,7 @@ self.addEventListener('push', (event) => {
     icon: '/icons/icon-192.png',
     badge: '/icons/icon-192.png',
     tag: 'facts-notification',
-    url: '/app'
+    url: '/dashboard'
   };
 
   try {
@@ -180,7 +180,7 @@ self.addEventListener('push', (event) => {
     icon: data.icon || '/icons/icon-192.png',
     badge: data.badge || '/icons/icon-192.png',
     tag: data.tag || 'facts-notification',
-    data: { url: data.url || '/app' },
+    data: { url: data.url || '/dashboard' },
     requireInteraction: false,
     actions: data.actions || [],
     vibrate: [100, 50, 100]
@@ -195,7 +195,7 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
-  const targetUrl = (event.notification.data && event.notification.data.url) || '/app';
+  const targetUrl = (event.notification.data && event.notification.data.url) || '/dashboard';
 
   event.waitUntil(
     clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {

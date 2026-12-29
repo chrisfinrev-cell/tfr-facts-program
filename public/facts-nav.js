@@ -209,7 +209,7 @@
     '<li><a href="/products">Products</a></li>',
     '<li><a href="/pricing">Pricing</a></li>',
     '<li><a href="/tfr/">Education Library</a></li>',
-    '<li><a href="https://app.factsmoney.com/app">Open App ↗</a></li>',
+    '<li><a href="https://app.factsmoney.com/dashboard">Open App ↗</a></li>',
     '</ul></div>',
 
     // Column 3: Company
