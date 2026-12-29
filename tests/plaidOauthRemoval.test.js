@@ -73,6 +73,12 @@ describe('Plaid OAuth return page', () => {
     assert.match(settings, /localStorage\.setItem\('plaid_link_token'/);
     assert.match(app, /localStorage\.setItem\('plaid_link_token'/);
 
+    const accountsChunkDir = path.join(__dirname, '..', 'web', 'out', '_next', 'static', 'chunks', 'app', 'accounts');
+    const accountsChunks = fs.readdirSync(accountsChunkDir).filter((name) => name.startsWith('page-') && name.endsWith('.js'));
+    assert.equal(accountsChunks.length, 1);
+    const exportedAccounts = fs.readFileSync(path.join(accountsChunkDir, accountsChunks[0]), 'utf8');
+    assert.match(exportedAccounts, /plaid_link_token/);
+
     const serverSrc = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
     const adminSrc = fs.readFileSync(path.join(__dirname, '..', 'routes', 'admin.js'), 'utf8');
     assert.match(serverSrc, /deleteAccount\(pool, userId\)/);
