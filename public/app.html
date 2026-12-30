@@ -15988,6 +15988,8 @@
             if (!response.ok) throw new Error('Failed to create link token');
 
             const { link_token } = await response.json();
+            localStorage.setItem('plaid_link_token', link_token);
+            localStorage.setItem('plaid_link_return', '/app');
 
             // Load Plaid Link SDK if not already loaded
             if (!window.Plaid) {

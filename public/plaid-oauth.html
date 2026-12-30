@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Finishing bank connection — FACTS</title>
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #0a0f1a;
+      color: #e5e7eb;
+      font-family: "DM Sans", sans-serif;
+      text-align: center;
+      padding: 24px;
+    }
+    a { color: #10b981; }
+  </style>
+</head>
+<body>
+  <p id="status">Finishing your bank connection…</p>
+  <script src="https://cdn.plaid.com/link/v2/stable/link-initialize.js"></script>
+  <script>
+    (function () {
+      var status = document.getElementById('status');
+      var linkToken = null;
+      var returnTo = '/settings.html';
+      try {
+        linkToken = localStorage.getItem('plaid_link_token');
+        returnTo = localStorage.getItem('plaid_link_return') || returnTo;
+      } catch (_) {}
+
+      function fail(message) {
+        status.innerHTML = message + ' <a href="' + returnTo + '">Return</a>';
+      }
+
+      if (!linkToken) {
+        fail('This bank connection could not be resumed.');
+        return;
+      }
+      if (!window.Plaid) {
+        fail('Plaid Link could not be loaded.');
+        return;
+      }
+
+      var handler = window.Plaid.create({
+        token: linkToken,
+        receivedRedirectUri: window.location.href,
+        onSuccess: async function (publicToken, metadata) {
+          try {
+            var exchangeRes = await fetch('/api/mod_plaid/exchange-token', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                public_token: publicToken,
+                institution_id: metadata && metadata.institution ? metadata.institution.institution_id : null,
+                institution_name: metadata && metadata.institution ? metadata.institution.name : null
+              })
+            });
+            if (!exchangeRes.ok) {
+              var err = await exchangeRes.json().catch(function () { return {}; });
+              throw new Error(err.error || 'Connection failed');
+            }
+            try {
+              localStorage.removeItem('plaid_link_token');
+              localStorage.removeItem('plaid_link_return');
+            } catch (_) {}
+            window.location.href = returnTo;
+          } catch (e) {
+            fail(e.message || 'Connection failed.');
+          }
+        },
+        onExit: function (err) {
+          if (err) fail('Bank connection was not completed.');
+          else window.location.href = returnTo;
+        }
+      });
+      handler.open();
+    })();
+  </script>
+</body>
+</html>
