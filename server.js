@@ -380,6 +380,8 @@ app.use(function permissionsPolicyHeader(_req, res, next) {
 const defaultCorsOrigins = [
   'https://financialrevolution.net',
   'https://www.financialrevolution.net',
+  'https://thefinancialrevolution.net',
+  'https://www.thefinancialrevolution.net',
   'https://app.factsmoney.com',
   'https://www.factsmoney.com',
   'https://factsmoney.com'
@@ -512,6 +514,21 @@ const {
   pzAwardWalletPoints,
   pzLogReward
 } = require('./routes/phaseZero');
+app.use(function tfrAuthHostRedirect(req, res, next) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+  const host = String(req.headers.host || '').split(':')[0].toLowerCase();
+  if (host !== 'thefinancialrevolution.net' && host !== 'www.thefinancialrevolution.net' && host !== 'tfr.localhost') {
+    return next();
+  }
+  const pathName = req.path || '';
+  let destPath = '';
+  if (pathName === '/login' || pathName === '/login.html') destPath = '/login.html';
+  else if (pathName === '/signup' || pathName === '/signup.html') destPath = '/signup.html';
+  else return next();
+  const queryIndex = String(req.originalUrl || '').indexOf('?');
+  const query = queryIndex === -1 ? '' : String(req.originalUrl).slice(queryIndex);
+  return res.redirect(302, 'https://app.factsmoney.com' + destPath + query);
+});
 app.use(authPageRouter);
 app.use(phaseZeroPageRouter);
 app.use('/api/auth', authRouter);
@@ -784,6 +801,12 @@ app.use(function tfrEducationHost(req, res, next) {
   // TFR host gate. Send education-host visitors to the TFR about page.
   if (req.path === '/about' || req.path === '/about.html') {
     return res.redirect(302, '/tfr/about.html');
+  }
+  if (req.path === '/benefits-masterclass' || req.path === '/benefits-masterclass.html') {
+    return res.redirect(302, 'https://app.factsmoney.com/login?next=' + encodeURIComponent('/benefits-masterclass.html'));
+  }
+  if (req.path === '/shopping-calculator' || req.path === '/shopping-calculator.html') {
+    return res.redirect(302, '/tools');
   }
   next();
 });

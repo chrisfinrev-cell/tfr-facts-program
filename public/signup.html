@@ -535,7 +535,7 @@
         </form>
 
         <div class="links">
-            <a href="/login.html">Already have an account? <span class="highlight">Log in</span></a>
+            <a href="/login.html" id="login-link">Already have an account? <span class="highlight">Log in</span></a>
             <a href="/" class="back-link">Back to home</a>
         </div>
     </div>
@@ -555,6 +555,15 @@
         var hashParams = new URLSearchParams((window.location.hash || '').replace(/^#/, ''));
         var refCode = urlParams.get('ref') || hashParams.get('ref') || '';
         var funnelSessionId = urlParams.get('session') || '';
+        var nextParam = urlParams.get('next') || '';
+        function safeAppNext(value) {
+            return (value.charAt(0) === '/' && value.indexOf('//') !== 0) ? value : '';
+        }
+        var safeNext = safeAppNext(nextParam);
+        var loginLink = document.getElementById('login-link');
+        if (loginLink && safeNext) {
+            loginLink.href = '/login.html?next=' + encodeURIComponent(safeNext);
+        }
         var inviteParam = (
             urlParams.get('code') || urlParams.get('invite') ||
             hashParams.get('code') || hashParams.get('invite') ||
@@ -863,7 +872,7 @@
                             body: JSON.stringify({ ref_code: payload.ref_code || null })
                         }).catch(function() {});
                     } catch (e) {}
-                    window.location.href = '/dashboard';
+                    window.location.href = safeNext || '/dashboard';
                     return;
                 }
                 return res.json().then(function(data) {
@@ -882,7 +891,7 @@
                                 })
                             }).catch(function() {});
                         } catch (e) {}
-                        window.location.href = data.redirect;
+                        window.location.href = safeNext || data.redirect;
                         return;
                     }
                     if (data.code === 'BETA_INVITE_REQUIRED') {

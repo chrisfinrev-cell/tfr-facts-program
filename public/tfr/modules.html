@@ -34,16 +34,17 @@
   var mods = (window.TFR_CATALOG && TFR_CATALOG.modules) || [];
   var grid = document.getElementById('grid');
   mods.forEach(function (m) {
-    var a = document.createElement('a');
+    var hold = !!m.hold;
+    var a = document.createElement(hold ? 'div' : 'a');
     a.className = 'card';
-    a.href = m.href;
-    var chip = m.status === 'elite' ? 'elite' : (m.status === 'tool' ? 'public' : 'engine');
+    if (!hold) a.href = m.href;
+    var chip = m.status === 'elite' ? 'elite' : (m.status === 'tool' ? 'public' : (m.status === 'hold' ? 'public' : 'engine'));
     a.innerHTML =
       '<span class="chip ' + chip + '">' + m.status + '</span>' +
       '<div class="icon">' + m.icon + '</div>' +
       '<h3>' + m.title + '</h3>' +
       '<p>' + m.desc + '</p>' +
-      '<div class="meta">' + (m.status === 'tool' ? 'Public tool' : 'Opens in FACTS') + '</div>';
+      '<div class="meta">' + (hold ? 'On hold' : (m.status === 'tool' ? 'Public tool' : 'Opens in FACTS')) + '</div>';
     grid.appendChild(a);
   });
 })();

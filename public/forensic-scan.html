@@ -60,7 +60,7 @@
         <!-- Header -->
         <div class="text-center mb-6">
             <p class="text-xs text-gray-400 tracking-widest uppercase mb-1">FACTS Protocol</p>
-            <h1 class="text-2xl font-bold text-white mb-1">Forensic Wealth Scan</h1>
+            <h1 class="text-2xl font-bold text-white mb-1">Forensic Freedom Scan</h1>
             <p class="text-xs text-gray-500">Answer 5 questions. Each unlocks your personalized sovereignty roadmap.</p>
         </div>
 
@@ -215,8 +215,8 @@
 
             // Redirect to vault signup (sessionId passed as query param for signup.html to forward)
             const dest = sessionId
-                ? `/signup.html?session=${encodeURIComponent(sessionId)}`
-                : '/signup.html';
+                ? `https://app.factsmoney.com/signup.html?session=${encodeURIComponent(sessionId)}`
+                : 'https://app.factsmoney.com/signup.html';
             window.location.href = dest;
         });
 

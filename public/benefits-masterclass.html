@@ -449,7 +449,7 @@
           </div>
         </div>
 
-        <!-- CALCULATOR 3: HSA Wealth Projector -->
+        <!-- CALCULATOR 3: HSA Freedom Projector -->
         <div class="card" id="card2">
           <div class="calc-header" onclick="toggleCard(2)">
             <div class="calc-icon" style="background: rgba(96,165,250,0.15); border: 1px solid rgba(96,165,250,0.2);">🏥</div>
@@ -458,7 +458,7 @@
                 <div class="calc-num">3</div>
                 <span class="slide-badge">Slide 3</span>
               </div>
-              <div style="font-weight: 700; font-size: 16px; color: #f1f5f9;">HSA Wealth Projector</div>
+              <div style="font-weight: 700; font-size: 16px; color: #f1f5f9;">HSA Freedom Projector</div>
               <div style="font-size: 12px; color: #6b7280; margin-top: 2px;">Pretax contributions + the triple tax advantage — see how it compounds</div>
             </div>
             <svg class="calc-toggle" id="toggle2" width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
@@ -975,7 +975,7 @@
       try {
         const res = await fetch('/api/pro-status', { credentials: 'include' });
         if (res.status === 401) {
-          window.location.href = '/login.html?redirect=/benefits-masterclass.html';
+          window.location.href = '/login?next=' + encodeURIComponent('/benefits-masterclass.html');
           return;
         }
         const data = await res.json();
@@ -1436,7 +1436,7 @@
     }
 
     // ═══════════════════════════════════════════════════════════════
-    // CALCULATOR 3: HSA Wealth Projector
+    // CALCULATOR 3: HSA Freedom Projector
     // ═══════════════════════════════════════════════════════════════
     function calcHSA() {
       const contrib = num('hsa_contrib');

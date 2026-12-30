@@ -47,7 +47,8 @@ async function enforceNda(req, res, next) {
 
   // Ensure user is authenticated
   if (!req.session || !req.session.userId) {
-    return res.redirect('/login');
+    const nextPath = req.originalUrl || req.path || '/dashboard';
+    return res.redirect('/login?next=' + encodeURIComponent(nextPath));
   }
 
   // Exclude NDA page and NDA submit endpoint from redirect loop
