@@ -151,9 +151,9 @@ export default function CheckoutTermsDisclosure({
               Billing Cycle, No Refunds &amp; End-of-Month Cancellation:
             </strong>{' '}
             Recurring charges occur on the <strong>1st of each month (UTC)</strong>. All
-            payments are <strong>non-refundable</strong>. You may cancel anytime prior to
-            the next 1st (UTC) to stop future renewals; access continues through the end of
-            the current UTC calendar month.
+            charges are <strong>final and non-refundable except where required by law</strong>.
+            Canceling a subscription stops future renewals. Access continues through the end
+            of the already-paid billing period.
           </li>
           <li>
             <strong className="text-slate-100">Auto Mode Utility Fee ($10/month):</strong>{' '}
@@ -327,9 +327,9 @@ export default function CheckoutTermsDisclosure({
               </p>
               <p>
                 <strong className="text-slate-100">2. No Refunds &amp; Cancellation:</strong>{' '}
-                All payments are non-refundable. You may cancel anytime in account settings
-                before the next 1st of the month; your subscription remains active until
-                23:59 UTC on the last day of the current month.
+                All charges are final and non-refundable except where required by law.
+                Canceling a subscription stops future renewals. Access continues through the
+                end of the already-paid billing period.
               </p>
               <p>
                 <strong className="text-slate-100">3. 1st–7th Audit &amp; Strikes:</strong>{' '}

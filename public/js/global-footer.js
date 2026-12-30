@@ -10,6 +10,14 @@
 document.addEventListener('DOMContentLoaded', () => {
   if (document.getElementById('tfr-global-footer')) return;
 
+  var host = String(location.hostname || '').toLowerCase();
+  var path = String(location.pathname || '');
+  var onTfrSurface = path.indexOf('/tfr') === 0
+    || host === 'thefinancialrevolution.net'
+    || host === 'www.thefinancialrevolution.net'
+    || host === 'tfr.localhost';
+  if (onTfrSurface) return;
+
   const footerHTML = `
     <footer id="tfr-global-footer" style="background-color: #0d1117; color: #8b949e; border-top: 1px solid #30363d; padding: 20px; font-family: sans-serif; font-size: 11px; line-height: 1.5; margin-top: auto;">
       <div style="max-width: 1200px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; align-items: center; text-align: center;">

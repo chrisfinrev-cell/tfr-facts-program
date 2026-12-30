@@ -110,9 +110,13 @@
     '<div><h4>Company</h4><ul>',
     '<li><a href="' + tfrHref('about.html') + '">The movement</a></li>',
     '<li><a href="' + factsHref('/about') + '">About FACTS</a></li>',
-    '<li><a href="' + (local ? '/terms-of-service.html' : FACTS_APP + '/terms-of-service.html') + '">Terms</a></li>',
-    '</ul></div></div>',
-    '<div id="tfr-copy"><p>© 2026 The Financial Revolution. Educational only — not financial, legal, tax, lending, or credit-repair advice. We do not hold user funds.</p>',
+    '<li><a href="/refund-policy.html">Refund</a></li>',
+    '<li><a href="/cancellation.html">Cancellation</a></li>',
+    '<li><a href="/privacy-policy.html">Privacy</a></li>',
+    '<li><a href="/terms-of-service.html">Terms</a></li>',
+    '</ul>',
+    '<p style="color:#6b7280;font-size:.85rem;line-height:1.6;margin:.9rem 0 0;">The Financial Revolution LLC<br><a href="mailto:support@financial-revolution.app">support@financial-revolution.app</a></p></div></div>',
+    '<div id="tfr-copy"><p>© 2026 The Financial Revolution LLC. Educational only — not financial, legal, tax, lending, or credit-repair advice. We do not hold user funds.</p>',
     '<p style="margin:.6rem 0 0;">FACTS™ is the allocation engine at <a href="' + factsHref('/') + '" style="color:#c9a227;">factsmoney.com</a>.</p></div></div></footer>'
   ].join('');
 

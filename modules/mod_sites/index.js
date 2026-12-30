@@ -53,7 +53,11 @@ const SHARED_PREFIXES = [
   '/tfr-host-gate.js',
   '/og-image',
   '/icons/',
-  '/manifest'
+  '/manifest',
+  '/privacy-policy',
+  '/terms-of-service',
+  '/refund-policy',
+  '/cancellation'
 ];
 
 function isSharedPath(p) {
@@ -68,7 +72,42 @@ const tfrStatic = express.static(TFR_ROOT, {
   fallthrough: true
 });
 
+function libraryIds() {
+  return (catalog.library || []).map(function (item) { return item.id; });
+}
+
+function isArticlePath(req) {
+  const p = req.path || '';
+  if (p === '/tfr/article' || p === '/tfr/article.html') return true;
+  if (!isTfrHost(req)) return false;
+  return p === '/article' || p === '/article.html';
+}
+
+function sendArticleMiss(req, res) {
+  const libraryHref = isTfrHost(req) ? '/library.html' : '/tfr/library.html';
+  res.status(404).type('html').send(
+    '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">' +
+    '<meta name="viewport" content="width=device-width, initial-scale=1.0">' +
+    '<title>Article not found — The Financial Revolution</title></head>' +
+    '<body style="margin:0;background:#07080d;color:#e5e7eb;font-family:system-ui,sans-serif;">' +
+    '<main style="max-width:40rem;margin:3rem auto;padding:0 1.25rem;">' +
+    '<h1>Article not found</h1>' +
+    '<p>No library article matches that address.</p>' +
+    '<p><a href="' + libraryHref + '" style="color:#c9a227;">Back to library</a></p>' +
+    '</main></body></html>'
+  );
+}
+
+function articleMissMiddleware(req, res, next) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+  if (!isArticlePath(req)) return next();
+  const id = String((req.query && req.query.id) || '').trim();
+  if (id && libraryIds().indexOf(id) !== -1) return next();
+  return sendArticleMiss(req, res);
+}
+
 function mountRoot(app) {
+  app.use(articleMissMiddleware);
   app.use(function tfrHostGate(req, res, next) {
     if (!isTfrHost(req)) return next();
     const p = req.path || '/';
@@ -135,6 +174,7 @@ routes.get('/catalog', asyncRoute(async function (req, res) {
 }));
 
 module.exports = {
+  articleMissMiddleware: articleMissMiddleware,
   metadata: {
     name: 'Public Sites',
     version: '1.0.0',
