@@ -635,11 +635,19 @@ async function completeLogin(req, res, user) {
 pageRouter.get('/login.html', (req, res) => {
   res.sendFile(path.join(__dirname, '..', 'public', 'login.html'));
 });
-pageRouter.get('/login', (req, res) => res.redirect('/login.html'));
+pageRouter.get('/login', (req, res) => {
+  const queryIndex = String(req.originalUrl || '').indexOf('?');
+  const query = queryIndex === -1 ? '' : String(req.originalUrl).slice(queryIndex);
+  res.redirect('/login.html' + query);
+});
 pageRouter.get('/signup.html', (req, res) => {
   res.sendFile(path.join(__dirname, '..', 'public', 'signup.html'));
 });
-pageRouter.get('/signup', (req, res) => res.redirect('/signup.html'));
+pageRouter.get('/signup', (req, res) => {
+  const queryIndex = String(req.originalUrl || '').indexOf('?');
+  const query = queryIndex === -1 ? '' : String(req.originalUrl).slice(queryIndex);
+  res.redirect('/signup.html' + query);
+});
 pageRouter.get('/forgot-password.html', (req, res) => {
   res.sendFile(path.join(__dirname, '..', 'public', 'forgot-password.html'));
 });

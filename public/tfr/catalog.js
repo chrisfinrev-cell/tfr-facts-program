@@ -7,6 +7,8 @@
 
   var FACTS_APP = 'https://app.factsmoney.com';
   var FACTS_WEB = 'https://factsmoney.com';
+  var TFR_WEB = 'https://www.thefinancialrevolution.net';
+  var FACTS_LOGIN_BENEFITS = FACTS_APP + '/login?next=' + encodeURIComponent('/benefits-masterclass.html');
 
   var CATALOG = {
     brand: {
@@ -235,7 +237,7 @@
         icon: '💼',
         desc: 'Interactive calculators for 401(k), HSA, dental, education rebate, total comp, and a 30-day action plan.',
         includes: ['Six calculators', 'Total-comp picture', '30-day plan'],
-        cta: { label: 'Open the masterclass', href: '/benefits-masterclass.html' }
+        cta: { label: 'Sign in to open the masterclass', href: FACTS_LOGIN_BENEFITS }
       },
       {
         id: 'freedom-engine',
@@ -251,8 +253,8 @@
     modules: [
       { id: 'ai-coach', title: 'Allocation Coach', icon: '🧠', status: 'engine', desc: 'Allocation strategist grounded in your FACTS patterns. Educational output only — not advice.', href: FACTS_APP + '/dashboard' },
       { id: 'rate-radar', title: 'Rate Radar', icon: '📡', status: 'engine', desc: 'Recurring-bill scan with alternative illustrations and a 7-day comparison window.', href: FACTS_APP + '/rate-radar.html' },
-      { id: 'forensic-credit', title: 'Forensic Credit Scan', icon: '🔍', status: 'tool', desc: 'Penny-accurate interest-leak breakdown from a credit report upload.', href: '/credit-analysis.html' },
-      { id: 'shopping', title: 'Shopping & Receipts', icon: '🛒', status: 'engine', desc: 'GPS store radar, community prices, receipt scan, and bucket sweep of trip savings.', href: FACTS_APP + '/shopping-calculator.html' },
+      { id: 'forensic-credit', title: 'Forensic Credit Scan', icon: '🔍', status: 'tool', desc: 'Penny-accurate interest-leak breakdown from a credit report upload.', href: TFR_WEB + '/credit-analysis.html' },
+      { id: 'shopping', title: 'Shopping & Receipts', icon: '🛒', status: 'hold', hold: true, desc: 'On hold until nearby store prices are available again. The calculator does not open from this card.', href: '' },
       { id: 'friday-sweep', title: 'Friday Sweep', icon: '🧹', status: 'engine', desc: 'End-of-week surplus calculation and cascade into the six buckets.', href: 'article.html?id=friday-sweep' },
       { id: 'heloc', title: 'HELOC Velocity Engine', icon: '⚡', status: 'engine', desc: 'Educational modeler for interest recapture. Not a loan product.', href: FACTS_APP + '/heloc-velocity-engine.html' },
       { id: 'legacy-lens', title: 'Legacy Lens', icon: '🔭', status: 'elite', desc: 'Entity hierarchy, sovereign health score, and equity across digital assets and IP.', href: FACTS_APP + '/legacy-lens.html' },
@@ -274,11 +276,11 @@
     tools: [
       {
         id: 'stolen-wealth',
-        title: 'Stolen Wealth Estimator',
+        title: 'Interest Bleed Estimator',
         icon: '🩸',
         minutes: '3 min',
         desc: 'Estimate bank-interest bleed and unlock a private forensic snapshot. Public, educational, no account required to start.',
-        href: '/facts-funnel.html'
+        href: TFR_WEB + '/facts-funnel.html'
       },
       {
         id: 'credit-scan',
@@ -286,23 +288,24 @@
         icon: '🔍',
         minutes: '5 min',
         desc: 'Upload a credit report. Get a leak map across the debt portfolio. Educational illustration only.',
-        href: '/credit-analysis.html'
+        href: TFR_WEB + '/credit-analysis.html'
       },
       {
         id: 'shopping-calc',
         title: 'Shopping Calculator',
         icon: '🛒',
-        minutes: 'Anytime',
-        desc: 'Compare community price data and see how a trip hits the Necessities bucket.',
-        href: '/shopping-calculator.html'
+        minutes: 'On hold',
+        hold: true,
+        desc: 'On hold until nearby store prices are available again. This card does not open the calculator.',
+        href: ''
       },
       {
         id: 'benefits',
         title: 'Benefits Calculators',
         icon: '💼',
         minutes: '15 min',
-        desc: '401(k), HSA, dental, education rebate, total compensation, and a 30-day action plan.',
-        href: '/benefits-masterclass.html'
+        desc: '401(k), HSA, dental, education rebate, total compensation, and a 30-day action plan. FACTS sign-in required.',
+        href: FACTS_LOGIN_BENEFITS
       },
       {
         id: 'facts-engine',

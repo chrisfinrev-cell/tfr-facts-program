@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Tools — The Financial Revolution</title>
-  <meta name="description" content="Public educational tools: Stolen Wealth Estimator, Forensic Credit Scan, Shopping Calculator, Benefits Masterclass — outside the FACTS engine.">
+  <meta name="description" content="Public educational tools: Interest Bleed Estimator, Forensic Credit Scan, Shopping Calculator on hold, Benefits Masterclass behind FACTS sign-in.">
   <link rel="icon" type="image/png" href="tfr-icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
@@ -34,15 +34,17 @@
   var tools = (window.TFR_CATALOG && TFR_CATALOG.tools) || [];
   var grid = document.getElementById('grid');
   tools.forEach(function (t) {
-    var a = document.createElement('a');
+    var hold = !!t.hold;
+    var a = document.createElement(hold ? 'div' : 'a');
     a.className = 'card';
-    a.href = t.href;
+    if (!hold) a.href = t.href;
+    var meta = t.primary ? 'factsmoney.com' : (hold ? 'On hold' : (t.id === 'benefits' ? 'FACTS sign-in' : 'Open tool'));
     a.innerHTML =
       '<span class="chip ' + (t.primary ? 'engine' : 'public') + '">' + t.minutes + '</span>' +
       '<div class="icon">' + t.icon + '</div>' +
       '<h3>' + t.title + '</h3>' +
       '<p>' + t.desc + '</p>' +
-      '<div class="meta">' + (t.primary ? 'factsmoney.com' : 'Open tool') + '</div>';
+      '<div class="meta">' + meta + '</div>';
     grid.appendChild(a);
   });
 })();
