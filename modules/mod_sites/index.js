@@ -106,12 +106,45 @@ function articleMissMiddleware(req, res, next) {
   return sendArticleMiss(req, res);
 }
 
+/** Unbuilt book companion URLs from docs/WEB_COMPANION_SPEC.md. */
+const BOOK_ROUTE_NAMES = {
+  companion: true,
+  audit: true,
+  buckets: true,
+  payoff: true,
+  runway: true
+};
+
+function bookRouteName(pathname) {
+  let p = String(pathname || '').split('?')[0];
+  if (p.length > 1 && p.charAt(p.length - 1) === '/') p = p.slice(0, -1);
+  if (p.slice(-5) === '.html') p = p.slice(0, -5);
+  if (p.indexOf('/tfr/') === 0) p = p.slice(4);
+  const name = p.replace(/^\//, '');
+  if (!name || name.indexOf('/') !== -1) return null;
+  return BOOK_ROUTE_NAMES[name] ? name : null;
+}
+
+function sendBookRouteMiss(req, res) {
+  res.status(404);
+  res.setHeader('Cache-Control', 'no-store');
+  res.sendFile(path.join(TFR_ROOT, '404.html'));
+}
+
+function bookRouteMissMiddleware(req, res, next) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+  if (!bookRouteName(req.path)) return next();
+  return sendBookRouteMiss(req, res);
+}
+
 function mountRoot(app) {
   app.use(articleMissMiddleware);
+  app.use(bookRouteMissMiddleware);
   app.use(function tfrHostGate(req, res, next) {
     if (!isTfrHost(req)) return next();
     const p = req.path || '/';
     if (isSharedPath(p)) return next();
+    if (bookRouteName(p)) return sendBookRouteMiss(req, res);
 
     // Pretty paths → files in public/tfr
     if (p === '/' || p === '/index.html') {
@@ -175,6 +208,8 @@ routes.get('/catalog', asyncRoute(async function (req, res) {
 
 module.exports = {
   articleMissMiddleware: articleMissMiddleware,
+  bookRouteMissMiddleware: bookRouteMissMiddleware,
+  bookRouteName: bookRouteName,
   metadata: {
     name: 'Public Sites',
     version: '1.0.0',

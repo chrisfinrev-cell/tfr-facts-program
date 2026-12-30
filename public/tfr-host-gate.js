@@ -9,6 +9,8 @@
   var p = location.pathname || '/';
   if (/\.(js|css|png|jpe?g|gif|svg|webp|ico|woff2?|map)$/i.test(p)) return;
   if (/^\/(tfr|api|facts-funnel|credit-analysis|shopping-calculator|benefits-masterclass|legal-disclaimer|educational-disclaimer|compliance-disclaimer|analytics-tracker|tfr-host-gate)(\/|\.|$)/.test(p)) return;
+  // Unbuilt book companion URLs must stay on their own path so a 404 is visible.
+  if (/^\/(companion|audit|buckets|payoff|runway)(\.html)?\/?$/.test(p)) return;
 
   var map = {
     '/': '/tfr/',
