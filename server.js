@@ -121,8 +121,12 @@ app.use(function requestTimeoutGuard(req, res, next) {
     }
   }
   if (req.path === '/favicon.ico') {
-    res.status(204).end();
-    return;
+    const host = String(req.headers.host || '').split(':')[0].toLowerCase();
+    const tfrHost = host === 'thefinancialrevolution.net'
+      || host === 'www.thefinancialrevolution.net'
+      || host === 'tfr.localhost';
+    const icon = path.join(__dirname, 'public', tfrHost ? 'tfr/favicon.ico' : 'favicon.ico');
+    return res.sendFile(icon);
   }
   const timer = setTimeout(function () {
     console.error('[TIMEOUT] Request timed out: ' + req.method + ' ' + req.originalUrl);
@@ -783,6 +787,9 @@ app.use(function tfrEducationHost(req, res, next) {
   }
   next();
 });
+
+// Unknown TFR article ids must 404 before the HTML injector serves article.html.
+app.use(require('./modules/mod_sites').articleMissMiddleware);
 
 // ─── Report Issue Injection Middleware ─────────────────────────────────────────
 // Intercepts HTML GET requests before express.static, reads the file, injects
