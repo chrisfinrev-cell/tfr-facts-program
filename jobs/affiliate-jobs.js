@@ -616,8 +616,15 @@ async function getCommissionApprovalSchema(db) {
   };
 }
 
+function isCompanyMasterNode(affiliate) {
+  return !!(affiliate && affiliate.is_master_node === true);
+}
+
 function affiliateAccountHoldReason(affiliate, user, waived = false) {
-  if (!affiliate || !user) return 'affiliate_not_found';
+  if (!affiliate) return 'affiliate_not_found';
+  // Company treasury: the seeded master node may have no user_id, and is never a member affiliate.
+  if (isCompanyMasterNode(affiliate)) return null;
+  if (!user) return 'affiliate_not_found';
   if (user.deleted_at || user.is_deleted === true) return 'affiliate_ineligible';
   const allowed = waived ? ['active', 'at_risk', 'paused', 'on_hold'] : ['active'];
   if (!allowed.includes(affiliate.status)) return 'affiliate_inactive';
@@ -627,7 +634,6 @@ function affiliateAccountHoldReason(affiliate, user, waived = false) {
   }
   // Referred users who have not paid start as ghost slots; an eligible waiver replaces payment.
   if (affiliate.is_ghost_slot === true && !waived) return 'affiliate_ineligible';
-  if (affiliate.is_master_node === true) return 'affiliate_ineligible';
   if (require('../config/adminIncomePolicy').isAdminIncomeBlockedUser(user)) return 'affiliate_ineligible';
   return null;
 }
@@ -635,6 +641,7 @@ function affiliateAccountHoldReason(affiliate, user, waived = false) {
 function affiliateHoldReason(affiliate, user, waived = false) {
   const account = affiliateAccountHoldReason(affiliate, user, waived);
   if (account) return account;
+  if (isCompanyMasterNode(affiliate)) return null;
   if (waived) return null;
   if (affiliate.commissions_on_compliance_hold === true) return 'compliance_hold';
   if (['escrow', 'forfeited'].includes(String(affiliate.heartbeat_status || '').toLowerCase())) {
@@ -645,9 +652,9 @@ function affiliateHoldReason(affiliate, user, waived = false) {
 }
 
 async function updateApprovalGoodStanding(client, affiliate, user, waived, context, stats) {
-  if (affiliateAccountHoldReason(affiliate, user, waived)) return;
+  if (isCompanyMasterNode(affiliate) || affiliateAccountHoldReason(affiliate, user, waived)) return;
   const { now, execute } = context;
-  const paid = user.paid_until && new Date(user.paid_until) > now;
+  const paid = user && user.paid_until && new Date(user.paid_until) > now;
   if (!waived && !paid) return;
 
   let started = affiliate.good_standing_started_at;
@@ -703,19 +710,26 @@ async function processAffiliateCommissions(client, affiliateId, context) {
   const { affiliate, user } = await loadApprovalAffiliate(client, affiliateId, execute);
   if (!affiliate) return stats;
 
+  const companyMaster = isCompanyMasterNode(affiliate);
+  const companyLevelFilter = companyMaster
+    ? "AND COALESCE((to_jsonb(c)->>'level')::int, 0) = 0"
+    : '';
   const limit = options.commissionLimit || APPROVAL_BATCH_SIZE;
   const counts = await client.query(
     `SELECT COUNT(*) FILTER (WHERE c.earned_at > $2)::int AS not_vested,
             COUNT(*) FILTER (WHERE c.earned_at IS NULL OR c.earned_at <= $2)::int AS matured
        FROM commissions c
-      WHERE c.affiliate_id = $1 AND c.status = 'pending'`,
+      WHERE c.affiliate_id = $1 AND c.status = 'pending'
+      ${companyLevelFilter}`,
     [affiliateId, cutoff]
   );
   stats.notVested = counts.rows[0].not_vested;
   const matured = counts.rows[0].matured;
   if (!matured && !options.trackGoodStanding) return stats;
 
-  const waiver = await require('../lib/affiliateCommissionWaiver').loadCommissionWaiver(client, user, execute);
+  const waiver = companyMaster
+    ? { eligible: false }
+    : await require('../lib/affiliateCommissionWaiver').loadCommissionWaiver(client, user, execute);
   const waived = waiver.eligible === true;
   if (options.trackGoodStanding) {
     await updateApprovalGoodStanding(client, affiliate, user, waived, context, stats);
@@ -733,12 +747,13 @@ async function processAffiliateCommissions(client, affiliateId, context) {
     AND c.status = 'pending'
     AND c.earned_at <= $2
     AND ($3::timestamptz IS NULL OR c.earned_at >= $3)
+    ${companyLevelFilter}
     ${waived ? schema.waivedCommissionConditions : schema.commissionConditions}
     ${context.hasOutbox ? `AND NOT EXISTS (
       SELECT 1 FROM mod_cron.items i
        WHERE i.item_key = 'affiliate-commission-' || c.id::text
     )` : ''}`;
-  const params = [affiliateId, cutoff, waived ? null : affiliate.good_standing_achieved_at];
+  const params = [affiliateId, cutoff, (companyMaster || waived) ? null : affiliate.good_standing_achieved_at];
 
   const selected = await client.query(
     `SELECT c.id, c.amount_cents,
@@ -780,9 +795,11 @@ async function processAffiliateCommissions(client, affiliateId, context) {
     return stats;
   }
 
-  const integrity = waived
-    ? { passed: true, reason: 'waived_beta_member', heartbeatsCompleted: 0 }
-    : await runIntegrityCheck(affiliateId, affiliate.email, client, now);
+  const integrity = companyMaster
+    ? { passed: true, reason: 'company_master_node', heartbeatsCompleted: 0 }
+    : (waived
+      ? { passed: true, reason: 'waived_beta_member', heartbeatsCompleted: 0 }
+      : await runIntegrityCheck(affiliateId, affiliate.email, client, now));
   const ids = current.rows.map((row) => row.id);
   if (!integrity.passed) {
     if (execute) {
@@ -858,41 +875,55 @@ async function processAffiliateCommissions(client, affiliateId, context) {
     [changedIds, now]
   );
 
-  const email = firstRelease && !waived
-    ? getDay91CelebrationEmail(total, integrity.heartbeatsCompleted)
-    : getCommissionApprovedEmail(total);
-  const recipient = affiliate.email || user.email;
-  const payload = { to: recipient || '', subject: email.subject, html: email.html, from: mailer.defaultFrom() };
   const sortedIds = changedIds.map(String).sort();
   const digest = require('crypto').createHash('sha256').update(sortedIds.join(',')).digest('hex').slice(0, 32);
   const key = `affiliate-commissions-${affiliateId}-${digest}`;
+  const notifyUserId = user && user.id != null ? user.id : null;
 
-  if (context.hasOutbox) {
+  if (!companyMaster && notifyUserId != null) {
+    const email = firstRelease && !waived
+      ? getDay91CelebrationEmail(total, integrity.heartbeatsCompleted)
+      : getCommissionApprovedEmail(total);
+    const recipient = affiliate.email || user.email;
+    const payload = { to: recipient || '', subject: email.subject, html: email.html, from: mailer.defaultFrom() };
+
+    if (context.hasOutbox) {
+      const period = now.toISOString().slice(0, 10);
+      const runId = options.lease ? options.lease.runId : null;
+      await client.query(
+        `INSERT INTO mod_cron.items (item_key, job, period, user_id, status, run_id)
+         SELECT 'affiliate-commission-' || id, $2, $3, $4, 'completed', $5
+           FROM unnest($1::text[]) AS id`,
+        [sortedIds, APPROVAL_JOB, period, notifyUserId, runId]
+      );
+      await client.query(
+        `INSERT INTO mod_cron.items (item_key, job, period, user_id, status, run_id)
+         VALUES ($1, $2, $3, $4, 'completed', $5)`,
+        [key, APPROVAL_JOB, period, notifyUserId, runId]
+      );
+      await client.query(
+        `INSERT INTO mod_cron.email_outbox
+           (item_key, job, user_id, reminder_type, month_year, status, payload)
+         VALUES ($1, $2, $3, $4, $5, 'pending', $6::jsonb)`,
+        [key, APPROVAL_JOB, notifyUserId, firstRelease ? 'first_release' : 'commission_approved',
+          now.toISOString().slice(0, 7), JSON.stringify(payload)]
+      );
+    }
+
+    stats.queued = { key, payload };
+  } else if (context.hasOutbox) {
     const period = now.toISOString().slice(0, 10);
     const runId = options.lease ? options.lease.runId : null;
     await client.query(
       `INSERT INTO mod_cron.items (item_key, job, period, user_id, status, run_id)
        SELECT 'affiliate-commission-' || id, $2, $3, $4, 'completed', $5
          FROM unnest($1::text[]) AS id`,
-      [sortedIds, APPROVAL_JOB, period, user.id, runId]
-    );
-    await client.query(
-      `INSERT INTO mod_cron.items (item_key, job, period, user_id, status, run_id)
-       VALUES ($1, $2, $3, $4, 'completed', $5)`,
-      [key, APPROVAL_JOB, period, user.id, runId]
-    );
-    await client.query(
-      `INSERT INTO mod_cron.email_outbox
-         (item_key, job, user_id, reminder_type, month_year, status, payload)
-       VALUES ($1, $2, $3, $4, $5, 'pending', $6::jsonb)`,
-      [key, APPROVAL_JOB, user.id, firstRelease ? 'first_release' : 'commission_approved',
-        now.toISOString().slice(0, 7), JSON.stringify(payload)]
+      [sortedIds, APPROVAL_JOB, period, notifyUserId, runId]
     );
   }
 
   stats.approved = changed.rows.length;
   stats.approvedCents = total;
-  stats.queued = { key, payload };
   return stats;
 }
 

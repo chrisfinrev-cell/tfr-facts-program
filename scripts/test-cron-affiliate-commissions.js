@@ -1689,6 +1689,149 @@ test('waived members retain free access, join the affiliate program, and generat
   }
 });
 
+async function companyMaster(options = {}) {
+  const userId = options.userId === undefined ? null : options.userId;
+  return (await pool.query(
+    `INSERT INTO affiliates
+       (user_id, email, status, is_master_node, heartbeat_status, good_standing_achieved_at,
+        pending_balance_cents, approved_balance_cents)
+     VALUES ($1, $2, 'active', true, NULL, NULL, 0, 0) RETURNING id`,
+    [userId, options.email || null]
+  )).rows[0].id;
+}
+
+async function companyCommission(masterId, amount = 225, days = 30, level = 0) {
+  const id = (await pool.query(
+    `INSERT INTO commissions (affiliate_id, amount_cents, status, earned_at, level, percentage)
+     VALUES ($1, $2, 'pending', $3, $4, $5) RETURNING id`,
+    [masterId, amount, ago(days), level, level === 0 ? 15 : 16]
+  )).rows[0].id;
+  await pool.query('INSERT INTO vesting_entries (commission_id) VALUES ($1)', [id]);
+  await pool.query(
+    'UPDATE affiliates SET pending_balance_cents = pending_balance_cents + $2 WHERE id = $1',
+    [masterId, amount]
+  );
+  return id;
+}
+
+test('company master node with null user_id approves pending company commissions', async () => {
+  const masterId = await companyMaster();
+  const companyId = await companyCommission(masterId, 225, 30, 0);
+  const youngId = await companyCommission(masterId, 100, 10, 0);
+  const memberTierOnMaster = await companyCommission(masterId, 50, 30, 1);
+
+  enableLive();
+  const r = ok(await run());
+  assert.strictEqual(r.approved, 1);
+  assert.strictEqual(r.approvedCents, 225);
+  assert.strictEqual(r.notVested, 1);
+  assert.strictEqual(await status(companyId), 'approved');
+  assert.strictEqual(await status(youngId), 'pending');
+  assert.strictEqual(await status(memberTierOnMaster), 'pending');
+  assert.deepStrictEqual(
+    (await pool.query(
+      'SELECT pending_balance_cents AS pending, approved_balance_cents AS approved, user_id FROM affiliates WHERE id=$1',
+      [masterId]
+    )).rows[0],
+    { pending: 150, approved: 225, user_id: null }
+  );
+  assert.strictEqual(emails.length, 0);
+});
+
+test('company master node with a linked user is not held as affiliate_ineligible', async () => {
+  const m = await member({ heartbeats: false });
+  await pool.query('UPDATE users SET paid_until=NULL WHERE id=$1', [m.user]);
+  await pool.query(
+    `UPDATE affiliates
+        SET is_master_node=true, good_standing_achieved_at=NULL, heartbeat_status=NULL
+      WHERE id=$1`,
+    [m.affiliate]
+  );
+  const companyId = await companyCommission(m.affiliate, 465, 40, 0);
+
+  enableLive();
+  const r = ok(await run());
+  assert.strictEqual(r.approved, 1);
+  assert.strictEqual(r.held, 0);
+  assert.strictEqual(await status(companyId), 'approved');
+  assert.deepStrictEqual(await balances(m), { pending: 0, approved: 565 });
+  assert.strictEqual(emails.length, 0);
+});
+
+test('ordinary affiliates still hit member payout gates while company rows approve', async () => {
+  const masterId = await companyMaster();
+  const companyId = await companyCommission(masterId, 225, 30, 0);
+
+  const unpaid = await member();
+  await pool.query('UPDATE users SET paid_until=NULL WHERE id=$1', [unpaid.user]);
+  const unpaidId = await commission(unpaid, 240);
+
+  const noHeartbeat = await member({ heartbeats: false });
+  const heartbeatId = await commission(noHeartbeat, 240);
+
+  const noStanding = await member();
+  await pool.query('UPDATE affiliates SET good_standing_achieved_at=NULL WHERE id=$1', [noStanding.affiliate]);
+  const standingId = await commission(noStanding, 240);
+
+  const revoked = await member();
+  await pool.query("UPDATE affiliates SET status='revoked' WHERE id=$1", [revoked.affiliate]);
+  const revokedId = await commission(revoked, 240);
+
+  const deleted = await member();
+  await pool.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ');
+  await pool.query('UPDATE users SET deleted_at=NOW() WHERE id=$1', [deleted.user]);
+  const deletedId = await commission(deleted, 240);
+
+  enableLive();
+  const r = ok(await run());
+  assert.strictEqual(r.approved, 1);
+  assert.strictEqual(await status(companyId), 'approved');
+  for (const id of [unpaidId, heartbeatId, standingId, revokedId, deletedId]) {
+    assert.strictEqual(await status(id), 'pending');
+  }
+  assert.deepStrictEqual(await balances({ affiliate: masterId }), { pending: 0, approved: 225 });
+  for (const m of [unpaid, noHeartbeat, noStanding, revoked, deleted]) {
+    assert.deepStrictEqual(await balances(m), { pending: 240, approved: 100 });
+  }
+});
+
+test('waterfall allocation amounts stay unchanged and company residual can be approved', async () => {
+  const { processCommission } = require('../lib/commissionWaterfall');
+  const allocations = processCommission(14.99, [
+    { userId: 'member-1', isCompany: false, isActiveAndQualified: true },
+    { userId: 'company-root', isCompany: true, isActiveAndQualified: true }
+  ], 'company-root');
+  assert.deepStrictEqual(allocations.map((row) => ({
+    isCompany: row.isCompany, tierIndex: row.tierIndex, rate: row.rate, amount: row.amount
+  })), [
+    { isCompany: false, tierIndex: 1, rate: 0.16, amount: 2.4 },
+    { isCompany: true, tierIndex: null, rate: 0.15, amount: 2.25 }
+  ]);
+
+  const referrer = await member();
+  const masterId = await companyMaster();
+  const memberRow = await commission(referrer, Math.round(allocations[0].amount * 100), 30);
+  await pool.query('UPDATE commissions SET level=1, percentage=16 WHERE id=$1', [memberRow]);
+  const companyRow = await companyCommission(masterId, Math.round(allocations[1].amount * 100), 30, 0);
+
+  enableLive();
+  const r = ok(await run());
+  assert.strictEqual(r.approved, 2);
+  assert.strictEqual(r.approvedCents, 465);
+  assert.strictEqual(await status(memberRow), 'approved');
+  assert.strictEqual(await status(companyRow), 'approved');
+  assert.deepStrictEqual(
+    (await pool.query(
+      'SELECT amount_cents, level, percentage::float AS percentage FROM commissions WHERE id=ANY($1) ORDER BY level',
+      [[companyRow, memberRow]]
+    )).rows,
+    [
+      { amount_cents: 225, level: 0, percentage: 15 },
+      { amount_cents: 240, level: 1, percentage: 16 }
+    ]
+  );
+});
+
 test('legacy heartbeat forfeiture preserves eligible waived members commissions', async () => {
   const waived = await member({ heartbeats: false });
   await waive(waived, 'FOUNDER', 2);
