@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Navbar from '@/components/Navbar';
@@ -29,6 +29,36 @@ type PreviewTxn = {
   merchant_key?: string | null;
 };
 
+type DetectedColumns = {
+  date?: string | null;
+  description?: string | null;
+  amount?: string | null;
+  debit?: string | null;
+  credit?: string | null;
+  credit_debit_indicator?: string | null;
+  type?: string | null;
+  category?: string | null;
+  format?: string;
+  used_positional_fallback?: boolean;
+  mapping_applied?: boolean;
+};
+
+type BucketOption = {
+  id: number;
+  name: string;
+  slug?: string;
+};
+
+type ColumnMap = {
+  date: string;
+  description: string;
+  amount: string;
+  debit: string;
+  credit: string;
+  indicator: string;
+  type: string;
+};
+
 type ReviewEdit = {
   date: string;
   description: string;
@@ -53,14 +83,38 @@ function parseReviewAmount(value: string | number | undefined): number {
   return Number.isFinite(n) ? Math.abs(n) : NaN;
 }
 
-function defaultReviewEdit(tx: PreviewTxn): ReviewEdit {
+function defaultReviewEdit(tx: PreviewTxn, fallbackCategoryId = 0): ReviewEdit {
   const type = normalizeReviewType(tx.type);
   return {
     date: tx.date || '',
     description: tx.description || '',
     type,
-    category_id: Number(tx.category_id || tx.suggested_category_id || 1) || 1,
+    category_id: Number(tx.category_id || tx.suggested_category_id || fallbackCategoryId) || fallbackCategoryId,
     amount: tx.amount != null && Number.isFinite(Number(tx.amount)) ? Number(tx.amount).toFixed(2) : ''
+  };
+}
+
+function emptyColumnMap(): ColumnMap {
+  return {
+    date: '',
+    description: '',
+    amount: '',
+    debit: '',
+    credit: '',
+    indicator: '',
+    type: ''
+  };
+}
+
+function columnMapFromDetected(detected?: DetectedColumns | null): ColumnMap {
+  return {
+    date: detected?.date || '',
+    description: detected?.description || '',
+    amount: detected?.amount || '',
+    debit: detected?.debit || '',
+    credit: detected?.credit || '',
+    indicator: detected?.credit_debit_indicator || '',
+    type: detected?.type || ''
   };
 }
 
@@ -81,6 +135,12 @@ type PreviewResponse = {
   parsed?: number;
   duplicate_count?: number;
   transactions?: PreviewTxn[];
+  headers?: string[];
+  detected_columns?: DetectedColumns;
+  categories?: BucketOption[];
+  needs_direction_confirm?: boolean;
+  direction_warning?: string;
+  mapping_required?: boolean;
   error?: string;
 };
 
@@ -117,15 +177,6 @@ const PANELS: { id: ImportPanel; label: string; blurb: string }[] = [
   }
 ];
 
-const BUCKET_OPTIONS = [
-  { id: 1, name: 'Necessities' },
-  { id: 2, name: 'Reserve' },
-  { id: 3, name: 'Velocity' },
-  { id: 4, name: 'Growth' },
-  { id: 5, name: 'Lifestyle' },
-  { id: 6, name: 'Legacy' }
-];
-
 export default function ImportLedger() {
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -140,8 +191,11 @@ export default function ImportLedger() {
   const [includeDuplicates, setIncludeDuplicates] = useState<Record<number, boolean>>({});
   const [rowEdits, setRowEdits] = useState<Record<number, ReviewEdit>>({});
   const [newRuleMerchant, setNewRuleMerchant] = useState('');
-  const [newRuleCategory, setNewRuleCategory] = useState(1);
+  const [newRuleCategory, setNewRuleCategory] = useState(0);
   const [receiptResult, setReceiptResult] = useState<string | null>(null);
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [columnMap, setColumnMap] = useState<ColumnMap>(emptyColumnMap());
+  const [mappingConfirmed, setMappingConfirmed] = useState(false);
 
   const historyQuery = useQuery({
     queryKey: ['import', 'history'],
@@ -177,6 +231,47 @@ export default function ImportLedger() {
 
   const [selectedAccountId, setSelectedAccountId] = useState<number | ''>('');
 
+  const categoriesQuery = useQuery({
+    queryKey: ['categories'],
+    queryFn: async () => {
+      const { data } = await api.get<{ categories?: BucketOption[] } | BucketOption[]>(
+        apiRoutes.categories
+      );
+      const list = Array.isArray(data)
+        ? data
+        : Array.isArray(data?.categories)
+          ? data.categories
+          : [];
+      return list
+        .map((row) => ({
+          id: Number(row.id),
+          name: String(row.name || row.slug || 'Bucket'),
+          slug: row.slug
+        }))
+        .filter((row) => Number.isFinite(row.id) && row.id > 0);
+    }
+  });
+
+  const buckets: BucketOption[] = useMemo(() => {
+    if (preview?.categories && preview.categories.length > 0) {
+      return preview.categories
+        .map((row) => ({
+          id: Number(row.id),
+          name: String(row.name || row.slug || 'Bucket'),
+          slug: row.slug
+        }))
+        .filter((row) => Number.isFinite(row.id) && row.id > 0);
+    }
+    return categoriesQuery.data || [];
+  }, [preview, categoriesQuery.data]);
+
+  const necessitiesId = useMemo(() => {
+    const match = buckets.find(
+      (b) => String(b.slug || '').toLowerCase() === 'necessities' || b.name === 'Necessities'
+    );
+    return match?.id || buckets[0]?.id || 0;
+  }, [buckets]);
+
   const rows = preview?.transactions || [];
   const duplicateRows = useMemo(
     () => rows.map((tx, idx) => ({ tx, idx })).filter(({ tx }) => Boolean(tx.is_duplicate)),
@@ -184,59 +279,82 @@ export default function ImportLedger() {
   );
 
   function editFor(idx: number, tx: PreviewTxn): ReviewEdit {
-    return rowEdits[idx] || defaultReviewEdit(tx);
+    return rowEdits[idx] || defaultReviewEdit(tx, necessitiesId);
   }
 
   function patchRow(idx: number, tx: PreviewTxn, patch: Partial<ReviewEdit>) {
     setRowEdits((prev) => ({
       ...prev,
-      [idx]: { ...(prev[idx] || defaultReviewEdit(tx)), ...patch }
+      [idx]: { ...(prev[idx] || defaultReviewEdit(tx, necessitiesId)), ...patch }
     }));
   }
 
   const includedRows = useMemo(() => {
     return rows
-      .map((tx, idx) => ({ tx, idx, edit: rowEdits[idx] || defaultReviewEdit(tx) }))
+      .map((tx, idx) => ({ tx, idx, edit: rowEdits[idx] || defaultReviewEdit(tx, necessitiesId) }))
       .filter(({ tx, idx }) => !tx.is_duplicate || includeDuplicates[idx]);
-  }, [rows, includeDuplicates, rowEdits]);
+  }, [rows, includeDuplicates, rowEdits, necessitiesId]);
 
   const missingDirectionCount = includedRows.filter(({ edit }) => !edit.type).length;
 
   const commitRows = useMemo(() => {
     return includedRows
       .filter(({ edit }) => edit.type === 'income' || edit.type === 'expense')
-      .map(({ edit }) => {
+      .map(({ tx, edit }) => {
         const amount = parseReviewAmount(edit.amount);
         return {
           date: edit.date,
           description: edit.description || 'Imported transaction',
           amount,
           type: edit.type,
-          category_id: edit.type === 'expense' ? edit.category_id || 1 : edit.category_id || null,
-          subcategory: null
+          category_id:
+            edit.type === 'expense'
+              ? edit.category_id || necessitiesId || null
+              : edit.category_id || null,
+          subcategory: null,
+          import_anyway: Boolean(tx.is_duplicate)
         };
       })
       .filter((row) => row.date && Number.isFinite(row.amount) && row.amount > 0);
-  }, [includedRows]);
+  }, [includedRows, necessitiesId]);
 
-  async function processFile(file: File) {
+  const mappingNeedsConfirm = Boolean(
+    preview?.file_type === 'csv' &&
+      (preview.mapping_required || preview.detected_columns?.used_positional_fallback) &&
+      !mappingConfirmed
+  );
+
+  useEffect(() => {
+    if (!newRuleCategory && necessitiesId) setNewRuleCategory(necessitiesId);
+  }, [necessitiesId, newRuleCategory]);
+
+  async function processFile(file: File, nextMap?: ColumnMap) {
     setError(null);
     setStatus(null);
     setBusy(true);
     setFileName(file.name);
+    setPendingFile(file);
     setIncludeDuplicates({});
     setRowEdits({});
     try {
       const form = new FormData();
       form.append('file', file);
+      if (nextMap) form.append('column_map', JSON.stringify(nextMap));
       const { data } = await api.post<PreviewResponse>(apiRoutes.importCsv, form, {
         timeout: 60000
       });
       if (!data?.success && data?.error) throw new Error(data.error);
       setPreview(data);
+      setColumnMap(nextMap || columnMapFromDetected(data.detected_columns));
+      setMappingConfirmed(!data.mapping_required);
+      const fallbackId =
+        (data.categories || []).find(
+          (row) =>
+            String(row.slug || '').toLowerCase() === 'necessities' || row.name === 'Necessities'
+        )?.id || necessitiesId;
       const nextEdits: Record<number, ReviewEdit> = {};
       (data.transactions || []).forEach((tx, idx) => {
-        nextEdits[idx] = defaultReviewEdit(tx);
+        nextEdits[idx] = defaultReviewEdit(tx, fallbackId);
       });
       setRowEdits(nextEdits);
       setPanel('review');
@@ -257,10 +375,23 @@ export default function ImportLedger() {
     }
   }
 
+  async function applyColumnMapping() {
+    if (!pendingFile) {
+      setError('Upload a CSV first so columns can be remapped.');
+      return;
+    }
+    await processFile(pendingFile, columnMap);
+    setMappingConfirmed(true);
+  }
+
   async function commitImport() {
     if (!preview || includedRows.length === 0) {
       setError('Nothing to commit. Upload a file first.');
       setPanel('csv');
+      return;
+    }
+    if (mappingNeedsConfirm) {
+      setError('Confirm the detected column mapping before commit.');
       return;
     }
     if (missingDirectionCount > 0) {
@@ -300,6 +431,8 @@ export default function ImportLedger() {
       );
       setPreview(null);
       setFileName('');
+      setPendingFile(null);
+      setMappingConfirmed(false);
       await queryClient.invalidateQueries({ queryKey: ['import', 'history'] });
       await queryClient.invalidateQueries({ queryKey: ['buckets', 'dashboard'] });
       await queryClient.invalidateQueries({ queryKey: ['transactions', 'history'] });
@@ -340,6 +473,10 @@ export default function ImportLedger() {
     const merchant = newRuleMerchant.trim();
     if (!merchant) {
       setError('Enter a merchant key (e.g. uber, whole foods).');
+      return;
+    }
+    if (!newRuleCategory) {
+      setError('Choose a bucket for this merchant rule.');
       return;
     }
     setBusy(true);
@@ -559,7 +696,7 @@ export default function ImportLedger() {
                   onChange={(e) => setNewRuleCategory(Number(e.target.value))}
                   className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
                 >
-                  {BUCKET_OPTIONS.map((b) => (
+                  {buckets.map((b) => (
                     <option key={b.id} value={b.id}>
                       {b.name}
                     </option>
@@ -759,6 +896,12 @@ export default function ImportLedger() {
                     or minus: Income is an addition, Expense is a subtraction. Unsigned bank amounts
                     stay unsigned until you confirm the type.
                   </p>
+                  {preview.needs_direction_confirm ? (
+                    <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                      {preview.direction_warning ||
+                        'This file has no negative signs, parentheses, or debit/credit/type columns. Confirm whether each row is a deposit (income) or an expense before commit.'}
+                    </p>
+                  ) : null}
                   {missingDirectionCount > 0 ? (
                     <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
                       {missingDirectionCount} included row
@@ -766,6 +909,78 @@ export default function ImportLedger() {
                       {missingDirectionCount === 1 ? 'needs' : 'need'} Income or Expense. Unsigned
                       amounts are not guessed.
                     </p>
+                  ) : null}
+
+                  {preview.file_type === 'csv' ? (
+                    <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+                      <div>
+                        <h3 className="text-sm font-semibold text-white">Detected columns</h3>
+                        <p className="mt-1 text-xs text-slate-400">
+                          Confirm or remap date, description, amount, and debit/credit/type columns
+                          before commit. Unusual headers are not committed from a silent positional
+                          guess.
+                        </p>
+                      </div>
+                      {preview.detected_columns?.used_positional_fallback ? (
+                        <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                          Some columns were guessed by position. Map them to the correct headers,
+                          then apply the mapping.
+                        </p>
+                      ) : null}
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        {(
+                          [
+                            ['date', 'Date'],
+                            ['description', 'Description'],
+                            ['amount', 'Amount'],
+                            ['debit', 'Debit / withdrawal'],
+                            ['credit', 'Credit / deposit'],
+                            ['indicator', 'DR/CR indicator'],
+                            ['type', 'Type']
+                          ] as const
+                        ).map(([key, label]) => (
+                          <label key={key} className="text-xs text-slate-400">
+                            {label}
+                            <select
+                              value={columnMap[key]}
+                              onChange={(e) =>
+                                setColumnMap((prev) => ({ ...prev, [key]: e.target.value }))
+                              }
+                              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                            >
+                              <option value="">Not used</option>
+                              {(preview.headers || []).map((header) => (
+                                <option key={header} value={header}>
+                                  {header}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        ))}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <button
+                          type="button"
+                          disabled={busy || !pendingFile}
+                          onClick={() => void applyColumnMapping()}
+                          className="rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-200 hover:border-slate-500"
+                        >
+                          Apply mapping
+                        </button>
+                        {preview.detected_columns?.used_positional_fallback ? (
+                          <label className="flex items-center gap-2 text-xs text-slate-300">
+                            <input
+                              type="checkbox"
+                              checked={mappingConfirmed}
+                              onChange={(e) => setMappingConfirmed(e.target.checked)}
+                            />
+                            These columns are correct
+                          </label>
+                        ) : (
+                          <span className="text-xs text-emerald-300">Header names matched.</span>
+                        )}
+                      </div>
+                    </div>
                   ) : null}
 
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
@@ -862,7 +1077,7 @@ export default function ImportLedger() {
                                   }
                                   className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs"
                                 >
-                                  {BUCKET_OPTIONS.map((b) => (
+                                  {buckets.map((b) => (
                                     <option key={b.id} value={b.id}>
                                       {b.name}
                                     </option>
@@ -889,7 +1104,12 @@ export default function ImportLedger() {
                   <div className="flex flex-wrap gap-3">
                     <button
                       type="button"
-                      disabled={busy || includedRows.length === 0 || missingDirectionCount > 0}
+                      disabled={
+                        busy ||
+                        includedRows.length === 0 ||
+                        missingDirectionCount > 0 ||
+                        mappingNeedsConfirm
+                      }
                       onClick={() => void commitImport()}
                       className="rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
                     >
