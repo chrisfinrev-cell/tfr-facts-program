@@ -14572,7 +14572,12 @@ function extractMerchantKey(description) {
 let _catIdCache = { bySlug: {}, loaded: false };
 async function loadCategoryCache() {
   try {
-    const res = await pool.query('SELECT id, slug, name FROM categories WHERE is_active IS DISTINCT FROM FALSE ORDER BY sort_order');
+    let res;
+    try {
+      res = await pool.query('SELECT id, slug, name FROM categories ORDER BY sort_order, id');
+    } catch (_orderErr) {
+      res = await pool.query('SELECT id, slug, name FROM categories ORDER BY id');
+    }
     const bySlug = {};
     for (const r of res.rows) bySlug[r.slug] = { id: r.id, name: r.name };
     _catIdCache = { bySlug, loaded: true };
@@ -14582,16 +14587,18 @@ async function loadCategoryCache() {
 setInterval(loadCategoryCache, 5 * 60 * 1000);
 
 function autoCategorizeFACTS(description) {
-  if (!description) return { category_id: 1, category_name: 'Necessities', is_default: true };
-
-  const desc = description.toLowerCase();
+  const desc = String(description || '').toLowerCase();
   const slugCache = _catIdCache.bySlug;
 
-  // Helper: resolve a slug to { category_id, category_name }
-  function bySlug(slug, fallbackId, fallbackName) {
+  // Resolve a slug from the live categories cache. Never invent ids 1–6.
+  function bySlug(slug, fallbackName) {
     const c = slugCache[slug];
-    return c ? { category_id: c.id, category_name: c.name } : { category_id: fallbackId, category_name: fallbackName };
+    return c
+      ? { category_id: c.id, category_name: c.name }
+      : { category_id: null, category_name: fallbackName };
   }
+
+  if (!description) return { ...bySlug('necessities', 'Necessities'), is_default: true };
 
   // ── Velocity — debt payoff patterns (check FIRST — highest intent signal) ──
   const velocityPatterns = [
@@ -14759,30 +14766,30 @@ function autoCategorizeFACTS(description) {
 
   // Check in priority order — most specific first
   if (velocityPatterns.some(p => p.test(desc))) {
-    return { ...bySlug('velocity', 7, 'Velocity'), is_default: false };
+    return { ...bySlug('velocity', 'Velocity'), is_default: false };
   }
   if (ffPatterns.some(p => p.test(desc))) {
-    return { ...bySlug('growth', 6, 'Growth'), is_default: false };
+    return { ...bySlug('growth', 'Growth'), is_default: false };
   }
   if (funPatterns.some(p => p.test(desc))) {
-    return { ...bySlug('lifestyle', 5, 'Lifestyle'), is_default: false };
+    return { ...bySlug('lifestyle', 'Lifestyle'), is_default: false };
   }
   if (givePatterns.some(p => p.test(desc))) {
     // Give merged into Legacy
-    return { ...bySlug('legacy', 2, 'Legacy'), is_default: false };
+    return { ...bySlug('legacy', 'Legacy'), is_default: false };
   }
   if (savePatterns.some(p => p.test(desc))) {
-    return { ...bySlug('reserve', 4, 'The Reserve'), is_default: false };
+    return { ...bySlug('reserve', 'The Reserve'), is_default: false };
   }
   if (educationPatterns.some(p => p.test(desc))) {
-    return { ...bySlug('legacy', 2, 'Legacy'), is_default: false };
+    return { ...bySlug('legacy', 'Legacy'), is_default: false };
   }
   if (necessitiesPatterns.some(p => p.test(desc))) {
-    return { category_id: 1, category_name: 'Necessities', is_default: false };
+    return { ...bySlug('necessities', 'Necessities'), is_default: false };
   }
 
   // True default — couldn't match anything, flag for user review
-  return { category_id: 1, category_name: 'Necessities', is_default: true };
+  return { ...bySlug('necessities', 'Necessities'), is_default: true };
 }
 
 const {
@@ -14795,6 +14802,49 @@ const {
   ensureManualImportAccount
 } = require('./lib/import-schema');
 
+const {
+  loadImportCategories,
+  categoryNameMap,
+  resolveImportCategory
+} = require('./lib/importCategories');
+
+const {
+  ensureImportLedgerSchema,
+  loadExistingDuplicateKeys,
+  flagCsvDuplicates,
+  flagLedgerDuplicates,
+  saveImportedTransactions,
+  undoImportedBatch
+} = require('./lib/importLedger');
+
+function parseImportColumnMap(raw) {
+  if (!raw) return null;
+  if (typeof raw === 'object') return raw;
+  try {
+    const parsed = JSON.parse(String(raw));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch (_err) {
+    return null;
+  }
+}
+
+function detectedColumnsPayload(detectedColumns) {
+  return {
+    date: detectedColumns.dateCol,
+    description: detectedColumns.descCol,
+    amount: detectedColumns.amountCol || null,
+    debit: detectedColumns.debitCol || null,
+    credit: detectedColumns.creditCol || null,
+    credit_debit_indicator: detectedColumns.indicatorCol || null,
+    type: detectedColumns.txTypeCol || null,
+    category: detectedColumns.categoryCol || null,
+    format: detectedColumns.hasSeparateDebitCredit ? 'separate_debit_credit' : 'single_amount',
+    used_positional_fallback: Boolean(detectedColumns.usedPositionalFallback),
+    positional_fallback: detectedColumns.positionalFallback || null,
+    mapping_applied: Boolean(detectedColumns.mappingApplied)
+  };
+}
+
 // POST /api/import/csv - Upload and preview CSV (all users)
 app.post('/api/import/csv', requireAuth, upload.single('file'), async (req, res) => {
   try {
@@ -14802,7 +14852,11 @@ app.post('/api/import/csv', requireAuth, upload.single('file'), async (req, res)
       return res.status(400).json({ error: 'No file uploaded' });
     }
 
-    await ensureImportSchema(pool);
+    await ensureImportLedgerSchema(pool);
+    await loadCategoryCache();
+
+    const importCategories = await loadImportCategories(pool).catch(() => []);
+    const catNames = categoryNameMap(importCategories);
 
     // Load user's custom merchant rules for smart categorization
     const merchantRulesRes = await pool.query(
@@ -14812,15 +14866,6 @@ app.post('/api/import/csv', requireAuth, upload.single('file'), async (req, res)
     const merchantRules = {};
     for (const row of merchantRulesRes.rows) {
       merchantRules[row.merchant_key] = row.category_id;
-    }
-
-    // Category id → name map — prefer live category cache, fall back to FACTS 6-bucket IDs
-    const catNames = { 1: 'Necessities', 2: 'Reserve', 3: 'Velocity', 4: 'Growth', 5: 'Lifestyle', 6: 'Legacy' };
-    if (_catIdCache && _catIdCache.loaded && _catIdCache.bySlug) {
-      for (const slug of Object.keys(_catIdCache.bySlug)) {
-        const row = _catIdCache.bySlug[slug];
-        if (row && row.id != null) catNames[row.id] = row.name;
-      }
     }
 
     // Apply categorization: merchant rules first, then keyword engine
@@ -14847,31 +14892,11 @@ app.post('/api/import/csv', requireAuth, upload.single('file'), async (req, res)
         const parsed = parseOFX(req.file.buffer);
         if (parsed.length === 0) return res.status(400).json({ error: 'No transactions found in OFX/QFX file' });
 
-        // Duplicate detection — dates must match (calendar day)
+        // Duplicate detection — dates must match (calendar day); amounts match on abs value
         const uniqueDates = [...new Set(parsed.map(t => normalizeCalendarDateKey(t.date)).filter(Boolean))];
-        const existingSet = new Set();
-        if (uniqueDates.length > 0) {
-          const eRes = await pool.query(
-            `SELECT to_char(transaction_date::date, 'YYYY-MM-DD') AS date,
-                    ROUND(amount::numeric,2) AS amount,
-                    LOWER(TRIM(description)) AS desc_lower
-             FROM transactions WHERE user_id=$1 AND transaction_date::date=ANY($2::date[])`,
-            [req.userId, uniqueDates]
-          );
-          eRes.rows.forEach((r) => {
-            const day = normalizeCalendarDateKey(r.date);
-            if (!day) return;
-            existingSet.add(`${day}|${parseFloat(r.amount).toFixed(2)}|${r.desc_lower}`);
-          });
-        }
+        const existingSet = await loadExistingDuplicateKeys(pool, req.userId, uniqueDates);
+        flagLedgerDuplicates(parsed, existingSet);
         for (const tx of parsed) {
-          const day = normalizeCalendarDateKey(tx.date);
-          const key = day
-            ? `${day}|${tx.amount.toFixed(2)}|${tx.description.toLowerCase().trim()}`
-            : null;
-          tx.is_duplicate = Boolean(key && existingSet.has(key));
-          tx.duplicate_reason = tx.is_duplicate ? 'exists_in_account' : null;
-          tx.duplicate_match_date = tx.is_duplicate ? day : null;
           if (tx.type === 'expense') {
             const cat = categorizeTx(tx.description);
             tx.suggested_category_id = cat.category_id;
@@ -14896,6 +14921,8 @@ app.post('/api/import/csv', requireAuth, upload.single('file'), async (req, res)
           parsed: parsed.length,
           duplicate_count: parsed.filter(t => t.is_duplicate).length,
           transactions: parsed,
+          categories: importCategories,
+          needs_direction_confirm: false
         });
       } catch (ofxErr) {
         return res.status(400).json({ error: 'Failed to parse OFX/QFX file', details: ofxErr.message });
@@ -14931,9 +14958,11 @@ app.post('/api/import/csv', requireAuth, upload.single('file'), async (req, res)
     const firstRow = records[0];
     const headers = Object.keys(firstRow);
     const { format: detectedFormat, description: formatDescription } = detectCSVFormat(headers);
+    const columnMap = parseImportColumnMap(req.body && req.body.column_map);
     const parsedCsv = parseCsvTransactions(records, {
       categorizeTx,
-      parseDate: parseImportCalendarDate
+      parseDate: parseImportCalendarDate,
+      columnMap
     });
     const parsedTransactions = parsedCsv.transactions;
     const errors = parsedCsv.errors;
@@ -14941,66 +14970,14 @@ app.post('/api/import/csv', requireAuth, upload.single('file'), async (req, res)
 
     // ── Duplicate detection ──────────────────────────────────
     // Rule: dates must match (same calendar day). Different dates ⇒ not a duplicate.
-    // Match key = calendar date + amount + normalized description.
-    function importDupKey(date, amount, description) {
-      const day = normalizeCalendarDateKey(date);
-      if (!day) return null;
-      return `${day}|${Number(amount).toFixed(2)}|${String(description || '').toLowerCase().trim()}`;
-    }
-
-    // 1. Flag intra-CSV duplicates (same date + amount + description)
-    const seenInCsv = new Map();
-    for (const tx of parsedTransactions) {
-      const key = importDupKey(tx.date, tx.amount, tx.description);
-      if (!key) {
-        tx.is_duplicate = false;
-        tx.duplicate_reason = null;
-        continue;
-      }
-      if (seenInCsv.has(key)) {
-        tx.is_duplicate = true;
-        tx.duplicate_reason = 'duplicate_in_csv';
-        tx.duplicate_match_date = normalizeCalendarDateKey(tx.date);
-      } else {
-        seenInCsv.set(key, true);
-        tx.is_duplicate = false;
-        tx.duplicate_reason = null;
-      }
-    }
-
-    // 2. Check each non-intra-duplicate against existing DB transactions
+    // Match key = calendar date + abs(amount) + normalized description.
     const uniqueDates = [...new Set(parsedTransactions.map(t => normalizeCalendarDateKey(t.date)).filter(Boolean))];
-    if (uniqueDates.length > 0) {
-      const existingResult = await pool.query(
-        `SELECT to_char(transaction_date::date, 'YYYY-MM-DD') AS date,
-                ROUND(amount::numeric, 2) AS amount,
-                LOWER(TRIM(description)) AS desc_lower
-         FROM transactions
-         WHERE user_id = $1
-           AND transaction_date::date = ANY($2::date[])`,
-        [req.userId, uniqueDates]
-      );
-      const existingSet = new Set();
-      for (const r of existingResult.rows) {
-        const key = importDupKey(r.date, r.amount, r.desc_lower);
-        if (key) existingSet.add(key);
-      }
-      for (const tx of parsedTransactions) {
-        if (tx.is_duplicate) continue;
-        const key = importDupKey(tx.date, tx.amount, tx.description);
-        if (key && existingSet.has(key)) {
-          // Extra guard: never flag if calendar dates somehow diverge
-          const day = normalizeCalendarDateKey(tx.date);
-          if (!day) continue;
-          tx.is_duplicate = true;
-          tx.duplicate_reason = 'exists_in_account';
-          tx.duplicate_match_date = day;
-        }
-      }
-    }
+    const existingSet = await loadExistingDuplicateKeys(pool, req.userId, uniqueDates);
+    flagCsvDuplicates(parsedTransactions, existingSet);
     // ─────────────────────────────────────────────────────────
 
     const duplicateCount = parsedTransactions.filter(t => t.is_duplicate).length;
+    const needsDirectionConfirm = Boolean(parsedCsv.needs_direction_confirm);
 
     res.json({
       success: true,
@@ -15012,17 +14989,14 @@ app.post('/api/import/csv', requireAuth, upload.single('file'), async (req, res)
       duplicate_count: duplicateCount,
       transactions: parsedTransactions,
       errors: errors.length > 0 ? errors : undefined,
-      detected_columns: {
-        date: detectedColumns.dateCol,
-        description: detectedColumns.descCol,
-        amount: detectedColumns.amountCol || null,
-        debit: detectedColumns.debitCol || null,
-        credit: detectedColumns.creditCol || null,
-        credit_debit_indicator: detectedColumns.indicatorCol || null,
-        type: detectedColumns.txTypeCol || null,
-        category: detectedColumns.categoryCol || null,
-        format: detectedColumns.hasSeparateDebitCredit ? 'separate_debit_credit' : 'single_amount'
-      }
+      headers,
+      categories: importCategories,
+      needs_direction_confirm: needsDirectionConfirm,
+      direction_warning: needsDirectionConfirm
+        ? 'This file has no negative signs, parentheses, or debit/credit/type columns. Confirm whether each row is a deposit (income) or an expense before commit.'
+        : undefined,
+      mapping_required: Boolean(detectedColumns.usedPositionalFallback && !columnMap),
+      detected_columns: detectedColumnsPayload(detectedColumns)
     });
   } catch (err) {
     console.error('POST /api/import/csv error:', err.message);
@@ -15034,8 +15008,8 @@ app.post('/api/import/csv', requireAuth, upload.single('file'), async (req, res)
 app.post('/api/import/csv/save', requireAuth, async (req, res) => {
   const client = await pool.connect();
   try {
-    await ensureImportSchema(client);
-    let { transactions, bank_account_id, brokerage_account_id, file_name, file_type, account_type, merchant_rule_overrides } = req.body;
+    await ensureImportLedgerSchema(client);
+    let { transactions, bank_account_id, brokerage_account_id, file_name, file_type, account_type, merchant_rule_overrides, include_duplicates } = req.body;
 
     if (!transactions || !Array.isArray(transactions) || transactions.length === 0) {
       return res.status(400).json({ error: 'transactions array is required and must not be empty' });
@@ -15101,104 +15075,17 @@ app.post('/api/import/csv/save', requireAuth, async (req, res) => {
     );
     const importBatchId = batchRes.rows[0].id;
 
-    const savedTransactions = [];
-    const errors = [];
-    let duplicatesSkipped = 0;
-    let balanceDelta = 0; // track net balance change for account update
-
-    for (let i = 0; i < transactions.length; i++) {
-      const tx = transactions[i];
-      const savepoint = `tx_row_${i}`;
-
-      try {
-        // Validate required fields. Type is the plus/minus; unsigned amounts
-        // must already have been marked income or expense on the review screen.
-        if (!tx.type || !['income', 'expense'].includes(tx.type)) {
-          errors.push(`Transaction ${i + 1}: Set addition or subtraction (income or expense) before commit`);
-          continue;
-        }
-        const editedAmount = Math.abs(parseFloat(tx.amount));
-        if (!Number.isFinite(editedAmount) || editedAmount <= 0) {
-          errors.push(`Transaction ${i + 1}: Invalid amount`);
-          continue;
-        }
-        tx.amount = editedAmount;
-        if (!tx.date) {
-          errors.push(`Transaction ${i + 1}: Date is required`);
-          continue;
-        }
-        if (tx.type === 'expense' && !tx.category_id) {
-          errors.push(`Transaction ${i + 1}: Category is required for expenses`);
-          continue;
-        }
-
-        // DB-level duplicate guard: same calendar date + amount + description only
-        const txDescription = tx.description || 'Imported from CSV';
-        const txDate = normalizeCalendarDateKey(tx.date) || tx.date;
-        if (!txDate) {
-          errors.push(`Transaction ${i + 1}: Date is required`);
-          continue;
-        }
-
-        await client.query(`SAVEPOINT ${savepoint}`);
-
-        const dupCheck = await client.query(
-          `SELECT 1 FROM transactions
-           WHERE user_id = $1
-             AND transaction_date::date = $2::date
-             AND ROUND(COALESCE(amount, amount_cents / 100.0)::numeric, 2) = ROUND($3::numeric, 2)
-             AND LOWER(TRIM(description)) = LOWER(TRIM($4))
-           LIMIT 1`,
-          [req.userId, txDate, parseFloat(tx.amount), txDescription]
-        );
-        if (dupCheck.rows.length > 0) {
-          await client.query(`RELEASE SAVEPOINT ${savepoint}`);
-          console.log(`[CSV SAVE] Skipping duplicate: ${txDate}|${tx.amount}|${txDescription}`);
-          duplicatesSkipped++;
-          continue;
-        }
-
-        const amountNum = parseFloat(tx.amount);
-        const amountCents = Math.round(amountNum * 100);
-        // Live Neon requires amount_cents + occurred_at; amount/transaction_date are optional companions.
-        const result = await client.query(
-          `INSERT INTO transactions (
-            user_id, type, amount, amount_cents, description, category_id, subcategory,
-            transaction_date, occurred_at, bank_account_id, brokerage_account_id, source, import_batch_id, created_at
-          )
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, ($8::date + TIME '12:00') AT TIME ZONE 'UTC', $9, $10, 'import', $11, NOW())
-          RETURNING id`,
-          [
-            req.userId,
-            tx.type,
-            amountNum,
-            amountCents,
-            txDescription,
-            tx.category_id || null,
-            tx.subcategory || null,
-            txDate,
-            validatedBankAccountId,
-            validatedBrokerageAccountId,
-            importBatchId
-          ]
-        );
-
-        await client.query(`RELEASE SAVEPOINT ${savepoint}`);
-
-        // Track balance delta for account update
-        if (validatedBankAccountId || validatedBrokerageAccountId) {
-          balanceDelta += tx.type === 'income' ? amountNum : -amountNum;
-        }
-
-        savedTransactions.push({
-          id: result.rows[0].id,
-          ...tx
-        });
-      } catch (err) {
-        try { await client.query(`ROLLBACK TO SAVEPOINT ${savepoint}`); } catch (_spErr) { /* ignore */ }
-        errors.push(`Transaction ${i + 1}: ${err.message}`);
-      }
-    }
+    const saved = await saveImportedTransactions(client, req.userId, {
+      transactions,
+      validatedBankAccountId,
+      validatedBrokerageAccountId,
+      importBatchId,
+      include_duplicates
+    });
+    const savedTransactions = saved.savedTransactions;
+    const errors = saved.errors;
+    const duplicatesSkipped = saved.duplicatesSkipped;
+    const balanceDelta = saved.balanceDelta;
 
     // Update bank account balance if one was selected
     if (validatedBankAccountId && balanceDelta !== 0) {
@@ -15230,10 +15117,14 @@ app.post('/api/import/csv/save', requireAuth, async (req, res) => {
 
     // Learn merchant rules from user's category choices (outside main transaction)
     if (Array.isArray(merchant_rule_overrides) && merchant_rule_overrides.length > 0) {
-      const validOverrides = merchant_rule_overrides.filter(o =>
-        o && typeof o.merchant_key === 'string' && o.merchant_key.trim().length > 0 &&
-        Number.isInteger(o.category_id) && o.category_id >= 1 && o.category_id <= 6
-      );
+      const importCategories = await loadImportCategories(pool).catch(() => []);
+      const validOverrides = [];
+      for (const o of merchant_rule_overrides) {
+        if (!o || typeof o.merchant_key !== 'string' || !o.merchant_key.trim()) continue;
+        const resolved = await resolveImportCategory(pool, o.category_id, importCategories);
+        if (!resolved) continue;
+        validOverrides.push({ merchant_key: o.merchant_key, category_id: resolved });
+      }
       for (const override of validOverrides) {
         const mKey = override.merchant_key.toLowerCase().trim().substring(0, 100);
         await pool.query(
@@ -15314,8 +15205,10 @@ app.post('/api/import/merchant-rules', requireAuth, async (req, res) => {
     if (!merchant_key || typeof merchant_key !== 'string' || !merchant_key.trim()) {
       return res.status(400).json({ error: 'merchant_key is required' });
     }
-    if (!category_id || !Number.isInteger(category_id) || category_id < 1 || category_id > 6) {
-      return res.status(400).json({ error: 'category_id must be 1–6' });
+    const importCategories = await loadImportCategories(pool);
+    const resolvedCategoryId = await resolveImportCategory(pool, category_id, importCategories);
+    if (!resolvedCategoryId) {
+      return res.status(400).json({ error: 'category_id must match a FACTS bucket' });
     }
     const mKey = merchant_key.toLowerCase().trim().substring(0, 100);
     const result = await pool.query(
@@ -15324,7 +15217,7 @@ app.post('/api/import/merchant-rules', requireAuth, async (req, res) => {
        ON CONFLICT (user_id, merchant_key)
        DO UPDATE SET category_id = EXCLUDED.category_id, last_used_at = NOW()
        RETURNING id`,
-      [req.userId, mKey, category_id]
+      [req.userId, mKey, resolvedCategoryId]
     );
     res.json({ success: true, id: result.rows[0].id });
   } catch (err) {
@@ -15356,37 +15249,21 @@ app.delete('/api/import/batch/:id', requireAuth, async (req, res) => {
     const batchId = parseInt(req.params.id);
     if (isNaN(batchId)) return res.status(400).json({ error: 'Invalid batch ID' });
 
-    // Verify ownership
-    const batchCheck = await client.query(
-      'SELECT id, record_count, file_name FROM import_batches WHERE id = $1 AND user_id = $2',
-      [batchId, req.userId]
-    );
-    if (batchCheck.rows.length === 0) {
-      return res.status(404).json({ error: 'Import batch not found' });
-    }
-    const batch = batchCheck.rows[0];
-
     await client.query('BEGIN');
-
-    // Delete the transactions linked to this batch
-    const delResult = await client.query(
-      'DELETE FROM transactions WHERE import_batch_id = $1 AND user_id = $2',
-      [batchId, req.userId]
-    );
-
-    // Delete the batch record
-    await client.query('DELETE FROM import_batches WHERE id = $1', [batchId]);
-
+    const undone = await undoImportedBatch(client, req.userId, batchId);
     await client.query('COMMIT');
 
     res.json({
       success: true,
-      deleted_transactions: delResult.rowCount,
-      file_name: batch.file_name,
-      message: `Removed ${delResult.rowCount} transactions from "${batch.file_name}"`
+      deleted_transactions: undone.deleted_transactions,
+      file_name: undone.batch.file_name,
+      message: `Removed ${undone.deleted_transactions} transactions from "${undone.batch.file_name}"`
     });
   } catch (err) {
-    await client.query('ROLLBACK');
+    try { await client.query('ROLLBACK'); } catch (_rollbackErr) { /* ignore */ }
+    if (err && err.status === 404) {
+      return res.status(404).json({ error: 'Import batch not found' });
+    }
     console.error('DELETE /api/import/batch/:id error:', err.message);
     res.status(500).json({ error: 'Failed to undo import', details: err.message });
   } finally {

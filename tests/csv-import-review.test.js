@@ -127,7 +127,8 @@ describe('editable import review rows', () => {
         amount: 45.5,
         type: 'income',
         category_id: 5,
-        subcategory: null
+        subcategory: null,
+        import_anyway: false
       }
     ]);
   });
